@@ -1,8 +1,8 @@
 # Architecture
 
-The app the user sees is SquaredAway Files. The Swift modules, types, and the built executable stay `Arbor` and `SquaredAwayCore`. This note was read from the source on 2026-11-28. It is not a test report.
+The app the user sees is SquaredAway Files. The Swift modules are `SquaredAwayCore` and `SquaredAwayFiles`. The built executable is `.build/local/SquaredAwayFiles`. This note was read from the source on 2026-11-28, after the rename in `eb01a07`. It is not a test report.
 
-`Package.swift` builds two products and no third-party dependencies. `SquaredAwayCore` is the engine library. `Arbor` is the SwiftUI app and depends only on `SquaredAwayCore`. The engine files import Foundation, Darwin, or the system SQLite library. None of them import SwiftUI. The language mode on both targets is Swift 5. The platform is macOS 14.
+`Package.swift` builds two products and no third-party dependencies. `SquaredAwayCore` is the engine library. `SquaredAwayFiles` is the SwiftUI app and depends only on `SquaredAwayCore`. The engine files import Foundation, Darwin, or the system SQLite library. None of them import SwiftUI. The language mode on both targets is Swift 5. The platform is macOS 14.
 
 A release build always uses `SquaredAwayEngine.live(supportDirectory:)`. A DEBUG build does the same unless `SQUAREDAWAY_MOCK=1`, which builds the in-memory mock. `SQUAREDAWAY_SUPPORT_DIR` is a DEBUG-only override of the support folder. Neither switch exists in a release build. See `EngineFactory` in `Sources/SquaredAwayFiles/AppInfo.swift`.
 

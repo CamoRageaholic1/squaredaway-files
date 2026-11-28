@@ -32,7 +32,14 @@ if MODE == ["--jail-self-test"]:
 
 # Debug-only switches that must never be in the release binary. Each must still exist in Sources/
 # (checked below), so renaming a switch cannot leave this tripwire looking for a string that is gone.
-DEBUG_MARKERS = ("SQUAREDAWAY_DEMO", "SQUAREDAWAY_MOCK", "SQUAREDAWAY_SUPPORT_DIR")
+DEBUG_MARKERS = ("SQUAREDAWAY_DEMO", "SQUAREDAWAY_MOCK", "SQUAREDAWAY_SUPPORT_DIR", "SQUAREDAWAY_SNAPSHOT_DIR")
+# Besides that list, every environment name the sources read (a subscript with an ALL_CAPS literal)
+# is treated as a switch too. The release app reads no environment at all, so a new debug switch is
+# covered without anyone remembering to list it (the snapshot switch was once missing from the list).
+ENV_NAME = re.compile(r'\[\s*"([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)"\s*\]')
+
+def env_switches(source_text):
+    return sorted(set(ENV_NAME.findall(source_text)))
 NETWORK_TOKENS = ("URLSession", "NSURLSession", "NSURLConnection", "URLRequest", "NSURLRequest",
                   "NWConnection", "NWListener", "NWBrowser", "CFNetwork", "CFSocket", "CFStreamCreatePairWithSocketToHost",
                   "Sparkle", "MetricKit", "MXMetricManager")
@@ -95,8 +102,8 @@ def forbidden_tracked(path):
     return (name == ".DS_Store" or name in {".env", ".env.local", "id_rsa", "id_ed25519"}
             or name.endswith((".dmg", ".zip", ".ipa", ".p12", ".pfx", ".pyc", ".sqlite-wal", ".sqlite-shm")))
 
-def binary_hits(strings, symbols):
-    hits = [m for m in DEBUG_MARKERS if m in strings]
+def binary_hits(strings, symbols, switches=()):
+    hits = [m for m in sorted(set(DEBUG_MARKERS) | set(switches)) if m in strings]
     hits += [m for m in NETWORK_TOKENS if m in strings or m in symbols]
     hits += [m.group(0).strip() for m in NETWORK_C_SYMBOLS.finditer(symbols)]
     return sorted(set(hits))
@@ -138,6 +145,9 @@ def self_test():
     assert not forbidden_tracked("Sources/SquaredAwayCore/API.swift")
     assert binary_hits("SQUAREDAWAY_DEMO", "                 U _socket\n") == ["SQUAREDAWAY_DEMO", "_socket"]
     assert binary_hits("harmless text", " U _malloc\n") == []
+    assert env_switches('let d = env["SQUAREDAWAY_NEW_SWITCH"]; let x = table["key"]; e["HOME"]') == ["SQUAREDAWAY_NEW_SWITCH"]
+    assert binary_hits("has SQUAREDAWAY_NEW_SWITCH inside", "", ["SQUAREDAWAY_NEW_SWITCH"]) == ["SQUAREDAWAY_NEW_SWITCH"]
+    assert binary_hits("clean", "", ["SQUAREDAWAY_NEW_SWITCH"]) == []
     assert unexpected_skips('<testsuite><testcase name="real"><skipped/></testcase></testsuite>') == ["/real"]
     assert unexpected_skips('<testsuite><testcase name="crashChildProbe"><skipped/></testcase></testsuite>') == []
     assert unexpected_skips('<testsuite><testcase classname="SquaredAwaySecurityTests.TortureTreeGenerator" name="makeTortureTree"><skipped/></testcase></testsuite>') == []
@@ -229,7 +239,7 @@ def run(label, command, timeout, extra_env=None):
 # Release build failures never fall back to a previously built binary.
 built = run("release-build", ["/bin/zsh", str(ROOT / "scripts/build.sh")], 300)
 if built:
-    executable = ROOT / ".build/local/SquaredAwayFiles"  # internal executable name retained during product rename
+    executable = ROOT / ".build/local/SquaredAwayFiles"
     if not executable.is_file():
         fail("release executable missing: " + str(executable))
     else:
@@ -240,7 +250,7 @@ if built:
                  + " (a switch was renamed; update DEBUG_MARKERS in scripts/check.sh)")
         try:
             hits = binary_hits(read_command(["/usr/bin/strings", "-a", str(executable)]),
-                               read_command(["/usr/bin/nm", "-u", str(executable)]))
+                               read_command(["/usr/bin/nm", "-u", str(executable)]), env_switches(source_text))
             if hits:
                 fail("release binary contains debug/network surface: " + ", ".join(hits))
             else:
