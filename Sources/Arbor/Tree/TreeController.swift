@@ -216,7 +216,7 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
                         item.node.itemCount = s.itemCount
                         item.summaryIsFinal = s.isFinal
                         self.reloadRow(item)
-                        if s.isFinal, self.sort == .size { self.resort(parentOf: item) }
+                        if self.sort == .size { self.scheduleResort(parentOf: item) }
                     }
                 } catch {}
                 if gen == self.generation {
@@ -238,6 +238,8 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     }
 
     private func cancelAllSummaries() {
+        resortTask?.cancel(); resortTask = nil
+        pendingParents = []; pendingTop = false
         pendingSummaries = []
         runningSummaries.values.forEach { $0.cancel() }
         runningSummaries = [:]
@@ -250,13 +252,44 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         ov.reloadData(forRowIndexes: [row], columnIndexes: IndexSet(integersIn: 0..<ov.numberOfColumns))
     }
 
-    private func resort(parentOf item: TreeItem) {
+    // Live re-sort by size. Sizes stream in row by row; re-sorting on every update would make rows jump
+    // under the pointer, so changes are coalesced: one pass at most every 0.4 s per tree, and the selection
+    // stays on the same item.
+    private var pendingParents: [TreeItem] = []
+    private var pendingTop = false
+    private var resortTask: Task<Void, Never>?
+
+    private func scheduleResort(parentOf item: TreeItem) {
         if let p = item.parent {
-            p.children = p.children.map(sorted)
-            outlineView?.reloadItem(p, reloadChildren: true)
+            if !pendingParents.contains(where: { $0 === p }) { pendingParents.append(p) }
         } else {
+            pendingTop = true
+        }
+        guard resortTask == nil else { return }
+        let gen = generation
+        resortTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard let self else { return }
+            self.resortTask = nil
+            if gen == self.generation { self.flushResorts() }
+        }
+    }
+
+    private func flushResorts() {
+        guard let ov = outlineView, sort == .size else { pendingParents = []; pendingTop = false; return }
+        let selected = (ov.item(atRow: ov.selectedRow) as? TreeItem)?.node.id
+        if pendingTop {
             top = sorted(top)
-            outlineView?.reloadItem(nil, reloadChildren: true)
+            ov.reloadItem(nil, reloadChildren: true)
+        }
+        for p in pendingParents where ov.isItemExpanded(p) || p.children != nil {
+            p.children = p.children.map(sorted)
+            ov.reloadItem(p, reloadChildren: true)
+        }
+        pendingParents = []; pendingTop = false
+        if let selected, let item = byURL[selected] {
+            let row = ov.row(forItem: item)
+            if row >= 0, ov.selectedRow != row { ov.selectRowIndexes([row], byExtendingSelection: false) }
         }
     }
 

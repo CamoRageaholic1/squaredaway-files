@@ -2,6 +2,7 @@
 #if DEBUG
 import AppKit
 import ArborCore
+import Quartz
 import SwiftUI
 
 /// Development only. Inert unless ARBOR_DEMO is set. Scripts the UI and renders the app's own
@@ -15,6 +16,7 @@ import SwiftUI
 enum DemoDriver {
     static func runIfRequested(model: AppModel) {
         guard let script = ProcessInfo.processInfo.environment["ARBOR_DEMO"] else { return }
+        setvbuf(stdout, nil, _IOLBF, 0)   // lines appear at once even when piped
         let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ARBOR_SNAPSHOT_DIR"] ?? FileManager.default.currentDirectoryPath)
         let steps = script.split(separator: ";").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         Task {
@@ -42,6 +44,11 @@ enum DemoDriver {
                     let size = arg == "sidebar" ? CGSize(width: 240, height: 560) : CGSize(width: 520, height: 520)
                     let view: AnyView = arg == "sidebar" ? AnyView(SidebarView(model: model)) : AnyView(AboutView())
                     snapView(view, size: size, to: dir.appendingPathComponent("view-\(arg).png"))
+                case "dump": print("demo: rows " + model.tree.debugRows().joined(separator: " | "))
+                case "quicklook": model.tree.debugQuickLook()
+                case "drop":
+                    let p = arg.components(separatedBy: ">").map { $0.trimmingCharacters(in: .whitespaces) }
+                    if p.count == 2 { print("demo: drop \(model.tree.debugDrop(named: p[0], onto: p[1]))") }
                 case "quit": NSApp.terminate(nil)
                 default: print("demo: unknown step \(step)")
                 }
@@ -92,5 +99,66 @@ extension TreeController {
             }
         }
     }
+}
+
+extension TreeController {
+    /// Visible row names, indented by depth, with the size column text.
+    func debugRows() -> [String] {
+        guard let ov = outlineView else { return [] }
+        return (0..<ov.numberOfRows).compactMap { row in
+            guard let item = ov.item(atRow: row) as? TreeItem else { return nil }
+            return String(repeating: ".", count: ov.level(forRow: row)) + item.node.name + "[" + Fmt.bytes(item.node.size) + "]"
+        }
+    }
+
+    func debugQuickLook() {
+        guard let ov = outlineView else { return }
+        ov.toggleQuickLook()
+        let panel = QLPreviewPanel.sharedPreviewPanelExists() ? QLPreviewPanel.shared() : nil
+        print("demo: quicklook visible=\(panel?.isVisible ?? false) items=\(panel.map { ov.numberOfPreviewItems(in: $0) } ?? -1)")
+        if panel?.isVisible == true { panel?.orderOut(nil) }
+    }
+
+    /// Runs the real validateDrop/acceptDrop with a stand-in for the dragging session. Reports the
+    /// operation validateDrop allowed ("move" or "none"); acceptDrop then raises the preview like a real drop.
+    func debugDrop(named name: String, onto folder: String) -> String {
+        guard let ov = outlineView else { return "no tree" }
+        func find(_ n: String) -> TreeItem? {
+            for row in 0..<ov.numberOfRows { if let i = ov.item(atRow: row) as? TreeItem, i.node.name == n { return i } }
+            return nil
+        }
+        guard let dragged = find(name), let target = find(folder) else { return "not found" }
+        let pb = NSPasteboard(name: NSPasteboard.Name("dev.camozeroday.squaredaway.debugdrag"))
+        pb.clearContents()
+        pb.setString(dragged.node.id.absoluteString, forType: .arborNode)
+        let info = StubDraggingInfo(pasteboard: pb, source: ov)
+        let op = outlineView(ov, validateDrop: info, proposedItem: target, proposedChildIndex: NSOutlineViewDropOnItemIndex)
+        guard op == .move else { return "none" }
+        _ = outlineView(ov, acceptDrop: info, item: target, childIndex: NSOutlineViewDropOnItemIndex)
+        return "move"
+    }
+}
+
+private final class StubDraggingInfo: NSObject, NSDraggingInfo {
+    let pasteboard: NSPasteboard
+    let source: Any?
+    init(pasteboard: NSPasteboard, source: Any?) { self.pasteboard = pasteboard; self.source = source }
+    var draggingDestinationWindow: NSWindow? { nil }
+    var draggingSourceOperationMask: NSDragOperation { .move }
+    var draggingLocation: NSPoint { .zero }
+    var draggedImageLocation: NSPoint { .zero }
+    var draggedImage: NSImage? { nil }
+    var draggingPasteboard: NSPasteboard { pasteboard }
+    var draggingSource: Any? { source }
+    var draggingSequenceNumber: Int { 1 }
+    var draggingFormation: NSDraggingFormation { get { .default } set {} }
+    var animatesToDestination: Bool { get { false } set {} }
+    var numberOfValidItemsForDrop: Int { get { 1 } set {} }
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    override func namesOfPromisedFilesDropped(atDestination dropDestination: URL) -> [String]? { nil }
+    func enumerateDraggingItems(options enumOpts: NSDraggingItemEnumerationOptions, for view: NSView?, classes classArray: [AnyClass],
+                                searchOptions: [NSPasteboard.ReadingOptionKey: Any], using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+    func resetSpringLoading() {}
 }
 #endif

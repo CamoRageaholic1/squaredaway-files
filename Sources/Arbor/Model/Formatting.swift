@@ -5,7 +5,10 @@ import SwiftUI
 enum Fmt {
     static func bytes(_ b: Int64?) -> String {
         guard let b else { return "--" }
-        return ByteCountFormatter.string(fromByteCount: b, countStyle: .file)
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        f.allowsNonnumericFormatting = false      // "0 bytes", not "Zero KB"
+        return f.string(fromByteCount: b)
     }
 
     static func count(_ n: Int?) -> String {
