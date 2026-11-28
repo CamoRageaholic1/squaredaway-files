@@ -31,9 +31,9 @@ before the owner's trial would be well spent.
 |---|---|---|---|---|
 | SEC-044 | Root escape: a `..` hidden behind a combining mark is honored by the kernel, unseen by the engine | **High** | opus (+ sonnet) | **fixed** 2377c23, retested (proofs, 3,200 fuzzed plans, apply-side fuzzer). App-side rename check: sonnet, not yet verified |
 | SEC-040 | "Inside" checks are grapheme-based: names starting with a combining mark defeat them | Medium | opus | **fixed** 2377c23, retested |
-| SEC-046 | `FileOps` accepts multi-component names: no last-line check at the syscall (SR-B5) | Low | opus | open, confirmed (hardening; no caller reaches it today) |
-| SEC-041 | Regex budget is wall-clock: a busy machine refuses a harmless preview | Low | opus | open, observed (new) |
-| SEC-045 | The operation log grows without bound (never pruned or checkpointed on purpose) | Low | opus | open, measured (new) |
+| SEC-046 | `FileOps` accepts multi-component names: no last-line check at the syscall (SR-B5) | Low | opus | **fixed** 711c28f, retested (`FileOpsNameGuardTests` green; `RENAME_RESOLVE_BENEATH` added with a fallback) |
+| SEC-041 | Regex budget is wall-clock: a busy machine refuses a harmless preview | Low | opus | **fixed** 4eb7b42 (thread CPU time), retested |
+| SEC-045 | The operation log grows without bound (never pruned or checkpointed on purpose) | Low | opus | **fixed** 9cb5950 (90 days, newest 200, never an uncertain run; WAL truncated and capped), retested |
 | SEC-042 | Trash is detect-after, not prevent: a parent swapped in the last microseconds trashes the wrong item | Low | owner | residual, needs written acceptance |
 | SEC-043 | Tagging a hard-linked file also tags its other names outside the root | Info | owner | residual, needs written acceptance |
 | SEC-008 | Folder summary trapped on Int64 overflow (sparse files) | High | opus | **fixed** fb3832c, retested |
@@ -60,7 +60,12 @@ before the owner's trial would be well spent.
 
 ## Open findings
 
-### SEC-046 `FileOps` accepts names that are not one component — Low (confirmed, hardening)
+### SEC-046 `FileOps` accepts names that are not one component — Low (FIXED 711c28f, retested)
+**Retest:** `FileOpsNameGuardTests` (10 cases: `../x`, `../<mark>x`, `sub/x`, `..`, `.`, empty, and three source
+names) all refused with the tree unchanged. `requireOneComponent` guards `renameExclusive`, folder creation and
+identity lookups; handle-to-handle renames also pass `RENAME_RESOLVE_BENEATH`, retried without it only on `EINVAL`
+(a macOS that does not know the flag), which is safe because the names are already single components.
+As found:
 SEC-044 was fixed where it started (path arithmetic, 2377c23), but the layer that makes the syscalls still trusts
 its callers completely. Called directly, `FileOps.renameExclusive(folder, "a.txt", folder, "../escaped")` moves the
 file out of the folder, and a source name of `../a.txt` pulls an outside file in
@@ -154,7 +159,10 @@ contains every change, and no protected tree sits inside a folder that can be gr
   containment helper had the same bug and reported an "escape" that was not one.
 - **Fix:** `key(path).utf8.starts(with: (f + "/").utf8)`. No `hasPrefix` / `hasSuffix` on paths anywhere (SR-B1).
 
-### SEC-041 Regex budget is wall-clock — Low (observed)
+### SEC-041 Regex budget is wall-clock — Low (FIXED 4eb7b42, retested)
+**Retest:** the budgets now count the matching thread's CPU time (`CLOCK_THREAD_CPUTIME_ID`).
+`regexTotalTimeIsBoundedAcrossManyNames` stops at the 2 s plan budget (2.05 s) instead of being refused early;
+the four catastrophic patterns are still refused in about 0.1 s. As found:
 The 10 ms per-name and 2 s per-plan limits (338d0ac) are measured with `Date()`. On a loaded machine a match that
 normally takes 3 ms can exceed 10 ms, and the whole preview is refused with "took too long". Observed tonight: the
 same 1,000 names were planned until the 2 s budget in a quiet run (refused at 2.04 s, correct) and refused after
@@ -163,7 +171,13 @@ same 1,000 names were planned until the 2 s budget in a quiet run (refused at 2.
   matching steps, so a limit on callbacks per match and per plan is deterministic. Or use thread CPU time
   (`clock_gettime(CLOCK_THREAD_CPUTIME_ID)`). **Check:** `regexTotalTimeIsBoundedAcrossManyNames` prints the timing.
 
-### SEC-045 The operation log grows without bound — Low (measured)
+### SEC-045 The operation log grows without bound — Low (FIXED 9cb5950, retested)
+**Retest:** `RetentionTests.oldRunsArePrunedButNeverTheNewest200OrAnUncertainOne`: 206 runs backdated by 100
+days; after the next run in a fresh process exactly the 4 prunable old runs are gone, the newest 200 stay, a run
+marked `needsRecovery` and a run with an unsettled entry stay, no orphaned entries, integrity check ok, the WAL is
+small, the files those old runs moved are untouched, and a kept run can still be undone. The policy (90 days, at
+least 200 runs) is the chief's; it means undo history older than that is forgotten, which the owner should know.
+As found:
 Nothing in `Sources/ArborCore` deletes old runs, checkpoints the WAL on purpose or caps its size (no `DELETE FROM`,
 `VACUUM`, `wal_checkpoint` or `journal_size_limit` anywhere). Measured in the soak: 25 MB in the support folder after
 two runs of 20,000 items each, and 51 MB after four (about 640 bytes per item per run, WAL included): growth is
