@@ -117,4 +117,62 @@ struct UndoPreviewFuzzTests {
         #expect(ran >= cases / 2, "only \(ran) of \(cases) cases produced a run with a finished step")
         #expect(blockedSeen > 0, "no preview blocked anything: the cases are not exercising blocked steps")
     }
+
+    // The same hard rule against something the preview's checks may not look at: places the user (or Finder's
+    // "Locked" box) made unwritable after the run. Each case: one small run, then a lock or a read-only folder,
+    // then preview and the real undo at the same moment. A step listed as able to be put back that undo then
+    // skips is an over-promise.
+    @Test func lockedOrReadOnlyPlacesAreNotPromised() async throws {
+        struct Case { let name: String; let ops: (SecFixture) throws -> [PlanItem.Op]; let lock: (SecFixture) -> [(String, () -> Void)] }
+        func chmodPath(_ path: String, _ mode: mode_t) -> (String, () -> Void) { _ = chmod(path, mode); return (path, { _ = chmod(path, 0o755) }) }
+        func lockPath(_ path: String) -> (String, () -> Void) { _ = chflags(path, UInt32(UF_IMMUTABLE)); return (path, { _ = chflags(path, 0) }) }
+        let cases: [Case] = [
+            Case(name: "the renamed file is locked (Finder's Locked box)",
+                 ops: { f in [.rename(from: try f.file("a.txt", "a"), to: f.root.appendingPathComponent("b.txt"))] },
+                 lock: { f in [lockPath(f.root.appendingPathComponent("b.txt").path)] }),
+            Case(name: "the folder now holding the moved file is read-only",
+                 ops: { f in try f.dir("sub"); return [.move(from: try f.file("a.txt", "a"), to: f.root.appendingPathComponent("sub/a.txt"))] },
+                 lock: { f in [chmodPath(f.root.appendingPathComponent("sub").path, 0o555)] }),
+            Case(name: "the folder the file came from is read-only",
+                 ops: { f in [.move(from: try f.file("sub/a.txt", "a"), to: f.root.appendingPathComponent("a.txt"))] },
+                 lock: { f in [chmodPath(f.root.appendingPathComponent("sub").path, 0o555)] }),
+            Case(name: "the tagged file is read-only",
+                 ops: { f in [.addTag(url: try f.file("a.txt", "a"), tag: "Red")] },
+                 lock: { f in [chmodPath(f.root.appendingPathComponent("a.txt").path, 0o444)] }),
+            Case(name: "a tagged file inside a renamed folder, and the folder is locked (two dependent steps)",
+                 ops: { f in [.addTag(url: try f.file("sub/note.txt", "n"), tag: "Red"), .rename(from: f.root.appendingPathComponent("sub"), to: f.root.appendingPathComponent("sub2"))] },
+                 lock: { f in [lockPath(f.root.appendingPathComponent("sub2").path)] }),
+        ]
+        var summary: [String] = []
+        for c in cases {
+            let f = try SecFixture("preview-locked")
+            let ops = try c.ops(f)
+            let e = try await f.live()
+            let run = try await e.applier.apply(try await e.planner.plan(manual: ops, roots: [f.root]), progress: { _ in })
+            try #require(run.entries.count == ops.count && run.entries.allSatisfy { $0.outcome == .done }, "\(c.name): fixture run did not complete: \(run.entries.map(\.outcome))")
+            let unlock = c.lock(f)
+            let preview = try await e.undoer.undoPreview(for: run)
+            let report = try await e.undoer.undo(run)
+            unlock.forEach { $0.1() }      // so the fixture can be removed
+            let promised = Set(preview.entries.map(\.id)).subtracting(preview.blocked.keys)
+            let skipped = report.skipped
+            let over = skipped.filter { promised.contains($0.id) }
+            summary.append("\(c.name): preview promised \(promised.count) of \(preview.entries.count), undo restored \(report.restored), skipped \(skipped.count)")
+            // SEC-051 (Low, open 2026-11-28, engine de02c94): all five cases over-promise today, because the shared
+            // check looks at where things are and who they are, not at whether they may be changed. Nothing is lost:
+            // undo skips the step and says why. Recorded as a known issue so the suite stays green; when the engine
+            // blocks these in the preview this fails on purpose ("known issue was not recorded") and the wrapper
+            // comes off in the retest.
+            withKnownIssue("SEC-051 open: the undo preview promises a step that a lock or a read-only folder makes undo skip") {
+                #expect(over.isEmpty, """
+                    OVER-PROMISE, \(c.name): the preview listed \(over.count) step(s) as able to be put back and undo skipped them:
+                    \(over.map { "\($0.kind) \(URL(fileURLWithPath: $0.fromPath).lastPathComponent): \(($0.message ?? "").replacingOccurrences(of: f.root.path, with: ""))" }.joined(separator: "\n"))
+                    """)
+            }
+            // What must hold today and after any fix: a locked or read-only place loses nothing.
+            #expect(report.restored + skipped.count == preview.entries.count, "\(c.name): undo neither restored nor skipped a step")
+            await e.roots.stopAccessingAll()
+        }
+        print("locked / read-only places:\n  " + summary.joined(separator: "\n  "))
+    }
 }

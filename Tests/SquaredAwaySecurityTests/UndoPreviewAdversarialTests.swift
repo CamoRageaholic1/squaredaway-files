@@ -137,16 +137,13 @@ struct UndoPreviewAdversarialTests {
             answers.append("\(preview.entries.count) entries: \(shape)")
             await fresh.roots.stopAccessingAll()
         }
-        // SEC-050 (Info, open 2026-11-28, engine bfe4f63). Both answers are "blocked", and nothing is changed, which
-        // is what matters. But they differ: "... is outside the added folders ..." when the outside file exists and
-        // "It is no longer at ..." when it does not, because the shared check looks at the journal's path before it
-        // asks whether that path is inside the added folders. Recorded as a known issue so the suite stays green;
-        // when the engine asks the containment question first this fails on purpose ("known issue was not
-        // recorded") and the wrapper comes off in the retest.
-        withKnownIssue("SEC-050 open: undo and its preview look at a journal-supplied path before the containment check") {
-            #expect(answers.count == 2 && answers[0] == answers[1],
-                    "the preview answers differently for an outside file that exists and one that does not:\n  exists:  \(answers.first ?? "")\n  missing: \(answers.last ?? "")")
-        }
+        // SEC-050 (Info), as found on bfe4f63: both answers were "blocked" but differed ("... is outside the added
+        // folders ..." when the outside file existed, "It is no longer at ..." when it did not), because the shared
+        // check looked at the journal's path before asking whether it is inside the added folders. Fixed in 76c2a8d:
+        // containment is decided from the path alone, first.
+        #expect(answers.count == 2 && answers[0] == answers[1],
+                "the preview answers differently for an outside file that exists and one that does not:\n  exists:  \(answers.first ?? "")\n  missing: \(answers.last ?? "")")
+        print("SEC-050: forged outside entry, file exists / file missing: \(answers.first ?? "") / \(answers.last ?? "")")
         #expect(f.content(existing) == "never granted" && !f.exists(landing))
     }
 
