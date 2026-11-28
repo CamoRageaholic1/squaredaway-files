@@ -47,6 +47,14 @@ enum DemoDriver {
                     snapView(view, size: size, to: dir.appendingPathComponent("view-\(arg).png"))
                 case "maketree": smokeRoot = await makeSmokeTree(model: model)
                 case "smokerules": await saveSmokeRules(model: model)
+                case "mutate":      // change the temp tree behind an open preview (never outside it)
+                    if let r = smokeRoot {
+                        try? FileManager.default.moveItem(at: r.appendingPathComponent("a.pdf"), to: r.appendingPathComponent("a-moved.pdf"))
+                        try? Data("new".utf8).write(to: r.appendingPathComponent("fresh.pdf"))
+                    }
+                case "revalidate": model.revalidatePreview()
+                case "refresh": model.refreshPreview()
+                case "state": print("demo: state stale=\(model.planSession?.stale ?? "no") pending=\(String(describing: model.pending)) items=\(model.planSession?.plan.items.count ?? -1)")
                 case "lsroot": if let r = smokeRoot { print("demo: files " + listing(r)) }
                 case "dump": print("demo: rows " + model.tree.debugRows().joined(separator: " | "))
                 case "quicklook": model.tree.debugQuickLook()

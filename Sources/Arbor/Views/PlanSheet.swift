@@ -79,6 +79,17 @@ private struct PreviewContent: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
+            if let reason = session.stale {
+                HStack(spacing: 10) {
+                    Label("Out of date: \(reason) Make a fresh preview before applying.", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Spacer()
+                    Button("Refresh Preview") { model.refreshPreview() }
+                        .disabled(model.pending != nil)
+                }
+                .padding(.horizontal).padding(.bottom, 8)
+                .accessibilityElement(children: .contain)
+            }
             Divider()
             if session.plan.items.isEmpty {
                 ContentUnavailableView("Nothing to Change", systemImage: "checkmark.seal",
@@ -103,7 +114,7 @@ private struct PreviewContent: View {
                     model.apply()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(!model.previewOnScreen || session.applicableCount == 0)
+                .disabled(!model.previewOnScreen || session.applicableCount == 0 || session.isStale || model.pending != nil)
             }
             .padding()
         }

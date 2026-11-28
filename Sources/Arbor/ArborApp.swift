@@ -62,20 +62,27 @@ struct ArborCommands: Commands {
         CommandGroup(after: .newItem) {
             Button("Add Folder\u{2026}") { model.addFolders() }
                 .keyboardShortcut("o")
+                .disabled(model.isBusy)
             Button("New Rule Set") { model.newRuleSet() }
+                .disabled(model.isBusy)
             Button("Import Rule Set\u{2026}") { model.importRuleSet() }
+                .disabled(model.isBusy)
         }
         CommandMenu("Organize") {
             Button("Preview Rules") { model.previewActiveRuleSet() }
                 .keyboardShortcut("r")
+                .disabled(model.isBusy)
             Button("Edit Rules\u{2026}") { model.editActiveRuleSet() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(model.isBusy)
             Divider()
             Button("Rename Selected Item") { model.tree.beginRename() }
+                .disabled(model.isBusy)
             Button("Move to Trash\u{2026}") { model.trashCommand() }
                 .keyboardShortcut(.delete, modifiers: .command)
             Divider()
             Button("Undo Last Run\u{2026}") { model.requestUndoLastRun() }
+                .disabled(model.isBusy)
         }
         CommandGroup(after: .toolbar) {
             Picker("Sort By", selection: Binding(get: { model.sort }, set: { model.sort = $0 })) {

@@ -22,6 +22,17 @@ struct ContentView: View {
         .sheet(item: $model.editingRuleSet) { set in RuleEditorView(model: model, original: set) }
         .alert(item: $model.alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
         .task { await model.start() }
+        .overlay {
+            if model.isShuttingDown {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("Finishing the current change before quitting\u{2026}")
+                }
+                .padding(24)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityElement(children: .combine)
+            }
+        }
     }
 
     @ToolbarContentBuilder
@@ -29,6 +40,7 @@ struct ContentView: View {
         ToolbarItem(placement: .navigation) {
             Button { model.addFolders() } label: { Label("Add Folder", systemImage: "folder.badge.plus") }
                 .help("Add a folder to organize")
+                .disabled(model.isBusy)
         }
         ToolbarItemGroup(placement: .primaryAction) {
             Picker("Rule Set", selection: Binding(get: { model.activeRuleSetID }, set: { model.activeRuleSetID = $0 })) {
@@ -38,11 +50,13 @@ struct ContentView: View {
             .help("Rule set to preview")
             Button { model.editActiveRuleSet() } label: { Label("Edit Rules", systemImage: "slider.horizontal.3") }
                 .help("Edit the rules in this rule set")
+                .disabled(model.isBusy)
             Button { model.previewActiveRuleSet() } label: { Label("Preview", systemImage: "eye") }
                 .help("Dry run: show every change before anything moves")
-                .disabled(model.selectedRoot == nil || model.activeRuleSet == nil || model.isPlanning)
+                .disabled(model.selectedRoot == nil || model.activeRuleSet == nil || model.isBusy)
             Button { model.requestUndoLastRun() } label: { Label("Undo Last Run", systemImage: "arrow.uturn.backward") }
                 .help("Reverse the last applied run")
+                .disabled(model.isBusy)
         }
     }
 }

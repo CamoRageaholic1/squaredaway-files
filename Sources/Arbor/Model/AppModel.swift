@@ -24,11 +24,28 @@ struct PlanSession: Identifiable {
     var plan: Plan
     var ruleOrder: [UUID] = []
     var phase: Phase = .preview
+    /// How this preview was made, so it can be rebuilt (Refresh Preview) or re-checked in the background.
+    var source: Source = .none
+    /// Set when something the preview depends on is known or found to have changed. A stale preview cannot
+    /// be applied; the user makes a fresh one. (The engine also re-checks every item at apply time.)
+    var stale: String?
+
+    enum Source {
+        case none
+        case rules(RuleSet, root: URL)
+        case manual(PlanItem.Op, roots: [URL])
+    }
 
     var applicableCount: Int { plan.items.filter { !$0.isBlocked && !$0.issues.contains(.noChange) }.count }
     var blockedCount: Int { plan.items.filter(\.isBlocked).count }
     var warningCount: Int { plan.items.filter { !$0.isBlocked && !$0.issues.isEmpty }.count }
     var isPreview: Bool { if case .preview = phase { return true } else { return false } }
+    var isStale: Bool { stale != nil }
+
+    /// What the user would see change, independent of ids: used to compare two plans of the same request.
+    static func signature(_ plan: Plan) -> Set<String> {
+        Set(plan.items.map { "\($0.op)|\($0.issues.map { "\($0)" }.sorted())" })
+    }
 }
 
 struct UndoSession: Identifiable {
@@ -59,8 +76,13 @@ final class AppModel {
     var activeRuleSetID: UUID?
     var selectedNode: FileNode?
 
-    var isPlanning = false
+    /// The one asynchronous request that may be in flight. Reserved synchronously (before any await) so
+    /// two commands can never both start, and so a late answer can be recognized as outdated (AS-004).
+    enum PendingRequest { case planning, undoLookup }
+    private(set) var pending: PendingRequest?
+    var isPlanning: Bool { pending == .planning }
     var isLoadingTree = false
+    private(set) var isShuttingDown = false
     var planSession: PlanSession?
     var previewOnScreen = false
     var undoSession: UndoSession?
@@ -71,6 +93,9 @@ final class AppModel {
     var sortAscending = true { didSet { tree.setSort(sort, ascending: sortAscending) } }
 
     @ObservationIgnored private var applyTask: Task<Void, Never>?
+    @ObservationIgnored private var undoTask: Task<Void, Never>?
+    @ObservationIgnored private var requestGeneration = 0
+    @ObservationIgnored private var activationObserver: NSObjectProtocol?
     @ObservationIgnored private var started = false
 
     init() {
@@ -89,10 +114,38 @@ final class AppModel {
         tree.onError = { [weak self] msg in self?.alert = AlertInfo(title: "Could not read folder", message: msg) }
         tree.onSortChange = { [weak self] s, ascending in self?.sort = s; self?.sortAscending = ascending }
         tree.onLoadingChange = { [weak self] loading in self?.isLoadingTree = loading }
+        // Coming back from another app: files may have changed while the preview sat open.
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.revalidatePreview() }
+        }
     }
 
     var activeRuleSet: RuleSet? { ruleSets.first { $0.id == activeRuleSetID } }
-    var isBusy: Bool { planSession != nil || undoSession != nil || editingRuleSet != nil }
+    /// True while any sheet is up, any request is in flight, or the app is quitting. Every command that starts
+    /// something checks this first, and the buttons and menu items are disabled by it.
+    var isBusy: Bool {
+        planSession != nil || undoSession != nil || editingRuleSet != nil || pending != nil || isShuttingDown
+    }
+
+    private func beginRequest(_ kind: PendingRequest) -> Int? {
+        guard !isBusy else { return nil }
+        requestGeneration += 1
+        pending = kind
+        return requestGeneration
+    }
+
+    /// False when the answer is outdated (the request was cancelled or superseded): discard it.
+    private func endRequest(_ generation: Int) -> Bool {
+        guard generation == requestGeneration, pending != nil else { return false }
+        pending = nil
+        return true
+    }
+
+    private func cancelPendingRequest() {
+        requestGeneration += 1
+        pending = nil
+    }
 
     // MARK: Launch and quit
 
@@ -109,8 +162,16 @@ final class AppModel {
         if let first = roots.first { select(.root(first)) }
     }
 
+    /// Quit: stop new work, ask a running apply to stop, WAIT for apply and undo to reach a safe point, and only
+    /// then give up folder access. Cancellation is cooperative, so this can take a moment; the app stays alive
+    /// ("finishing") rather than pretending it has stopped.
     func shutdown() async {
-        applyTask?.cancel()
+        isShuttingDown = true
+        cancelPendingRequest()
+        let apply = applyTask, undo = undoTask
+        apply?.cancel()
+        await apply?.value
+        await undo?.value
         await engine.roots.stopAccessingAll()
     }
 
@@ -121,6 +182,8 @@ final class AppModel {
         switch item {
         case .root(let url):
             guard url != selectedRoot else { return }
+            cancelPendingRequest()                      // an answer for the old folder must not show up
+            markStale("The selected folder changed.")
             selectedRoot = url
             selectedNode = nil
             tree.setRoot(url)
@@ -154,6 +217,8 @@ final class AppModel {
     }
 
     func removeRoot(_ url: URL) {
+        guard !isBusy else { return }
+        markStale("Folder access changed.")
         Task {
             do {
                 try await engine.roots.removeRoot(url)
@@ -238,16 +303,18 @@ final class AppModel {
     // MARK: Planning (dry run)
 
     func previewActiveRuleSet() {
-        guard !isBusy, !isPlanning else { return }
+        guard !isBusy else { return }
         guard let set = activeRuleSet else { alert = AlertInfo(title: "No rule set", message: "Create a rule set first."); return }
         guard let root = selectedRoot else { alert = AlertInfo(title: "No folder", message: "Add or select a folder first."); return }
-        isPlanning = true
+        guard let generation = beginRequest(.planning) else { return }
         Task {
-            defer { isPlanning = false }
             do {
                 let plan = try await engine.planner.plan(ruleSet: set, roots: [root])
-                present(PlanSession(title: set.name, scope: root.lastPathComponent, plan: plan, ruleOrder: set.rules.map(\.id)))
+                guard endRequest(generation) else { return }
+                present(PlanSession(title: set.name, scope: root.lastPathComponent, plan: plan,
+                                    ruleOrder: set.rules.map(\.id), source: .rules(set, root: root)))
             } catch {
+                guard endRequest(generation) else { return }
                 alert = AlertInfo(title: "Could not build the preview", message: error.localizedDescription)
             }
         }
@@ -256,13 +323,74 @@ final class AppModel {
     /// Inline rename, drag and drop and Move to Trash: the engine plans them with the same checks and
     /// the same authority as rules. The app keeps no safety policy of its own.
     private func presentManual(title: String, scope: String, op: PlanItem.Op) {
+        guard let generation = beginRequest(.planning) else { return }
+        let grants = roots
         Task {
             do {
-                let plan = try await engine.planner.plan(manual: [op], roots: roots)
-                present(PlanSession(title: title, scope: scope, plan: plan))
+                let plan = try await engine.planner.plan(manual: [op], roots: grants)
+                guard endRequest(generation) else { return }
+                present(PlanSession(title: title, scope: scope, plan: plan, source: .manual(op, roots: grants)))
             } catch {
+                guard endRequest(generation) else { return }
                 alert = AlertInfo(title: "Could not build the preview", message: error.localizedDescription)
             }
+        }
+    }
+
+    // MARK: Stale previews (AS-003)
+
+    private func markStale(_ reason: String) {
+        guard planSession?.isPreview == true, planSession?.stale == nil else { return }
+        planSession?.stale = reason
+    }
+
+    /// Plans the same request again. Returns nil when the session cannot be rebuilt.
+    private func replan(_ source: PlanSession.Source) async -> Plan? {
+        switch source {
+        case .none: return nil
+        case .rules(let set, let root): return try? await engine.planner.plan(ruleSet: set, roots: [root])
+        case .manual(let op, let roots): return try? await engine.planner.plan(manual: [op], roots: roots)
+        }
+    }
+
+    /// Called when the app comes back to the front: plans the same request again in the background and marks the
+    /// open preview stale if the result differs. Changes nothing the user is looking at otherwise.
+    func revalidatePreview() {
+        guard let session = planSession, session.isPreview, !session.isStale, pending == nil, !isShuttingDown else { return }
+        requestGeneration += 1
+        let generation = requestGeneration
+        pending = .planning
+        Task {
+            let fresh = await replan(session.source)
+            guard endRequest(generation), planSession?.id == session.id, planSession?.isPreview == true else { return }
+            if let fresh {
+                if PlanSession.signature(fresh) != PlanSession.signature(session.plan) {
+                    markStale("Files changed since this preview was made.")
+                }
+            } else if case .none = session.source {
+                // No way to re-check (never happens for previews the app builds): leave it to the engine.
+            } else {
+                markStale("This preview could not be re-checked.")
+            }
+        }
+    }
+
+    /// Replaces a stale preview with a fresh one for the same request. The user then reviews it again.
+    func refreshPreview() {
+        guard let session = planSession, session.isPreview, pending == nil, !isShuttingDown else { return }
+        requestGeneration += 1
+        let generation = requestGeneration
+        pending = .planning
+        Task {
+            let fresh = await replan(session.source)
+            guard endRequest(generation), planSession?.id == session.id, planSession?.isPreview == true else { return }
+            guard let fresh else {
+                alert = AlertInfo(title: "Could not refresh the preview", message: "Close this preview and make a new one.")
+                return
+            }
+            planSession?.plan = fresh
+            planSession?.stale = nil
+            tree.setHighlights(fresh)
         }
     }
 
@@ -292,7 +420,7 @@ final class AppModel {
     }
 
     private func present(_ session: PlanSession) {
-        guard planSession == nil else { return }
+        guard planSession == nil, undoSession == nil, editingRuleSet == nil, !isShuttingDown else { return }
         planSession = session
         tree.setHighlights(session.plan)
     }
@@ -301,7 +429,8 @@ final class AppModel {
 
     /// Only callable from the preview sheet while it is on screen.
     func apply() {
-        guard previewOnScreen, let session = planSession, session.isPreview, session.applicableCount > 0 else { return }
+        guard previewOnScreen, !isShuttingDown, let session = planSession, session.isPreview, !session.isStale,
+              pending == nil, session.applicableCount > 0 else { return }
         let plan = session.plan
         planSession?.phase = .applying(ApplyProgress(completed: 0, total: plan.items.count, current: nil))
         applyTask = Task {
@@ -336,37 +465,54 @@ final class AppModel {
     // MARK: Undo
 
     func requestUndoLastRun() {
-        guard !isBusy else { return }
+        guard let generation = beginRequest(.undoLookup) else { return }
         Task {
             do {
-                guard let run = try await engine.undoer.lastRun(), !run.isUndone,
-                      run.entries.contains(where: { $0.outcome == .done }) else {
+                let run = try await engine.undoer.lastRun()
+                guard endRequest(generation) else { return }
+                guard let run, !run.isUndone, run.entries.contains(where: { $0.outcome == .done }) else {
                     alert = AlertInfo(title: "Nothing to undo", message: "There is no applied run to reverse.")
                     return
                 }
-                undoSession = UndoSession(run: run)
+                presentUndo(run)
             } catch {
+                guard endRequest(generation) else { return }
                 alert = AlertInfo(title: "Could not read the operation log", message: error.localizedDescription)
             }
         }
     }
 
-    /// From the result sheet: close it and offer to undo the run that just finished.
+    /// From the result sheet: undo the run THAT SHEET SHOWS, not whichever run is newest by now (AS-006). The
+    /// engine resolves its own stored run by this run's id and never executes the entries passed in.
     func undoFromResult() {
+        var shown: OperationRun?
+        switch planSession?.phase {
+        case .finished(let run): shown = run
+        case .cancelled(let run): shown = run
+        default: break
+        }
         closePlanSession()
-        requestUndoLastRun()
+        guard let shown, !isBusy else { return }
+        presentUndo(shown)
     }
 
+    private func presentUndo(_ run: OperationRun) {
+        guard undoSession == nil, planSession == nil, editingRuleSet == nil, !isShuttingDown else { return }
+        undoSession = UndoSession(run: run)
+    }
+
+    /// Only the confirmation that is on screen can start the undo, and a session that is working is never replaced.
     func confirmUndo() {
-        guard let session = undoSession, case .confirm = session.phase else { return }
+        guard !isShuttingDown, let session = undoSession, case .confirm = session.phase, undoTask == nil else { return }
         undoSession?.phase = .working
-        Task {
+        undoTask = Task {
             do {
                 let report = try await engine.undoer.undo(session.run)
-                undoSession?.phase = .finished(report)
+                if undoSession?.id == session.id { undoSession?.phase = .finished(report) }
             } catch {
-                undoSession?.phase = .failed(error.localizedDescription)
+                if undoSession?.id == session.id { undoSession?.phase = .failed(error.localizedDescription) }
             }
+            undoTask = nil
             tree.refresh()
         }
     }
