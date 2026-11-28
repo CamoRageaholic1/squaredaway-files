@@ -201,10 +201,10 @@ struct Rig {
         // Simulate a process that died: step 0 finished on disk, step 1 stopped between its two renames.
         for (i, name) in ["moved", "halfway", "untouched"].enumerated() {
             try await r.log.markStarted(ids[i], original: try #require(FileIdentity.of(d.p(name))),
-                                        tempPath: i == 1 ? d.p(".arbor-rename-x") : nil)
+                                        tempPath: i == 1 ? d.p(".squaredaway-case-x") : nil)
         }
         try FileManager.default.moveItem(atPath: d.p("moved"), toPath: d.p("moved2"))
-        try FileManager.default.moveItem(atPath: d.p("halfway"), toPath: d.p(".arbor-rename-x"))
+        try FileManager.default.moveItem(atPath: d.p("halfway"), toPath: d.p(".squaredaway-case-x"))
 
         let relaunched = try Rig(d, support: r.support)   // the run is not active in any live apply
         let settled = try #require(try await relaunched.undoer.lastRun())
@@ -213,6 +213,6 @@ struct Rig {
         let report = try await relaunched.undoer.undo(settled)
         #expect(report.restored == 2)
         #expect(d.read("moved") == "M" && d.read("halfway") == "H" && d.read("untouched") == "U")
-        #expect(!d.exists(".arbor-rename-x"))
+        #expect(!d.exists(".squaredaway-case-x"))
     }
 }

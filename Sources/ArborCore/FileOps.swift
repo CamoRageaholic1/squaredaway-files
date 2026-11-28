@@ -287,7 +287,7 @@ struct Mover {
             if Paths.sameBytes(srcReal, dstReal) { return nil }
             guard let srcFolder else { throw FileOps.Failure("\(to) already exists, and nothing is ever overwritten.") }
             // Same file under another case or normalization: two steps through a temporary name.
-            let temp = ".arbor-case-\(tempTag)"
+            let temp = ".squaredaway-case-\(tempTag)"
             try await onStart(Paths.join(srcFolder.realPath, temp), false)
             try await requireStillAllowed(dstReal)
             try FileOps.renameExclusive(srcFolder, srcName, srcFolder, temp)
@@ -304,7 +304,7 @@ struct Mover {
         }
 
         // Another volume: copy under a hidden name, verify, give it its name, then Trash the original.
-        let temp = ".arbor-partial-\(tempTag)"
+        let temp = ".squaredaway-partial-\(tempTag)"
         let tempReal = Paths.join(dstFolder.realPath, temp)
         try await onStart(tempReal, true)
         try await requireStillAllowed(dstReal)
