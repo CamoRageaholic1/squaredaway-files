@@ -7,6 +7,8 @@ Paths used below:
 - **M** = `/Users/dosisek/Projects/arbor/Tests/ArborSecurityTests/` (Mythos owns these; read-only for Astra)
 - **C** = `/Users/dosisek/Projects/arbor/Tests/ArborCoreTests/` (Opus/Sonnet)
 
+Fable re-verification (2026-11-28, after d5bac42, b5a4576, da473d8): full jailed safety suite **100 tests, 100 PASS** (3 child entry points skipped, exercised by parents). AS-013/014/015 and AS-016 (identity) verified fixed; all six starter examples import, validate and plan with nothing blocked. One new red test added afterwards: `CheckToChangeWindowTests.rootRemovedWhileStartIsJournaledIsNotActedOn` (AS-017, Low, open). The bullets below record the state before those fixes.
+
 Fable update (2026-11-28, supersedes the run counts below where they differ):
 - Full jailed safety suite at 9e290eb: **96 tests, 93 PASS, 3 FAIL** (AS-013/014/015, the three open findings). AS-012 now PASSES (fixed in 15187bd), and its retry after unlocking passes too.
 - Cross-volume (invariant 4): `CrossVolumeSafetyTests.verifiedCopyTrashesOriginalAndUndoRestoresIt` and `failedCrossVolumeCopyPreservesSource` now RUN on real disk images made inside the jail (no env var needed) and PASS. The Trash step is asserted to stay on the test image. Kill mid-copy remains Mythos's (`CrossVolumeKillTests`).

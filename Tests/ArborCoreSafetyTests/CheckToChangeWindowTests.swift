@@ -59,6 +59,38 @@ struct CheckToChangeWindowTests {
         #expect((try? f.content(parked)) == "original")
         await engine.roots.stopAccessingAll()
     }
+
+    /// Same window, grants instead of identity: the folder is removed while the start write is
+    /// blocked. The contract wants current grants checked immediately before each change.
+    @Test func rootRemovedWhileStartIsJournaledIsNotActedOn() async throws {
+        let f = try SafetyFixture(); let engine = try await f.live()
+        let source = try f.file("a.txt", "original")
+        let destination = f.root.appendingPathComponent("b.txt")
+        let preview = try await engine.planner.plan(manual: [.rename(from: source, to: destination)], roots: [f.root])
+        try #require(preview.items.count == 1 && !preview.items[0].isBlocked)
+
+        let support = f.support, root = f.root
+        let removed = Mutex(false)
+        let run = try await engine.applier.apply(preview, progress: { p in
+            guard p.current != nil else { return }
+            guard let lock = try? JournalWriteLock(support) else { return }
+            Task.detached {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                if (try? await engine.roots.removeRoot(root)) != nil { removed.set(true) }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                lock.release()
+            }
+        })
+        try #require(removed.get(), "precondition: the root was removed while the start write was blocked")
+        let outcome = try #require(run.entries.first?.outcome)
+        let listing = (try? f.fm.contentsOfDirectory(atPath: f.root.path))?.sorted() ?? ["<unreadable>"]
+        let atSource = try? f.content(source)
+        let entry = run.entries.first
+        #expect(atSource == "original",
+                "a file in a folder the user removed was changed: outcome \(outcome), root now \(listing), message \(String(describing: entry?.message))")
+        #expect(listing == ["a.txt"])
+        #expect(outcome != OperationEntry.Outcome.done)
+    }
 }
 
 /// Minimal lock box for cross-thread flags in tests.

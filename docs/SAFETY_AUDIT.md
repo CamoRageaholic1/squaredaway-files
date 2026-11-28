@@ -2,7 +2,7 @@
 
 ## Current verdict
 
-**NOT CLEARED (Fable, 2026-11-28). AS-001 to AS-012 are fixed and independently verified. Open: AS-013 (Medium, RootAccess keeps a removed root granted after reload), AS-014 and AS-015 (Low, rule store reports unreadable or crowded storage as "no rules"). No open High or Critical in this file. The full all-team release check has not yet been seen green.**
+**NOT CLEARED (Fable, 2026-11-28). AS-001 to AS-016 are fixed and independently verified (AS-016 for source identity). Open: AS-017 (Low, a folder removed during a journal write is still acted on for one step). No open High or Critical in this file. The full all-team release check has not yet been seen green.**
 
 The live factory landed in cb0b006; `SafetyRuntime.engineAvailable` is now true. Test execution uses `scripts/check.sh` and the fail-closed `write_jail.py` wrapper. Compilation is outside the jail; each test binary and its descendants may write only its dedicated temp root, `.build`, the user's Trash, and `/dev`. The wrapper's owned canaries verify denied outside write, source rename and symlink escape before any test runs. Foundation ignores TMPDIR under this sandbox on this Mac, so fixtures must use `ARBOR_TEST_TEMP_ROOT` explicitly.
 
@@ -328,7 +328,7 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 
 **Severity reason:** the engine keeps write authority over a folder the user removed, but only with two instances (or two `RootAccess` objects) on one support folder, and the app's own list no longer shows it.
 
-**Status:** OPEN. **Owner:** sonnet (`RootAccess.swift`), opus reviews. **Where:** `Sources/ArborCore/RootAccess.swift:93-138`: `restoreRoots()` activates every stored root but never stops an active root that is no longer stored; `currentRoots()` (:145), the planner's and applier's grant set, still returns it. The unresolvable branch (:102) also leaves a previously active root active.
+**Status:** FIXED — d5bac42, verified by Fable 2026-11-28: `reloadingRemovedRootClearsTheActiveRootCache` PASS in the full jailed suite (100/100); diff read: every active ID not re-granted in the current restore is stopped. **Owner:** sonnet (`RootAccess.swift`), opus reviews. **Where (original):** `Sources/ArborCore/RootAccess.swift:93-138`: `restoreRoots()` activates every stored root but never stops an active root that is no longer stored; `currentRoots()` (:145), the planner's and applier's grant set, still returns it. The unresolvable branch (:102) also leaves a previously active root active.
 
 **Failing test:** `PersistenceCorrectnessTests.reloadingRemovedRootClearsTheActiveRootCache`. Instance A adds a fixture root, instance B removes it, A reloads: `restoreRoots()` returns `[]` but `currentRoots()` is non-empty.
 
@@ -340,7 +340,7 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 
 **Severity reason:** no user file is touched and the saved rules stay intact on disk, but the user is told they have none.
 
-**Status:** OPEN. **Owner:** sonnet (`RuleSetStore.swift`). **Where:** `Sources/ArborCore/RuleSetStore.swift:41-42`: `catch { return [] }` treats every directory error (EACCES, EIO, not a directory) like "nothing saved yet".
+**Status:** FIXED — d5bac42, verified by Fable 2026-11-28: `unreadableRulesDirectoryReportsAnError` PASS; only ENOENT now means "nothing saved". **Owner:** sonnet (`RuleSetStore.swift`). **Where (original):** `Sources/ArborCore/RuleSetStore.swift:41-42`: `catch { return [] }` treats every directory error (EACCES, EIO, not a directory) like "nothing saved yet".
 
 **Failing test:** `PersistenceCorrectnessTests.unreadableRulesDirectoryReportsAnError` (folder mode 0, load returns 0 sets with no error).
 
@@ -350,7 +350,7 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 
 **Severity reason:** needs many interrupted saves; no data is lost, rules silently vanish from the list.
 
-**Status:** OPEN. **Owner:** sonnet. **Where:** `RuleSetStore.swift:44` caps the listing with `names.sorted().prefix(maximumStoredFiles)` **before** filtering valid names. Atomic-write temps (`RootAccess.swift:371`, `.<id>.json.tmp-<uuid>`) are never swept and sort before every hex file name.
+**Status:** FIXED — d5bac42, verified by Fable 2026-11-28: `leftoverTemporaryFilesDoNotHideSavedRules` PASS; names are filtered before the cap, and the store sweeps only its own hour-old `.<uuid>.json.tmp-<uuid>` regular files. **Owner:** sonnet. **Where (original):** `RuleSetStore.swift:44` caps the listing with `names.sorted().prefix(maximumStoredFiles)` **before** filtering valid names. Atomic-write temps (`RootAccess.swift:371`, `.<id>.json.tmp-<uuid>`) are never swept and sort before every hex file name.
 
 **Failing test:** `PersistenceCorrectnessTests.leftoverTemporaryFilesDoNotHideSavedRules` (1,000 hidden leftovers, one valid saved set; loadAll returns `[]`).
 
@@ -360,7 +360,7 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 
 **Severity reason:** a file the user never previewed is moved and reported done, contrary to `sourceChanged`. It takes a concurrent replacement at the same name (an app's atomic save does exactly this), and nothing is overwritten or lost; undo moves it back.
 
-**Status:** OPEN. **Owner:** opus. **Where:** `Sources/ArborCore/FileOps.swift:223-228` (Mover re-checks source identity and grant) then `:235` `await onCreatedFolder` and `:253/:261` `await onStart`. Each is a journal transaction with full fsync, and only after them does `renameSource` rename **by name** in the folder. `PlanApplier.swift:119-121`: the Trash step runs `verifiedTarget` and then `await log.markStarted`, then `FileOps.trash(target)` by path. A grant revoked during that await is also not seen (residual of AS-008).
+**Status:** FIXED for source identity — b5a4576, verified by Fable 2026-11-28: `sourceReplacedWhileStartIsJournaledIsNotMoved` PASS; diff read: `requireSameSource()` runs after `onStart` in all three move paths and `verifiedTarget` runs again after `markStarted` for Trash and tag, with no await before the syscall. The grant half of this finding is NOT fixed and continues as AS-017. **Owner:** opus. **Where (original):** `Sources/ArborCore/FileOps.swift:223-228` (Mover re-checks source identity and grant) then `:235` `await onCreatedFolder` and `:253/:261` `await onStart`. Each is a journal transaction with full fsync, and only after them does `renameSource` rename **by name** in the folder. `PlanApplier.swift:119-121`: the Trash step runs `verifiedTarget` and then `await log.markStarted`, then `FileOps.trash(target)` by path. A grant revoked during that await is also not seen (residual of AS-008).
 
 **Failing test:** `CheckToChangeWindowTests.sourceReplacedWhileStartIsJournaledIsNotMoved`. A second SQLite connection holds `BEGIN IMMEDIATE` on the fixture journal, so the engine's start write blocks after the re-check. The test renames the previewed `a.txt` aside and writes a different file at `a.txt`, then releases. Result: the replacement is at `b.txt`, `a.txt` is gone, outcome `.done` (three failed assertions). The previewed original is untouched at its parked name. Deterministic, fixture-only, nothing trashed.
 
@@ -369,6 +369,16 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 **Fix:** journal the start first (it already records the original identity), then build a fresh gate and re-check identity and grants, then make the change with no `await` in between. On a failed re-check, finish the entry as skipped/sourceChanged; recovery already settles a started entry whose original never left. Apply the same order to created-folder recording and the cross-volume source-Trash step.
 
 **Undo is not affected (source reading):** `OperationUndoer.swift:45` journals `undoing` before calling `Mover.move`, whose hooks are no-ops in undo, so its identity re-check sits directly before the rename. The fix should keep undo this way.
+
+### AS-017 — Low: a folder removed during the journal start write is still acted on for that one step
+
+**Severity reason:** one in-flight step at most (the next step re-reads grants, AS-008), and it needs a removal to land inside a journal write; nothing is overwritten and undo works. It is still a change in a folder the user had already removed.
+
+**Status:** OPEN. **Owner:** opus. **Where:** `PlanApplier.swift:49` builds the gate before the step; after `onStart`/`markStarted` returns, b5a4576 re-checks identity but against the same gate (`verifiedTarget(source, gate: gate)`, `Mover.gate`), so grants are not read again.
+
+**Failing test:** `CheckToChangeWindowTests.rootRemovedWhileStartIsJournaledIsNotActedOn`. With the journal write lock held, the test removes the fixture root through `engine.roots.removeRoot`, then releases. Result: outcome `.done`, the folder now holds `b.txt` instead of `a.txt` (three failed assertions).
+
+**Fix:** after each journal write, re-read `grantedRoots()` and check source and destination against that fresh set together with the identity re-check (for example pass the applier's grant closure into the Mover and call it in `requireSameSource`).
 
 ### Suspected, routed to mythos (durability lane)
 
