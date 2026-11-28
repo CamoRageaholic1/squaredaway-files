@@ -1,200 +1,189 @@
-# Security and durability review (SquaredAway, internal name Arbor)
+# Security and durability review (SquaredAway Files, internal name Arbor)
 
-Reviewer: Mythos. Pass 1, 2026-11-28 04:00–05:10 UTC, against HEAD `c6e78c8` plus Opus's UNCOMMITTED applier,
-journal and undo files as they stood at 05:00 (early review so they are built right; findings on uncommitted code
-say so and will be re-checked against the commit). Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*).
-Threat model: `docs/THREAT_MODEL.md`. Tests: `Tests/ArborSecurityTests/`.
+Reviewer: Mythos. **Pass 2**, 2026-11-28 01:00 local, engine at `9e290eb` (tests at `99a49e5`). Pass 1 was written
+before the engine could run; this pass has run it. Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat
+model: `docs/THREAT_MODEL.md`. Tests: `Tests/ArborSecurityTests/` (run with `./scripts/test.sh
+Tests/ArborSecurityTests`, inside the write jail).
 
-**Would I ship today? No.** Nothing ships under the release gate anyway, but on the merits: one confirmed
-crash a hostile folder can turn into a crash loop at launch (SEC-008), the journal is not power-loss durable on
-macOS (SEC-020), an interrupted run can stall recovery and undo (SEC-021), and the engine-backed tests (about 70)
-have not run once because `ArborEngine.live` is not in a committed, compiling state yet. What I would be
-comfortable with: the design. The contract now binds previews to file identity, apply re-checks before every step,
-moves are fd-relative `renameatx_np(RENAME_EXCL)`, the rule store and bookmarks meet SR-F, there is no network or
-process surface, and the platform hazards that matter are pinned by tests. The gap is evidence, not intent.
+**Would I ship today? Not yet, and it is close.** What I would stand behind now: the mutation path. Every finding
+from pass 1 that could lose or misplace a file is fixed and retested on the live engine: moves are the kernel's
+no-overwrite rename between verified folder handles, previews are bound to file identity, the journal is written
+and flushed before each change, and killing the process at random points during apply, undo, a case-only rename
+and a cross-volume copy (dozens of SIGKILLs) never lost, duplicated or half-copied a file, and undo always put
+things back. The last full run inside the jail (tests at `99a49e5`, 102 tests in 18 suites, built with
+ThreadSanitizer) passed 97; the 5 that fail are the SEC-040 proofs, red on purpose until it is fixed.
+AddressSanitizer and ThreadSanitizer reported nothing. What stops me: one open Medium found tonight by the fuzzer
+(SEC-040: every "is this inside that folder" decision is wrong for file names that start with a combining
+character, which switches off the protected-path guard for those names), the sandboxed build has never been run,
+the 100,000-file soak has not been run, and nobody has used it on real folders, which the release gate requires
+anyway. Fix SEC-040, run the soak, then the owner's trial.
 
 ## Status
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
-| SEC-008 | Folder summary traps on Int64 overflow (sparse files) | High | opus | **open**, confirmed |
-| SEC-001 | `FileManager.moveItem` replaces a file created mid-move | High | opus | fix in progress (uncommitted `FileOps.swift` uses `renameatx_np(RENAME_EXCL)`), retest when committed |
-| SEC-020 | Journal not durable across power loss (no `fullfsync`) | Medium | opus | open (uncommitted) |
-| SEC-021 | PID-based liveness: interrupted run can stay "running"; recovery only on read | Medium | opus | open (uncommitted) |
-| SEC-007 | Trash and tag act on a path string after an fd check; no post-trash identity check | Medium | opus | open (uncommitted) |
-| SEC-002 | Preview not bound to file identity | Medium | opus | contract fixed (f95650c), planner fills `expectedSource` (319c2f0); applier side uncommitted; retest pending |
-| SEC-036 | No sandbox, entitlements or hardened runtime yet | Medium | sonnet | open (backlog S6) |
-| SEC-004 | App-side protected-path guard bypassable (case, `/private`, `/etc`) | Medium | sonnet | fixed (00b3c97 removed app policy); engine guard clean by review |
-| SEC-009 | Regex bounded per match but not per plan | Low | opus | open, suspected |
-| SEC-022 | SQLite open not hardened; support path links followed | Low | opus | open (uncommitted) |
-| SEC-023 | Cross-volume copy path-based, not fsynced, xattrs unverified | Low | opus | open (uncommitted) |
-| SEC-024 | `setiopolicy_np` (no dataless materialization) not set | Low | opus | open |
-| SEC-025 | Interrupted undo later reports a restored entry as skipped | Low | opus | open (uncommitted) |
-| SEC-035 | Release build compiled with `-enable-testing` | Low | opus | open |
-| SEC-031 | Resource fallback walks argv[0]'s parents in release | Low | sonnet | open |
-| SEC-032 | Inspector Quick Looks hostile files on selection | Low | sonnet | open (accept or setting) |
-| SEC-037 | `bundle.sh` splices env vars into Info.plist XML | Low | sonnet | open |
-| SEC-038 | Release binary still carries the mock engine | Info | sonnet | open until live switch |
-| SEC-026 | A busy rejection consumes the single-use plan | Info | opus | note |
-| C-001 | Debug driver / mock env switches in release | (High) | sonnet | **verified fixed** (9134303): 0 `ARBOR_DEMO`/`ARBOR_MOCK`/`ARBOR_SNAPSHOT_DIR`/`DemoDriver` strings in a release build of HEAD |
+| SEC-040 | "Inside" checks are grapheme-based: names starting with a combining mark defeat them | Medium | opus | **open**, confirmed (new in pass 2) |
+| SEC-041 | Regex budget is wall-clock: a busy machine refuses a harmless preview | Low | opus | open, observed (new) |
+| SEC-042 | Trash is detect-after, not prevent: a parent swapped in the last microseconds trashes the wrong item | Low | owner | residual, needs written acceptance |
+| SEC-043 | Tagging a hard-linked file also tags its other names outside the root | Info | owner | residual, needs written acceptance |
+| SEC-008 | Folder summary trapped on Int64 overflow (sparse files) | High | opus | **fixed** fb3832c, retested |
+| SEC-001 | `FileManager.moveItem` replaces a file created mid-move | High | opus | **fixed** 19745c8 + 8cb4229, retested |
+| SEC-007 | Trash and tag acted on a path string after an fd check | Medium | opus | **fixed** 8cb4229, retested (residual: SEC-042) |
+| SEC-020 | Journal not durable across power loss | Medium | opus | **fixed** 9491444, by inspection (cannot cut power) |
+| SEC-021 | PID-based liveness; recovery only on read | Medium | opus | **fixed** 9491444, retested |
+| SEC-002 | Preview not bound to file identity | Medium | opus | **fixed** f95650c / 319c2f0 / 19745c8, retested |
+| SEC-036 | No sandbox, entitlements or hardened runtime | Medium | sonnet | **fixed in build config** e6f3649; sandboxed build never run (see Not checked) |
+| SEC-004 | App-side protected-path guard bypassable | Medium | sonnet | **fixed** 00b3c97, retested on the engine guard (but see SEC-040) |
+| SEC-009 | Regex bounded per match but not per plan | Low | opus | **fixed** 338d0ac, retested (was confirmed first: 300 names x 12 ms = 3.7 s at f06b584) |
+| SEC-022 | SQLite open and support directory not hardened | Low | opus | **fixed** 9491444; DEFENSIVE flag waived (SR-D3 amended: not callable from Swift) |
+| SEC-023 | Cross-volume copy path-based, unsynced, xattrs unverified | Low | opus | **fixed** 15187bd, retested |
+| SEC-024 | Dataless materialization not disabled | Low | opus | **fixed** af43b63, by inspection |
+| SEC-025 | Interrupted undo misreports | Low | opus | **fixed** 9491444, retested |
+| SEC-035 | Release build compiled with `-enable-testing` | Low | opus | **fixed** 15e5f40, retested |
+| SEC-031 | Resource fallback walks argv[0]'s parents in release | Low | sonnet | **fixed** 4808f9a, verified in source |
+| SEC-032 | Inspector Quick Looks hostile files on selection | Low | sonnet | **fixed** 4808f9a (preview on request by default) |
+| SEC-037 | `bundle.sh` splices environment into Info.plist | Low | sonnet | **fixed** 4808f9a, verified |
+| SEC-038 | Release binary carried the mock engine | Info | sonnet | **fixed** 4808f9a: 0 `MockEngine` strings in a release build |
+| SEC-026 | A busy rejection consumes the plan | Info | opus | by design; UI must say "preview again" |
+| C-001 | Debug driver / mock env switches in release | (High) | sonnet | **verified fixed** 9134303 |
 
-## Findings
+## Open findings
 
-### SEC-008 Folder summary traps on Int64 overflow — High
-High: a hostile folder crashes the app every time it is summarized, and the app summarizes the first restored root at
-launch, so one bad folder at the top of a root is a crash loop. CWE-190.
-- **Where:** `Sources/ArborCore/FileSystemScanner.swift:93` `total += Int64(st.pointee.st_size)` (also `:89`).
-- **Repro (confirmed):** 600 empty sparse files, each `ftruncate` to 16 PiB (APFS accepts it, 0 bytes allocated;
-  `PlatformHazardTests.hazardSparseFilesOverflowLogicalSizeSums`). `FolderWalker.summarize` on that folder died with
-  SIGTRAP (exit 133) before its first summary, built from HEAD in isolation. Engine test:
-  `ExhaustionTests.sparseFilesDoNotOverflowSummaries` (gated). A disk image, an external drive or a sparse-aware
-  archive delivers such a folder.
-- **Fix:** `addingReportingOverflow`, saturate at `Int64.max` (SR-G3). Same for `PackageSize`. Consider summing
-  allocated blocks for every file, not only packages, if the column is meant as "size on disk".
+### SEC-040 "Inside" checks are grapheme-based — Medium (confirmed)
+Medium: the single function behind every "is this path inside that folder" decision gives the wrong answer for a
+whole class of names an attacker can choose, and that switches off the protected-path guard (invariant 8) for those
+names. Not High because no write into a protected place was demonstrated: the separate, byte-exact grant check still
+contains every change, and no protected tree sits inside a folder that can be granted. CWE-176 / CWE-22.
+- **Where:** `Sources/ArborCore/Paths.swift:61`, `Paths.isInside`: `return p.hasPrefix(f + "/")`. Swift compares
+  Strings by extended grapheme cluster. A name that STARTS with a combining character (U+0301 accent, U+1A18
+  Buginese vowel sign, U+20DD enclosing circle, U+FE0F variation selector, U+200D zero-width joiner) fuses with the
+  `/` before it into one Character, so `"/a/b/\u{0301}x".hasPrefix("/a/b/")` is false. APFS accepts such names
+  (`apfsAcceptsNamesThatStartWithCombiningMarks`).
+- **Proof (all fail at 9e290eb):** `CombiningMarkEngineTests`:
+  - `pathsIsInsideSeesNamesThatStartWithCombiningMarks`: `isInside` false for all six names.
+  - `protectedTreesCoverNamesThatStartWithCombiningMarks`: `isProtectedItem`, `isProtectedDropFolder` and
+    `isProtectedDestination` say `/System/<mark>x`, `/Library/<mark>x`, `/usr/<mark>x`, `/Applications/<mark>x`,
+    `~/Library/<mark>x` are NOT protected (pure string checks; nothing was touched).
+  - `folderCannotMoveIntoItsOwnDescendant`: moving `album` into `album/<mark>x/album` is not flagged in the preview;
+    apply then creates the stray empty folder `album/<mark>x` (the kernel refuses the rename itself, contents intact).
+  - `destinationInsideAFolderAnotherItemRemovesIsBlocked`: a destination inside a folder the same plan renames away
+    is not blocked, so the preview no longer shows what apply does.
+  - Tripwire: `SourceSurfaceTests.pathContainmentIsByteWise`.
+- **Also affected** (by reading): iCloud Drive detection in `ItemInfo.swift` (`isInside(path, iCloudDrive)`), and a
+  folder directly inside a protected tree with such a name would be accepted as a root (`RootAccess.acceptableFolder`
+  calls `isProtectedDropFolder`; not tested end to end because that needs a real folder inside `~/Library`).
+- **How it was found:** the plan fuzzer (seed 12822726532331336774) generated a file named U+1A18…; this suite's own
+  containment helper had the same bug and reported an "escape" that was not one.
+- **Fix:** `key(path).utf8.starts(with: (f + "/").utf8)`. No `hasPrefix` / `hasSuffix` on paths anywhere (SR-B1).
 
-### SEC-001 `FileManager.moveItem` replaces a file created mid-move — High
-High: breaks invariant 3 (never overwrite) whenever anything creates the destination during the move: a browser
-finishing a download, a sync client, a second app instance. CWE-367.
-- **Evidence (confirmed, platform):** `PlatformHazardTests.hazardFileManagerMoveItemOverwritesRacingCreate`. Called
-  sequentially, `moveItem` refuses an existing destination (error 516); under a race it replaced the racer's file in
-  2,902 of 3,000 tries. `renamex_np(RENAME_EXCL)` lost 0 of 1,500 (`renamexExclNeverOverwritesRacingCreate`).
-  `copyItem` and `copyfile(COPYFILE_EXCL)` lost nothing.
-- **Status:** the approved contract requires the kernel no-overwrite rename; uncommitted `FileOps.swift:91` uses
-  `renameatx_np(..., RENAME_EXCL)` between checked directory fds. Close on commit plus
-  `ConcurrencyTests.destinationCreatedDuringApplyIsNeverReplaced` and `SourceSurfaceTests.engineUsesNoReplacePrimitives`.
+### SEC-041 Regex budget is wall-clock — Low (observed)
+The 10 ms per-name and 2 s per-plan limits (338d0ac) are measured with `Date()`. On a loaded machine a match that
+normally takes 3 ms can exceed 10 ms, and the whole preview is refused with "took too long". Observed tonight: the
+same 1,000 names were planned until the 2 s budget in a quiet run (refused at 2.04 s, correct) and refused after
+0.60 s while other suites were running. Fail-safe and retry works, but a legitimate rule can fail at random.
+- **Fix:** count work instead of time: `NSRegularExpression` calls the `.reportProgress` block at a steady rate of
+  matching steps, so a limit on callbacks per match and per plan is deterministic. Or use thread CPU time
+  (`clock_gettime(CLOCK_THREAD_CPUTIME_ID)`). **Check:** `regexTotalTimeIsBoundedAcrossManyNames` prints the timing.
 
-### SEC-020 Journal is not durable across power loss — Medium
-Medium: on macOS `fsync` does not flush the drive's cache, so `synchronous=FULL` alone can lose a committed intent
-on power loss, and invariant 7 (intent logged before the change) silently stops holding. CWE-662.
-- **Where (uncommitted):** `OperationLog.swift:106` sets `journal_mode=WAL; synchronous=FULL; foreign_keys=ON` only.
-- **Fix:** add `PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON` (SR-D3). Cannot be tested here without cutting
-  power; checked by inspection.
+### SEC-042 Trash is detect-after — Low (residual, needs the owner's acceptance)
+`FileManager.trashItem` only takes a path. The engine opens the parent folder without following links, checks the
+item's identity, trashes by canonical path, then checks that what landed in the Trash is the same item, and marks the
+entry `needsRecovery` if not (8cb4229, SR-C4). A local process that swaps the parent in the window between the check
+and `trashItem` gets a different item moved to the Trash: recoverable, flagged, never undone automatically, never
+deleted. There is no public API that trashes by file descriptor, so this cannot be closed, only narrowed.
 
-### SEC-021 Interrupted runs: PID liveness and late recovery — Medium
-Medium: after a crash, if the dead process's PID is reused, the run stays "running": `undo` throws `busy` for it and
-`reconcileInterruptedRuns` never settles it. Recovery also runs only when the log is read, not before a new apply
-starts, so a new run can act on files an unsettled run still claims (SR-D8). Durability, no direct data loss.
-- **Where (uncommitted):** `OperationLog.swift:293` (`kill(pid, 0)`), `OperationUndoer.swift:33`, `PlanApplier.swift:34`.
-- **Fix:** decide liveness with the lease, not the PID: while holding `MutationLease` (exclusive `flock`), any run
-  marked running that this process is not applying is dead by definition. Reconcile under the lease at the start of
-  every apply and undo. **Check:** `CrashHarnessTests.*` (gated).
+### SEC-043 Hard-linked files share tags — Info (residual)
+Finder tags live on the inode. If a file in a granted root is a hard link to a file elsewhere on the same volume,
+"Add tag" also tags that other name (`PlatformHazardTests.hardLinkTagsAreShared`). Moves and Trash affect only the
+name inside the root. Option: warn in the preview when `st_nlink > 1`.
 
-### SEC-007 Trash and tag act through a path after an fd check — Medium
-Medium: a local racer that swaps a parent folder for a symlink between `verifiedTarget`'s fd check and the syscall
-redirects the Trash or the tag write to an item outside the granted root (recoverable from the Trash, but outside
-scope). The trash result is recorded without comparing its identity with the checked item. CWE-367.
-- **Where (uncommitted):** `PlanApplier.swift:114-126` (`FileOps.trash(target)`, `TagStore.add(tag, to: target)`),
-  `OperationUndoer.swift:96` (`TagStore.remove`), `TagStore.swift:16,62` (path `getxattr`/`setxattr`; NOFOLLOW guards
-  only the last component). Confirmed hazard: `PlatformHazardTests.taggingThroughSymlinkURL` shows URL tagging follows
-  links (TagStore already avoids that part).
-- **Fix:** SR-C3: `openat(folder.fd, name, O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC)`, `fstat` identity, then
-  `fgetxattr`/`fsetxattr` on that fd. SR-C4: after `trashItem`, `lstat` the resulting URL; a different `(dev, ino)`
-  means `needsRecovery`, never `done`. **Check:** `EngineAttackTests.intermediateDirectorySwappedForSymlink`,
-  `sourceSwappedForSymlinkAfterPlanIsNotFollowed` (gated).
+## Fixed findings: what was retested
 
-### SEC-002 Preview not bound to file identity — Medium
-Medium: an atomic save (new inode, same name) between preview and apply let the engine act on a file nobody
-previewed. Same proposal as Astra's P0. **Fixed in contract** (`FileSnapshot`, `sourceChanged`); `SafetyGate.check`
-compares `expectedSource` (dev, ino, kind; size and mtime for files). **Retest:**
-`EngineAttackTests.sourceReplacedByDifferentFileAfterPlanIsSkipped` when the engine runs.
+All retests ran inside the write jail against committed code (commit in the Status table).
+- **SEC-008** `ExhaustionTests.sparseFilesDoNotOverflowSummaries`: 600 x 16 PiB sparse files, summary returns
+  (pass 1: SIGTRAP, exit 133).
+- **SEC-001** `ConcurrencyTests.destinationCreatedDuringApplyIsNeverReplaced` (400 races, 0 losses),
+  `SourceSurfaceTests.engineUsesNoReplacePrimitives`. Platform proof stays in `PlatformHazardTests`: `moveItem`
+  replaced a racing file in 2,902 of 3,000 tries, `renamex_np(RENAME_EXCL)` in 0.
+- **SEC-007** `intermediateDirectorySwappedForSymlink` (tag, rename, move, trash), `sourceSwappedForSymlinkAfterPlanIsNotFollowed`
+  (3), `rootSwappedForSymlinkAfterGrant`, `symlinkedFileAddTagLeavesTargetUntouched`, `OwnedTrashTests.symlinkedFileTrashMovesLinkOnly`.
+  Source: `O_NOFOLLOW_ANY` / `RENAME_NOFOLLOW_ANY` on every mutating call, tags through an fd on the item.
+- **SEC-002** `sourceReplacedByDifferentFileAfterPlanIsSkipped`.
+- **SEC-021 / SEC-025** `CrashHarnessTests`: SIGKILL mid-apply (12 kills over 300 files), mid-undo (12), mid
+  case-only rename (6): every file in exactly one place, log matches disk, undo restores, an interrupted undo resumes.
+- **SEC-020 / SEC-022** `LogDurabilityTests` (9 tests): 0700 / 0600, WAL, versioned, corrupt / truncated / garbage
+  pages never allow an unlogged change and the damaged file is kept, read-only and locked logs block changes, a
+  future schema is refused, SQL-metacharacter paths round-trip byte for byte. `fullfsync` and `checkpoint_fullfsync`
+  are set (read in source; power loss itself cannot be tested here).
+- **SEC-023** `CrossVolumeTests` (4) on real disk images: copy, verify, trash the original, undo; disk full; read-only
+  destination; destination detached during the move. New `CrossVolumeKillTests`: SIGKILL at random points of a
+  192 MB cross-volume move, 6 kills (4 with the source still in place and no destination file, 2 with the move
+  complete): original always intact in place or in the Trash at the recorded path, never a partial final name, undo
+  restores, no `.arbor-partial` files left.
+- **SEC-009** `regexBacktrackingIsBounded` (4 patterns refused in about 0.1 s), `regexTotalTimeIsBoundedAcrossManyNames`
+  (1,000 names x 3 ms: refused at 2.04 s).
+- **SEC-035** `releaseBuildIsNotTestable`. **SEC-036** `entitlementsAreMinimal` (now reads a real file: exactly the
+  three keys), `bundleScriptDeclaresNoRemoteSurface`.
+- **App (Sonnet)**: a release build of HEAD has 0 strings for `ARBOR_DEMO`, `ARBOR_MOCK`, `ARBOR_SNAPSHOT_DIR`,
+  `ARBOR_SUPPORT_DIR`, `DemoDriver`, `MockEngine`, `MockFileSystem`, `StubDraggingInfo`, `URLSession`, `NWConnection`;
+  no network framework linked. The only environment reads left are inside `#if DEBUG`.
 
-### SEC-036 No sandbox, entitlements or hardened runtime yet — Medium
-Medium for distribution: an unsandboxed build can touch anything the user can, so every engine bug has full reach.
-`bundle.sh` ad-hoc signs without `--options runtime`. Backlog S6. **Check:** `SourceSurfaceTests.entitlementsAreMinimal`
-(passes vacuously today: no file), `bundleScriptDeclaresNoRemoteSurface`.
-
-### SEC-004 App-side protected-path guard bypassable — Medium (fixed)
-The app's `ProtectedPaths` (mock and the old `ManualPlanBuilder`) compared standardized strings: `/system`,
-`~/library` (case-insensitive volume), `/etc`, `/var/root` and `/private/etc` (standardization strips `/private`)
-were all "not protected" (harness compiled from the real source, 2026-11-28). Fixed by 00b3c97: manual actions now
-go through the engine planner. The engine's `ProtectedPaths.swift` checks lexical and canonical spellings with a
-case- and normalization-insensitive key and covers `/etc`, `/private/etc`; looks right by review. **Retest:**
-`EngineAttackTests.protectedPathSpellingsAreBlocked`, `symlinkIntoProtectedTreeIsBlocked` (gated, plan only).
-
-### SEC-009 Regex bounded per match, not per plan — Low (suspected)
-`RegexGuard.firstMatch` stops one match after 50 ms and validation probes reject `(a+)+`-style patterns
-(`RuleValidator.swift:118,180`). A pattern that stays just under the budget on each name still costs 100,000 x 50 ms
-(about 80 minutes) on a big tree. Suspected, not reproduced: needs a pattern that survives the probes yet runs
-tens of ms per name. **Fix:** a cumulative regex budget per plan (SR-G1, 2 s) that fails the rule with a visible error.
-
-### SEC-022 SQLite open and support directory not hardened — Low
-`SQLiteDatabase.swift:25` opens without `SQLITE_OPEN_NOFOLLOW`; no `SQLITE_DBCONFIG_DEFENSIVE`, no
-`TRUSTED_SCHEMA 0`, no `quick_check` on open (SR-D2, D3, D5). `OperationLog.swift:97` creates `Journal/` with
-`createDirectory` (follows links in the support path) and does not `lstat`/owner-check the support directory the way
-`PrivateFiles.ensureDirectory` does (SR-D1). Tampered-support-directory attacker only. **Fix:** reuse
-`PrivateFiles.ensureDirectory` for both folders; add the flags and pragmas.
-
-### SEC-023 Cross-volume copy is path-based and unsynced — Low
-`FileOps.swift:115` copies with `copyItem(atPath: srcReal, toPath: dstFolder.realPath + temp)`: a destination folder
-swapped during a long copy puts a full copy of the user's file outside the root, and the stray copy is not cleaned up
-(`identity(in: dstFolder, temp)` is nil, so only "The copy disappeared" is reported). No `F_FULLFSYNC` before the
-source is trashed; `sameTree` ignores xattrs. **Fix:** SR-C5 (create the partial inside the open folder fd, `fcopyfile`
-per file, fsync, compare xattrs). Cross-volume harness on a disk image is still to be written.
-
-### SEC-024 Dataless materialization not disabled process-wide — Low
-`ArborEngine.live` does not call `setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS,
-IOPOL_MATERIALIZE_DATALESS_FILES_OFF)` (SR-A1; probed: returns 0 here). Today placeholders are kept out by
-`SafetyGate` and `ItemInfo` flags; the policy makes a missed check fail closed in the kernel instead of downloading.
-
-### SEC-025 Interrupted undo misreports — Low
-If undo is killed after `mover.move` but before `markUndone` (`OperationUndoer.swift:42-43`), the entry stays `done`;
-the next undo finds nothing at `toPath` and reports it skipped ("no longer at"), although the file is back. No data
-loss; the report is wrong. **Fix:** mark an `undoing` state with the target before the move, settle it like apply.
-
-### SEC-035 Release build compiled with `-enable-testing` — Low
-`scripts/build.sh:11` builds the release ArborCore with `-O -enable-testing` (internal symbols exported for
-`@testable`). Not for a distributed binary. **Check:** `SourceSurfaceTests.releaseBuildIsNotTestable` (fails today).
-
-### SEC-031 Resource fallback walks argv[0]'s parents in release — Low
-`Sources/Arbor/AppInfo.swift:38`: when the bundled SVG or ATTRIBUTION.md is missing, the release app searches up to six
-parent folders of `CommandLine.arguments[0]` and decodes the first SVG it finds. Fix: `#if DEBUG` around the fallback.
-
-### SEC-032 Inspector Quick Looks hostile files on selection — Low
-`Sources/Arbor/Views/InspectorView.swift:87`: selecting a row renders the file with `QLPreviewView`, so arrow-keying
-through a downloaded tree feeds every file to Quick Look generators (Apple's sandboxed extensions, as in Finder's
-column view). Placeholders and links are excluded. Accept the risk in writing, or add a setting to preview only on
-space.
-
-### SEC-037 `bundle.sh` splices environment into Info.plist — Low
-`scripts/bundle.sh:12-13,43-67`: `ARBOR_VERSION`/`ARBOR_BUILD` are pasted into XML unescaped. Build-time input only.
-Fix: validate `^[0-9.]+$` before use.
-
-### SEC-038 Release binary carries the mock engine — Info
-`strings` on a release build shows `MockEngine` (expected while `EngineFactory.make` returns the mock). When the
-switch to `ArborEngine.live` lands, compile `Mocks/` only under `#if DEBUG` so a release can never run on the mock.
-
-### SEC-026 A busy rejection consumes the plan — Info
-`PlanApplier.swift:17-22` consumes the registry entry before taking the lease, so "busy" also invalidates the
-preview. Safe direction; the UI must say "preview again".
-
-## Checked and found clean (this pass)
-- No network code (source tripwire; release binary links no Network/CFNetwork/WebKit, `nm -u` shows no socket or
-  URLSession symbols). No `Process`, shell, AppleScript, `dlopen`, URL scheme, `NSWorkspace.open` (tripwire).
-- C-001: release build of HEAD has no debug driver or env switches. Remaining env/launch inputs: `UserDefaults` keys
-  `defaultSort`/`autoSummarize` (settable by launch argument, harmless).
-- Drag and drop: internal only (`validateDrop` requires our own outline view as source), drops become engine plans.
-  Icons come from the type, not the file. Reveal in Finder does not open the file.
-- Glob: linear single-backtrack matcher (`Glob.swift`); also BSD `fnmatch` is linear on this Mac.
-- Templates: NUL, `/`, `.`, `..`, new leading dot and 255-byte limit enforced after expansion (`Template.swift`,
-  `NameRules`); destinations then pass the canonical grant check.
-- Rule limits: days capped at 100,000 (no `days * 86400` overflow), negative sizes rejected, empty condition list
-  matches nothing, tags with control characters refused (no forged Finder colors).
-- RootAccess (Sonnet, c6e78c8): protected and too-broad roots refused, `.withoutMounting`, stale refresh, balanced
-  start/stop, roots.plist 0600 atomic, bounded non-blocking reads.
-- RuleSetStore (Sonnet, c6e78c8): files named by UUID only, delete confined to regular files in `rulesets/`, bounded
-  read, FIFO refused, depth counted iteratively, versioned envelope, fresh IDs on import, export never overwrites.
-- SQL (uncommitted journal): every value bound, `SQLITE_TRANSIENT`, no extension loading, constant pragmas only.
-- Scanner: metadata only (lstat, path `getxattr` NOFOLLOW, fts physical), FIFOs never opened, packages never entered.
-- Platform facts pinned by tests: dangling links invisible to `fileExists`, path strings are not identities
-  (`/private` stripping, case, firmlinks), NFC/NFD aliases, hard links share tags, regex backtracking is exponential.
+## Checked and found clean
+- **No network, no process, no script surface** (source tripwires over all of `Sources/`; release binary links and
+  symbols). No deletion or truncation API outside the engine's own support files (tripwire, with the exempt files
+  listed and reviewed in `SourceSurfaceTests.swift`).
+- **Plan authority**: forged, edited and replayed plans are refused; grants come from current bookmarks and are
+  re-read before each step; a removed root stops the next change (`removedRootIsNoLongerGranted`, Astra's suite).
+- **Containment under fuzzing**: 150 random trees x templates per run: planning never wrote to disk and no unblocked
+  destination left the root (several runs, seeds printed). Apply then undo restored names, bytes, xattrs, tags and
+  mtimes in 40 random cases per run. 300 mutated rule set files per run never crashed import.
+- **Protected paths**: 24 spellings (case, `/private`, `/etc`, firmlinks, `..`, trailing and double slashes) and
+  symlinks into `/System`, `~/Library`, `/private/etc` are blocked; protected and too-broad folders are refused as
+  roots (8 cases). Limited by SEC-040.
+- **Token and template traversal**: 14 rename and 9 move cases (stem `..`, NUL, `~`, percent-encoding, 400-byte
+  expansions): blocked or contained.
+- **Rule store and import**: hostile names never become paths (13 names), delete is confined, an import with a
+  colliding ID does not replace a set, format is versioned and a future version refused, 64 MB and 200,000-deep JSON
+  refused quickly, a FIFO named `.json` does not hang.
+- **Exhaustion**: FIFO in the tree never opened, 1,500 nested folders (3x PATH_MAX) handled, extreme numbers refused
+  without a trap, 5,000 tags and a 1 MB xattr do not slow the scan.
+- **Concurrency**: two applies of one plan, two engines on one support directory, a second instance refused as busy,
+  cancel mid-run returns the partial run and the log matches the disk.
+- **AddressSanitizer**: whole suite at `de93133` (91 tests), no reports (one test failed for a fixture reason, since
+  fixed). **ThreadSanitizer**: whole suite at `99a49e5` (102 tests, engine `9e290eb`), no reports. Both work with the
+  Command Line Tools (`swiftc -sanitize=address` / `-sanitize=thread`). Child processes are covered only through
+  their exit status.
+- **Write jail** (Astra's `write_jail.py`, M6): reviewed and probed with nine extra canaries under its own profile.
+  Denied, as it should be: setxattr, chmod, utime, truncate, unlink and mkdir outside; rename out; hard-linking an
+  outside file in; writing through a symlink. Notes: (1) a denied write is invisible to a test, so an escape test
+  must aim at a folder inside the jail root or it passes for the wrong reason (mine now do); (2) `~/.Trash` is
+  writable by design, so test discipline, not the jail, keeps fixtures out of the real Trash; (3) `.build` is wholly
+  writable, including built apps: narrowing it to the test output folders would be tighter; (4) it is a write jail
+  only: tests can still read anything.
+- **Scripts** (M6): `build.sh`, `test.sh`, `bundle.sh`, `smoke.sh`: no injection path found (zsh does not word-split
+  the unquoted variables; the paths with a space are quoted), version and build validated before they reach XML, no
+  network, hardened runtime on both variants, entitlements verified after signing.
 
 ## Not checked yet (do not assume)
-- **Anything that needs the live engine**: about 70 gated tests (attacks, store, log, SIGKILL harness, exhaustion,
-  concurrency, fuzz, soak). They compile against the approved API; they have not run.
-- Cross-volume moves and volume unmount mid-copy (needs a disk image via `hdiutil`), disk full, read-only volume.
-- Case-sensitive volumes (Report.txt and report.txt as two files).
-- Sanitizers on the engine: `swiftc -sanitize=address` and `-sanitize=thread` both work with the Command Line Tools
-  here (probed); not yet run over the suites.
-- Sandboxed build behavior (bookmark scope, TCC) and notarization: no entitlements yet.
-- Power-loss durability (SEC-020) is reasoned, not tested.
-- Quick Look generator hardening and Apple frameworks: out of scope (`THREAT_MODEL.md`).
+- **The sandboxed build has never been launched.** Bookmark scope, Trash and `renameatx_np` behavior under the App
+  Sandbox are untested. Notarization is out of reach here (no Developer ID).
+- **Soak** (100,000 files, repeated cycles, memory and descriptor counts): written, not yet run on the live engine.
+  Expect it to be slow: the crash harness measured about 9 ms per moved file (two fully flushed journal commits per
+  item), so one apply of 100,000 files is roughly 15 minutes.
+- **A true mid-copy unmount**: in `destinationUnmountedMidCopyNeverLosesSource` the 256 MB move finished before the
+  forced detach took effect on this Mac, so the test verified the completed-move outcome. The SIGKILL test covers an
+  interrupted copy; a volume that disappears during the copy itself has not been observed.
+- **10,000-deep nesting**: only 1,500 levels. Building 10,000 with `mkdirat` takes over 10 minutes on APFS.
+- **Power loss** (SEC-020), **case-sensitive volumes**, **network volumes**, **iCloud Drive with real placeholders**.
+- **The app's UI paths** beyond source reading: drag and drop, Quick Look and the preview sheet were not driven by
+  me (Astra's app-model probes cover the plan-to-apply path).
+- **Folder contents during a folder move**: by contract only the top-level identity is validated.
+- Apple's frameworks and Quick Look generators: out of scope (`THREAT_MODEL.md`).
+
+## Mistakes of mine this pass (so nobody repeats them)
+- A 10,000-level fixture hung the release check (quadratic `mkdirat`); now 1,500.
+- Two of my runs left fixture data in the owner's real `~/.Trash`: a second 256 MB `large*.bin` (the first came from
+  the same test run by Opus), and empty `dest*` folders from the fuzz test. Fixed in a49db3d: any test whose passing
+  path trashes runs on a disk image the test owns and asserts the Trash path is on it. I did not delete anything from
+  the real Trash; that is the owner's folder.
+- My containment helper used `hasPrefix` (the SEC-040 bug). Fixed in 99a49e5.
