@@ -25,6 +25,8 @@ Phase A list. opus: O8 build (approved), AS-020 if not already closed by 711c28f
 
 - **After v1, from fable-review's 10:53 remarks (chief, 2026-11-28):** (d) `.atMost` compares a child's name byte-wise with readdir's spelling (UserFiles.swift:45), so a decomposed name on HFS+ or an exFAT `._name` file could be refused although the inode matches; decide it with one HFS+ and one exFAT test-owned image holding an accented, attribute-carrying file and a refused publish. (f) `.atMost` proves only the top child of a folder copy; accepted for v1 (one item, Trash only).
 
+- **After v1: exFAT and FAT32 disks (chief, 2026-11-28, AS-048).** Version 1 refuses them as destinations up front, because a file's inode changes once bytes are written there and RENAME_EXCL is unsupported, so the volume+inode identity model cannot hold. Supporting them needs another way to identify a copy (for example a content hash held on the open descriptor) and a publish that does not rely on RENAME_EXCL. Many USB sticks use these formats, so this is a likely early request.
+
 ## Name change (2026-11-28): the product is SquaredAway Files
 Plain "SquaredAway" collides with a shipping app, so the owner added the qualifier. Details in `docs/CONTRACT.md`. sonnet: N3, change the user-facing name to `SquaredAway Files`, bundle `SquaredAway Files.app`, bundle id `dev.camozeroday.squaredawayfiles`, support folder `SquaredAway Files`; check every script handles the space in the name (quote paths). grok: N4, check "SquaredAway Files" and `squaredaway-files` (GitHub, Homebrew, App Store, nearby products), add the result to `docs/research/NAME_CHECK.md`, report a hard conflict with a `CONFLICT:` line, then update every doc to the full name. Everyone else: internal `Arbor*` identifiers stay.
 
