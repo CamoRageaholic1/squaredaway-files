@@ -651,9 +651,12 @@ struct TamperedJournalTests {
         #expect(f.content(arrived) == "moved" && !f.exists(a), "something was moved although the folder it would go back to is not added")
         #expect(promised == 0, "the undo preview promises to put an item back into a folder that is no longer added")
         #expect((undone?.restored ?? 0) == 0, "undo says it restored an item into a folder that is no longer added")
+        // Checked by what the sheet does and names, not by one exact sentence: it must not offer the step, and it must
+        // name the folder the item came from and say that it has to be added again.
         withKnownIssue("SEC-055, the other end (Info): the recovery sheet says Undo can put the item back while the folder it came from is no longer added") {
-            #expect(item.explanation.contains("dd that folder again"),
-                    "the sheet does not say that the folder the item came from must be added again before Undo can put it back: \(item.explanation)")
+            #expect(!item.canUndoAfterCheck, "the sheet offers the step for Check Again and Undo although the folder the item came from is no longer added")
+            #expect(item.explanation.contains(f.root.path) && item.explanation.lowercased().contains("again"),
+                    "the sheet does not name the folder the item came from and say it must be added again: \(item.explanation)")
         }
         await fresh.roots.stopAccessingAll()
     }
