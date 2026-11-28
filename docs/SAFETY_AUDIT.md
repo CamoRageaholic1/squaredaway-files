@@ -2,7 +2,7 @@
 
 ## Current verdict
 
-**NOT CLEARED (Fable, 2026-11-28). AS-001 to AS-016 are fixed and independently verified (AS-016 for source identity). Open: AS-017 (Low, a folder removed during a journal write is still acted on for one step). No open High or Critical in this file. The full all-team release check has not yet been seen green.**
+**NOT CLEARED (Fable, 2026-11-28). AS-001 to AS-016 are fixed and independently verified (AS-016 for source identity). Open: AS-017 (Low, a folder removed during a journal write is still acted on for one step) and AS-018 (Low, a failed journal write after a cross-volume Trash step is reported as "the original is still at…"). No open High or Critical in this file. The full all-team release check has not yet been seen green.**
 
 The live factory landed in cb0b006; `SafetyRuntime.engineAvailable` is now true. Test execution uses `scripts/check.sh` and the fail-closed `write_jail.py` wrapper. Compilation is outside the jail; each test binary and its descendants may write only its dedicated temp root, `.build`, the user's Trash, and `/dev`. The wrapper's owned canaries verify denied outside write, source rename and symlink escape before any test runs. Foundation ignores TMPDIR under this sandbox on this Mac, so fixtures must use `ARBOR_TEST_TEMP_ROOT` explicitly.
 
@@ -383,6 +383,18 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 **Fix:** after each journal write, re-read `grantedRoots()` and check source and destination against that fresh set together with the identity re-check (for example pass the applier's grant closure into the Mover and call it in `requireSameSource`). In undo, build the gate after `markUndoing`.
 
 **Also reviewed, no finding:** `trashEmptyCreatedFolders` (`OperationUndoer.swift:150-160`) only trashes a folder the run created when it is still the same folder, still granted, not protected and empty apart from `.DS_Store`; it uses the Trash, not removal, with no await between the emptiness check and the call.
+
+### AS-018 — Low: a failed journal write after the cross-volume Trash step is reported as "the original is still at…"
+
+**Severity reason:** the user is told the wrong place for their file and the journal loses the Trash location, but nothing is lost (verified copy at the destination, original intact in the Trash) and it needs a journal write to fail at one specific call.
+
+**Status:** OPEN. **Owner:** opus. **Where:** `Sources/ArborCore/FileOps.swift:294-299`. One `do/catch` wraps both `FileOps.trash(srcReal)` and `try await onSourceTrashed(trashed)` (the journal write of the Trash path). Any error from the journal write is caught there and turned into the note "Copied and verified; the original could not be moved to the Trash and is still at …", and the entry is then finished `.done`.
+
+**Failing test:** `JournalFailureHonestyTests.failedTrashLocationWriteIsNotReportedAsOriginalStillInPlace`. A real two-volume move on test-owned disk images; a second SQLite connection takes the journal write lock the moment the copy gets its final name and holds it past the engine's 5 s busy timeout. Observed: the original is gone from its folder (it is in the image's Trash), `sourceTrashPath` is nil, run `.completed`, entry `.done`, and the message says the original "is still at" its old path (two failed assertions). Timing-dependent by design: if the lock loses the race the test prints a note and proves nothing; it won on the first run here.
+
+**Impact:** a false statement about where the file is, and undo no longer knows the original is in the Trash (by source reading it would copy the file back from the destination and leave the original in the Trash as a second copy; not run). It also breaks the engine's own rule that losing the log stops the run.
+
+**Fix:** catch only the Trash failure for the "still at" note. Let an `operationLog` error from `onSourceTrashed` propagate (the run becomes needsRecovery), or finish the entry as needsRecovery with the Trash path in its message.
 
 ### Suspected, routed to mythos (durability lane)
 

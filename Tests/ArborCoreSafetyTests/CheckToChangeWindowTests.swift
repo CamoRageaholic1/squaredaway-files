@@ -93,6 +93,70 @@ struct CheckToChangeWindowTests {
     }
 }
 
+/// A journal write that fails must stop the run honestly (needsRecovery), never be folded into an
+/// unrelated message. Cross-volume: after the verified copy has its name, the original goes to the
+/// Trash and the Trash location is journaled. This test makes exactly that journal write fail
+/// (SQLite busy: a second connection takes the write lock the moment the copy gets its final name
+/// and keeps it past the engine's 5 s busy timeout). Both volumes are test-owned disk images, so the
+/// original lands in the image's Trash. Timing-dependent: if the lock loses the race the test says so
+/// and proves nothing (it does not fail the gate on a lost race).
+@Suite(.enabled(if: SafetyDiskImage.shared != nil), .serialized)
+struct JournalFailureHonestyTests {
+    final class DeferredJournalLock: @unchecked Sendable {
+        private var db: OpaquePointer?
+        init?(_ support: URL) {
+            let path = support.appendingPathComponent("Journal/operations.sqlite").path
+            guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else { return nil }
+        }
+        func begin() -> Bool { sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK }
+        func release() { sqlite3_exec(db, "ROLLBACK", nil, nil, nil); sqlite3_close(db); db = nil }
+    }
+
+    @Test func failedTrashLocationWriteIsNotReportedAsOriginalStillInPlace() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume); let engine = try await f.live()
+        let image = try SafetyDiskImage(megabytes: 64)
+        defer { image.detach() }
+        let made = image.mount.appendingPathComponent("ArborSafety-cross-\(UUID().uuidString)")
+        try f.fm.createDirectory(at: made, withIntermediateDirectories: false)
+        let destinationRoot = URL(fileURLWithPath: made.resolvingSymlinksInPath().path, isDirectory: true)
+        try await engine.roots.addRoot(destinationRoot)
+        let source = try f.file("original-\(UUID().uuidString).txt", "contents")
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        let preview = try await engine.planner.plan(manual: [.move(from: source, to: destination)],
+                                                    roots: [f.root, destinationRoot])
+        try #require(preview.items.first?.issues.contains(.crossVolume) == true)
+
+        let support = f.support
+        let locked = Mutex(false)
+        let run = try await engine.applier.apply(preview, progress: { p in
+            guard p.current != nil, let lock = DeferredJournalLock(support) else { return }
+            Thread.detachNewThread {
+                let deadline = Date().addingTimeInterval(20)
+                var st = stat()
+                // The final name appears only after the verified copy was renamed into place.
+                while lstat(destination.path, &st) != 0 { if Date() > deadline { lock.release(); return } }
+                if lock.begin() { locked.set(true); usleep(5_700_000) }
+                lock.release()
+            }
+        })
+        let entry = try #require(run.entries.first)
+        let sourceGone = !f.exists(source)
+        guard locked.get(), sourceGone, entry.sourceTrashPath == nil else {
+            print("note: journal lock did not land between the Trash step and its journal write; inconclusive run")
+            await engine.roots.stopAccessingAll()
+            return
+        }
+        // The original IS in the Trash and its location was not journaled.
+        #expect(try f.content(destination) == "contents")
+        #expect(entry.message?.contains("still at") != true,
+                "the step says the original is still in place, but it is gone: \(String(describing: entry.message))")
+        #expect(run.completion == .needsRecovery || entry.outcome == .needsRecovery,
+                "an unrecorded Trash location must surface as needsRecovery; got \(run.completion), \(entry.outcome)")
+        await engine.roots.stopAccessingAll()
+    }
+}
+
 /// Minimal lock box for cross-thread flags in tests.
 final class Mutex<T>: @unchecked Sendable {
     private var value: T; private let lock = NSLock()
