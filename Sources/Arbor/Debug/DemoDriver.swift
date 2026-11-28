@@ -63,7 +63,7 @@ enum DemoDriver {
                     NotificationCenter.default.post(name: .arborDropRefused, object: nil, userInfo: ["message": "\u{201C}a.pdf\u{201D} is already in \u{201C}Docs\u{201D}."])
                 case "lsroot": if let r = smokeRoot { print("demo: files " + listing(r)) }
                 case "key": sendKey(arg)
-                case "ui": print("demo: ui alert=\(model.alert?.title ?? "-") plan=\(model.planSession != nil) undo=\(model.undoSession != nil) editor=\(model.editingRuleSet != nil) phase=\(model.planSession.map { "\($0.phase)" }.map { String($0.prefix(14)) } ?? "-")")
+                case "ui": print("demo: ui run=\(model.undoSession?.run.ruleSetName ?? "-") alert=\(model.alert?.title ?? "-") plan=\(model.planSession != nil) undo=\(model.undoSession != nil) editor=\(model.editingRuleSet != nil) phase=\(model.planSession.map { "\($0.phase)" }.map { String($0.prefix(14)) } ?? "-")")
                 case "axaudit": await axAudit(tag: arg)
                 case "dump": print("demo: rows " + model.tree.debugRows().joined(separator: " | "))
                 case "quicklook": model.tree.debugQuickLook()

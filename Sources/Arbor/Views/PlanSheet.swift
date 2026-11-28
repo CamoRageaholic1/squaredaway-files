@@ -183,7 +183,11 @@ private struct ApplyingContent: View {
                 Text("\(c.op.verb) \(c.op.source.lastPathComponent)").lineLimit(1).truncationMode(.middle)
                     .foregroundStyle(.secondary)
             }
+            if model.isCancellingApply {
+                Text("Stopping after the current item\u{2026}").foregroundStyle(.secondary)
+            }
             Button("Cancel") { model.cancelApply() }.keyboardShortcut(.cancelAction)
+                .disabled(model.isCancellingApply)
             Spacer()
         }
         .padding()

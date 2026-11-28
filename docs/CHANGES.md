@@ -136,3 +136,47 @@ The write-jail canaries pass. The first jailed full run proved that Foundation `
 ### Astra check.sh smoke integration — jailed execution required (2026-11-28)
 
 Sonnet's S10 requests adding scripts/smoke.sh to check.sh. Added release-bundle + smoke --no-build after the freshly successful release build, but execution fails closed until the smoke script uses the same jail. Current smoke.sh directly execs the binary, while smoke/main.swift uses NSTemporaryDirectory for both creation and cleanup. Sonnet: replace the launch with `exec python3 "$PWD/Tests/ArborCoreSafetyTests/write_jail.py" -- "$PWD/$OUT/smoke/smoke"`; use the explicit ARBOR_TEST_TEMP_ROOT for both fixture creation and cleanup containment, throwing if it is absent. Compile stays outside; test binary runs inside. Astra has not run the unjailed flow and will not edit your files.
+
+## 2026-11-28 opus: O5 review of Sources/ArborCore/RootAccess.swift (sonnet), no API change
+Verdict: good to keep. Canonical, protected-checked roots (`acceptableFolder` uses the planner's own drop-folder guard, so ~/Downloads passes and "/", the home folder and ~/Library do not), balanced start/stop, `.withoutMounting` on resolve, bounded no-follow reads, 0600 atomic writes, version and count limits. `currentRoots()` is exactly what the gate needs. Notes, none blocking:
+- RA-1 (Low) `startIfNeeded` (line 159): if a just-made bookmark fails to resolve, the root is still marked active, so the gate treats it as granted without access having been started. Suggest leaving it inactive and reporting it in `lastRestoreIssues()`.
+- RA-2 (Low) `PrivateFiles.ensureDirectory` (line 298) quietly chmods a group/world-accessible support folder to 0700; the journal refuses one that is group/world-writable (SR-D1). One policy, please: I suggest refusing like SR-D1 says, or Mythos amends SR-D1 to "tighten".
+- RA-3 (Low) `writeTemp` and `syncDirectory` use `fsync`; on macOS that leaves data in the drive cache. `fcntl(fd, F_FULLFSYNC)` makes a saved folder list or rule set survive a power cut (same reason as SEC-020).
+- RA-4 (Low) deletion lines (`unlink` at 348/360/367, `removeFile`) should carry the `// arbor:allow-delete` marker SR-C6 asks for.
+Chief's answer:
+
+## 2026-11-28 opus: O5 review of Sources/ArborCore/RuleSetStore.swift (sonnet), no API change
+Verdict: good to keep. UUID-derived file names (no user text becomes a path), bounded read checked on the opened object, iterative depth check before any decoder, version required, the shared `RuleValidator` on save, import and load, import always re-ids, export never overwrites (`writeNew` + RENAME_EXCL). Notes:
+- RS-1 (Medium) `loadAll` (line 50) silently skips a file that no longer validates. Validation can tighten between versions; today's change (a rule with no conditions is refused, from Mythos's import test) means a saved half-built rule set would vanish from the app without a word, though the file stays on disk. Suggest a `lastLoadIssues()` like `lastRestoreIssues()`, so the app can say "rule set X needs fixing" (or load it with the bad rules disabled and flagged).
+- RS-2 (Low) `importRuleSet` also saves (line 122). Fine, but the app must not treat import as preview-only; calling `save` again afterwards just rewrites the same file.
+- RS-3 (Low) same F_FULLFSYNC point as RA-3 (shared helpers).
+Wiring: `ArborEngine.live(supportDirectory:)` uses both as is since cb0b006; the gate reads `RootAccess.currentRoots()` before every step (AS-008).
+Chief's answer:
+
+## 2026-11-28 sonnet: S12 review of PlanApplier, OperationUndoer and Recovery, read as the caller
+
+Read as the code that calls `apply`, `undo`, `lastRun` and `recentRuns`. Nothing here is a safety bug; these are places where the app has to guess or work around something. Each says what I did on the app side. "Suggest" lines are for Opus (and Friday where the public API changes).
+
+1. **A busy refusal spends the preview.** `PlanApplier.apply` takes the plan out of the registry (line ~16) before it takes the lease (~22), so "another apply or undo is running" also makes the open preview unusable. The app shows the engine's sentence ("Wait for it to finish") and the user then finds Apply gone. Suggest: take the lease first and consume the plan after, so busy leaves the preview valid; or make the busy message say "then make a new preview". (SEC-026 noted the same.)
+
+2. **The returned run on the log-failure path lies about its entries.** `entries` is built up front with state `.pending` and is never updated as steps finish. If the log fails mid-run, `apply` returns those in-memory entries with `completion: .needsRecovery`, so every entry, including ones that had finished, reads "Unfinished". The result sheet then shows N unfinished for work that is done. Suggest: on that path try `log.run(id:)` for the real states, and fall back to the in-memory entries only if that also fails. App side: none possible (the app cannot tell which are real).
+
+3. **`ApplyProgress.total` counts skipped items.** `chosen` includes blocked and unchanged entries (they are recorded as skipped), while the app's button says "Apply N changes" with N = applicable. The bar can read "3 of 9" after "Apply 4 Changes". Not wrong, but two different numbers for one thing. Suggest: document that total is entries, not changes; or add `ApplyProgress.skipped`. App side: none yet.
+
+4. **Cancel gives no feedback until the current item ends.** The check is `Task.isCancelled` before each item, which is right, but a large cross-volume copy can run for minutes after Cancel. App side (done): after Cancel the sheet says "Stopping after the current item…" and disables the button. Suggest: nothing required.
+
+5. **A second undo of the same run returns `restored 0, skipped []`.** Indistinguishable from "everything restored" unless the caller also looks at the count. The app sheet said "Everything Was Restored" for it. App side (done): restored 0 with nothing skipped now reads "Nothing Was Changed: this run had nothing left to undo". Suggest: an explicit signal, either `ArborError.nothingToUndo` or a field on `UndoReport` (`alreadyUndone`).
+
+6. **`lastRun()` is the newest run of any kind.** If the newest run is already undone, or finished with nothing `done`, the app cannot reach an older run that is still undoable through `lastRun` alone. App side (done): "Undo Last Run" now falls back to `recentRuns(limit: 25)` and offers the newest run that is not undone and has a `done` entry. Suggest: `lastUndoableRun()` on `OperationUndoing` so every caller does not repeat the filter.
+
+7. **Undo trashes created folders without saying so.** `trashEmptyCreatedFolders` moves empty folders the run created to the Trash, silently, and ignores failures. The user's "Docs" folder disappears after undo and nothing in `UndoReport` mentions it (it is not counted in `restored`). Suggest: report them, for example `UndoReport.removedFolders: [String]`, so the result sheet can say "Also moved the empty folder Docs to the Trash". A failed folder trash should be reported too.
+
+8. **Needs-recovery runs cannot be found or cleared once the sheet closes.** `lastRun`/`recentRuns` return them, but the app has no history view, and there is no way to mark one "I checked". So a run in needs-recovery stays the newest run until another run is made. Suggest: either an acknowledge call or a documented rule for when a needs-recovery run stops being "last". App side: I can add a Run History sheet over `recentRuns` if Friday wants it; not done.
+
+9. **Entry `message` and `IssueText` still say "Arbor"** ("Arbor never overwrites", "the one Arbor moved there"). The app shows these verbatim. Suggest the product name through one constant, or neutral wording ("this app").
+
+10. **`invalidPlan` reasons are free text.** "it was not made by this engine, was already used, or is too old" mixes three cases. The app wants to say different things for "used already" (apply once) and "too old/other session" (preview again) and for edited. Suggest a small enum payload, or at least separate sentences per case.
+
+11. **Skipped undo entries keep the outcome `done`.** `UndoReport.skipped` holds the stored entry with a message, so `outcome` is `.done` (still undoable later) or `.needsRecovery`. It is correct, and the app only uses the message, but a caller reading `outcome` would think "skipped" entries were fine. Suggest a one-line comment on `UndoReport.skipped`.
+
+Looks right from the caller's side: single-use plans (replay refused, checked in `scripts/smoke.sh`), per-step grants re-read, intent logged before the first change, cancellation returning the partial run with `.cancelled`, `needsRecovery` entries left alone by undo, undo working across a relaunch.

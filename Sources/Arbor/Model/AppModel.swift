@@ -96,6 +96,7 @@ final class AppModel {
     var isPlanning: Bool { pending == .planning }
     var isLoadingTree = false
     private(set) var isShuttingDown = false
+    private(set) var isCancellingApply = false
     var planSession: PlanSession?
     var previewOnScreen = false
     var undoSession: UndoSession?
@@ -474,6 +475,7 @@ final class AppModel {
                 planSession?.phase = .failed(error.localizedDescription)
             }
             applyTask = nil
+            isCancellingApply = false
             tree.refresh()
         }
     }
@@ -483,7 +485,12 @@ final class AppModel {
         planSession?.phase = .applying(p)
     }
 
-    func cancelApply() { applyTask?.cancel() }
+    /// Cancel is cooperative: the engine finishes the item it is on and stops before the next one.
+    func cancelApply() {
+        guard applyTask != nil else { return }
+        isCancellingApply = true
+        applyTask?.cancel()
+    }
 
     func closePlanSession() {
         guard applyTask == nil else { return }
@@ -497,10 +504,15 @@ final class AppModel {
         guard let generation = beginRequest(.undoLookup) else { return }
         Task {
             do {
-                let run = try await engine.undoer.lastRun()
+                func undoable(_ r: OperationRun) -> Bool { !r.isUndone && r.entries.contains { $0.outcome == .done } }
+                var candidate = try await engine.undoer.lastRun()
+                // The newest run may already be undone (or have changed nothing) while an older one can still be undone.
+                if candidate.map(undoable) != true {
+                    candidate = try await engine.undoer.recentRuns(limit: 25).first(where: undoable)
+                }
                 guard endRequest(generation) else { return }
-                guard let run, !run.isUndone, run.entries.contains(where: { $0.outcome == .done }) else {
-                    alert = AlertInfo(title: "Nothing to undo", message: "There is no applied run to reverse. This command only offers the newest run.")
+                guard let run = candidate else {
+                    alert = AlertInfo(title: "Nothing to undo", message: "No applied run is left to reverse.")
                     return
                 }
                 presentUndo(run)

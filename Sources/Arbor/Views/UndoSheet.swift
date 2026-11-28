@@ -79,7 +79,10 @@ struct UndoSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
             Divider()
-            if r.skipped.isEmpty {
+            if r.skipped.isEmpty, r.restored == 0 {
+                ContentUnavailableView("Nothing Was Changed", systemImage: "equal.circle",
+                                       description: Text("This run had nothing left to undo. It may already have been undone."))
+            } else if r.skipped.isEmpty {
                 ContentUnavailableView("Everything Was Restored", systemImage: "checkmark.seal")
             } else {
                 List(r.skipped) { e in
