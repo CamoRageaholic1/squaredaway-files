@@ -60,6 +60,9 @@ struct UndoSheet: View {
                         .font(.callout).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                // The preview is a check at one moment, not a promise: undo looks at each item again as it goes.
+                Text("Checked just now. Undo checks each one again as it goes.")
+                    .font(.caption).foregroundStyle(.tertiary)
                 if s.run.completion != .completed {
                     Label(s.run.completion == .cancelled
                           ? "This run was cancelled part way. Only the finished part is listed."
