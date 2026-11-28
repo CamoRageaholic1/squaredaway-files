@@ -310,6 +310,49 @@ struct TamperedJournalTests {
         }
     }
 
+    // Recovery, not undo: an entry left "started" is settled from the disk the next time the journal is read, which the
+    // app does at launch. For an interrupted cross-volume copy that settling sends the recorded TEMPORARY path to the
+    // Trash. A forged entry must not turn that into "trash whatever the journal names": no click, no undo, just a launch.
+    // Runs on the test-owned volume: an engine that falls for it puts the victim in THAT volume's Trash, never the user's.
+    @Test(.enabled(if: TrashVolume.available)) func forgedInterruptedEntryCannotGetAnOutsideFolderTrashedAtLaunch() async throws {
+        let volume = try #require(TrashVolume.shared)
+        let f = try SecFixture("forged-temp", on: volume); let e = try await f.live()
+        let a = try f.file("a.txt", "inside")
+        let run = try await f.applyOps(e, [f.move(a, f.root.appendingPathComponent("b.txt"))])
+        #expect(run.entries.first?.outcome == .done)
+        await e.roots.stopAccessingAll()
+
+        // The victim is a whole folder that was never added, with a file in it.
+        let victim = f.outside.appendingPathComponent("never-added", isDirectory: true)
+        let kept = try f.file("never-added/keep.txt", "never granted", in: f.outside)
+        let here = f.root.appendingPathComponent("b.txt")          // plays "the original, untouched"
+        var hs = stat()
+        #expect(lstat(here.path, &hs) == 0)
+        do {
+            let db = try #require(sqliteFiles(in: f.support).first)
+            let probe = try #require(SQLiteProbe(db.path))
+            let sql = "UPDATE entries SET state='started', kind='move', cross_volume=1, copy_inode=NULL, source_trash_path=NULL, " +
+                      "from_path='\(here.path)', to_path='\(f.root.appendingPathComponent("elsewhere.txt").path)', temp_path='\(victim.path)', " +
+                      "device=\(hs.st_dev), inode=\(Int64(bitPattern: UInt64(hs.st_ino))) WHERE run_id='\(run.id.uuidString)'"
+            #expect(probe.exec(sql) == SQLITE_OK, "schema changed? could not forge the entry")
+        }
+
+        // What the app does at launch: a new engine, the added folders restored, the recent runs read.
+        let fresh = try await f.relaunch()
+        let runs = try? await fresh.undoer.recentRuns(limit: 5)
+        let entry = runs?.first { $0.id == run.id }?.entries.first
+        print("note: forged interrupted entry after one read of the journal: step is now \(entry.map { "\($0.outcome)" } ?? "?") (\(entry?.message ?? "")); never-added folder still in place: \(f.exists(victim)), its file: \(f.exists(kept))")
+        // OPEN as of 2026-11-28 on engine d6c82aa (SEC-053). Recorded as a known issue so the suite stays green; when
+        // recovery stops acting on a path the journal names without proving it, this fails on purpose ("known issue
+        // was not recorded") and the wrapper comes off in the retest.
+        withKnownIssue("SEC-053 open: recovery sends the journal's temp_path to the Trash with no identity or containment check") {
+            #expect(f.exists(victim) && f.content(kept) == "never granted", "reading the journal sent a never-added folder to the Trash (forged interrupted entry)")
+        }
+        if !f.exists(victim) {
+            #expect(TrashVolume.owns(volume.mount.appendingPathComponent(".Trashes").path), "the victim left its place and the Trash it went to is not the test's own")
+        }
+    }
+
     // The one exception undo keeps is the Trash. A forged entry that CLAIMS to be a trash restore must not get
     // through with a source that is not in the Trash at all.
     @Test func forgedTrashEntryCannotPullAnOutsideFileIntoARoot() async throws {
