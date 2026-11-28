@@ -47,3 +47,11 @@ A move to a different disk is not instant. The preview warns you. SquaredAway Fi
 A move that stays on the same disk is a normal move. Finder tags and comments stay with the file.
 
 Renaming `Report.pdf` to `report.pdf` only changes letter case. macOS disks often treat those names as the same file. SquaredAway Files does the rename in two steps, through a temporary name. The preview warns you. The warning does not stop the rename.
+
+## Undo of a move to the Trash
+
+A sandboxed build uses the same Trash as Finder. Undo of a Move to Trash step puts the item back.
+
+Sonnet checked that in the sandboxed test app, on engine `64e523c`, with one file named `SquaredAwaySandboxTrashProbe-2026-11-28.txt`. Apply moved it into the Trash and left the other file in the tree. After a relaunch the undo preview said it could be put back, 1 of 1, none blocked. Undo brought it back, and the Trash no longer held it. `scripts/sandbox-test.sh` now includes that case (launch 4 and 5) and the script passed. If undo does not bring the file back, the script leaves it in the Trash and names it. It does not delete anything from the Trash. This note did not run the script.
+
+A later commit, `d6c82aa`, stops asking the Trash folder whether it may be changed before that restore. It still checks whether the item itself is locked, and it still checks the folder the item goes back into. If the system then refuses the move out of the Trash, undo skips the item and says why. Sonnet reran the same script on `d6c82aa` (08:50). It passed again: preview 1 of 1, the file came back, and nothing was left in the Trash. The security review marks SEC-051 fixed and retested (`fe033d5`). A later note in that file (`2368aa3`) records the sandbox Trash result as the app lead's, the same before and after `d6c82aa`. Cross-volume moves under the sandbox are still untested there. This note did not edit that review.
