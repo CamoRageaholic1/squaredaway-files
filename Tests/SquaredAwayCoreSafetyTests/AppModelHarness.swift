@@ -73,6 +73,13 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
     var recent: [OperationRun] = []
     func setRecent(_ runs: [OperationRun]) { recent = runs }
     func recentRuns(limit: Int) async throws -> [OperationRun] { journalReads += 1; return Array(recent.prefix(limit)) }
+    /// What "Check Again" settles: after it the journal holds `settled` for that run.
+    var settledByCheckAgain: OperationRun?
+    func setSettledByCheckAgain(_ run: OperationRun) { settledByCheckAgain = run }
+    func checkAgain(_ run: OperationRun) async throws -> RecoveryReport {
+        if let settled = settledByCheckAgain { recent = [settled] }
+        return RecoveryReport(runID: run.id, items: [])
+    }
     func undo(_ run: OperationRun) async throws -> UndoReport {
         undoCalls += 1
         return try await withCheckedThrowingContinuation { undoWaiters.append($0) }
@@ -144,6 +151,34 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         } else {
             #expect(model.interruptedRun?.id == run.id, "a \(completion) run was not reported at launch")
         }
+    }
+
+    /// AS-024: the undo confirmation lists what will be reversed. After "Check Again" has settled
+    /// more steps of an uncertain run, "Undo the Finished Part" must show the run as the journal now
+    /// holds it, because the engine reverses by the stored run, not by the list on screen.
+    @Test func undoAfterCheckAgainListsWhatTheJournalNowHolds() async throws {
+        let (model, service) = fixture()
+        let a = OperationEntry(kind: "rename", fromPath: ModelProbeEngine.root.path + "/a",
+                               toPath: ModelProbeEngine.root.path + "/a2", outcome: .done)
+        var b = OperationEntry(kind: "rename", fromPath: ModelProbeEngine.root.path + "/b",
+                               toPath: ModelProbeEngine.root.path + "/b2", outcome: .needsRecovery)
+        let uncertain = OperationRun(ruleSetName: "probe", entries: [a, b], completion: .needsRecovery)
+        b.outcome = .done
+        let settled = OperationRun(id: uncertain.id, ruleSetName: "probe", entries: [a, b], completion: .needsRecovery)
+        await service.setRecent([uncertain])
+        await service.setSettledByCheckAgain(settled)
+        // The sheet as it stands after its report loaded (set directly: no preferences are written).
+        var session = RecoverySession(run: uncertain)
+        session.phase = .loaded(RecoveryReport(runID: uncertain.id, items: []))
+        model.recoverySession = session
+
+        model.checkRecoveryAgain()
+        try await waitFor { if case .loaded = model.recoverySession?.phase { return await service.recent.first?.entries.last?.outcome == .done }; return false }
+        model.undoFromRecovery()
+        try await waitFor { model.undoSession != nil }
+        #expect(model.undoSession?.restorable.count == 2,
+                "the confirmation lists \(model.undoSession?.restorable.count ?? -1) change(s); the journal holds 2 that undo will reverse")
+        await service.drain()
     }
 
     /// AS-022: opening a rule in the editor and saving it unchanged must not change what it matches.

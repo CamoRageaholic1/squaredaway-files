@@ -2,7 +2,7 @@
 
 ## Current verdict
 
-**NO OPEN FINDING IN THIS FILE (Fable, 2026-11-28 06:09). AS-001 to AS-023 are fixed and independently verified with their tests. The full release check (`scripts/check.sh`, with the 100,000-file soak) was GREEN on all 21 checks at commit 7c48584 on a frozen tree (2026-11-28 04:38; tag `release-gate-green-1`): core 118/118, safety 110/110, security 123/123, app-model probes 13/13, smoke passed, both audit gates, release-binary tripwires. This is not a release clearance: the gate itself says it is not permission to distribute, the owner's trial and sign-off remain, and the limits listed in `docs/SAFETY_COVERAGE.md` stand.**
+**ONE OPEN FINDING, LOW (Fable, 2026-11-28 06:15): AS-024, sonnet, found after the green gate (the undo confirmation after "Check Again" lists fewer changes than undo reverses). AS-001 to AS-023 are fixed and independently verified with their tests. The full release check (`scripts/check.sh`, with the 100,000-file soak) was GREEN on all 21 checks at commit 7c48584 on a frozen tree (2026-11-28 04:38; tag `release-gate-green-1`): core 118/118, safety 110/110, security 123/123, app-model probes 13/13, smoke passed, both audit gates, release-binary tripwires. This is not a release clearance: the gate itself says it is not permission to distribute, the owner's trial and sign-off remain, and the limits listed in `docs/SAFETY_COVERAGE.md` stand.**
 
 What that green does and does not say (details in `docs/STATUS.md`, 04:38):
 - The soak passes on Mythos's measure of 7079c2d (live heap sampled after each cycle; rule and 64 MB limit unchanged), accepted by the chief. On the earlier measure (resident size sampled mid-cycle) the 02:59 run was red. Peak memory during a 100,000-file cycle was 381 to 455 MB.
@@ -454,6 +454,16 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 **Failing test:** `AppModelSafetyTests.absurdNumbersAreRefusedBeforeConversion`: a size or day count of 1e30 passes validation for all four kinds. The test checks validation only and never performs the conversion.
 
 **Fix:** reject values above a sane limit in `validationError` (the engine's own limits), and convert with a checked initializer.
+
+### AS-024 — Low: after "Check Again", the undo confirmation lists fewer changes than undo will reverse
+
+**Severity reason:** the user confirms a shorter list than what is then reversed. Everything reversed belongs to that same run and nothing is overwritten, and it only arises after a run that ended uncertain plus a "Check Again" that settled more steps.
+
+**Status:** OPEN (found after THAW, 2026-11-28 06:15). **Owner:** sonnet. **Where:** `Sources/SquaredAwayFiles/Model/AppModel.swift:320-324` `undoFromRecovery()` passes `recoverySession.run`, the copy of the run captured when the recovery sheet opened (`RecoverySession.run`, :67-72). `checkRecoveryAgain()` (:306-317) lets the engine settle provable steps in the journal but never refreshes that copy. `UndoSession.restorable` (:63) is built from the copy, while the engine reverses by the stored run id.
+
+**Failing test:** `AppModelSafetyTests.undoAfterCheckAgainListsWhatTheJournalNowHolds` (app-model probes): a run with one done and one needs-recovery step; "Check Again" settles the second in the probe journal; the confirmation then lists 1 change, the journal holds 2.
+
+**Fix:** after `checkAgain` returns, read the run again from the journal (for example from `recentRuns`, by id) and use that for the sheet and for the undo confirmation; do the same before any undo confirmation opened from a copy that may be old.
 
 ### App model: read and found sound (2026-11-28)
 
