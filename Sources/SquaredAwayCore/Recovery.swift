@@ -21,6 +21,7 @@ enum Recovery {
         let destinationFolder: String // canonical
         let name: String
         let identity: FileIdentity    // volume and inode journaled before the copy began
+        let contents: UserFiles.Contents  // nothing, or only this step's own copy, by volume and inode (F2)
         var leftHere: String { " Something is left at \(temp); it was not removed because no folders were available to check it against." }
     }
 
@@ -97,14 +98,18 @@ enum Recovery {
         guard Paths.sameBytes(Paths.lastComponent(real), name), Paths.sameBytes(Paths.parent(real), destinationFolder) else { return (nil, left) }
         let expected = FileIdentity(device: device, inode: inode, isDirectory: true, isSymlink: false)
         guard let now = FileIdentity.of(real), now.isDirectory, !now.isSymlink, now.isSameItem(expected) else { return (nil, left) }
-        return (Cleanup(temp: temp, destinationFolder: destinationFolder, name: name, identity: expected), "")
+        // What it may hold: nothing, or the one copy this step made, by volume and inode journaled for it.
+        let contents: UserFiles.Contents = e.copyInode.map {
+            .atMost(name: Paths.lastComponent(Paths.standardized(to)), identity: FileIdentity(device: device, inode: $0, isDirectory: false, isSymlink: false))
+        } ?? .nothingBut([])
+        return (Cleanup(temp: temp, destinationFolder: destinationFolder, name: name, identity: expected, contents: contents), "")
     }
 
     /// Removes a proven leftover copy folder through the choke point; returns the sentence for the step's message.
     static func removeOwnCopyFolder(_ c: Cleanup, grants: @escaping UserFiles.Grants) async -> String {
         do {
             let folder = try FileOps.openFolder(c.destinationFolder)
-            try await UserFiles.trash(.init(in: folder, c.name), expected: c.identity, grants: grants)
+            try await UserFiles.trash(.init(in: folder, c.name), expected: c.identity, contents: c.contents, grants: grants)
             return " The unfinished copy at \(c.temp) was moved to the Trash."
         } catch {
             return " Something is left at \(c.temp); it was not removed (\(error.localizedDescription))."

@@ -141,6 +141,7 @@ public struct PlanApplier: PlanApplying {
                     try await log.markStarted(entry.id, original: source.identity, tempPath: temp, crossVolume: cross)
                 }
                 mover.onTempCreated = { box in try await log.recordTempIdentity(entry.id, device: box.device, inode: box.inode) }
+                mover.onCopyTarget = { inode in try await log.recordCopy(entry.id, copyInode: inode) }
                 mover.onCopied = { inode in try await log.recordCopy(entry.id, copyInode: inode) }
                 mover.onSourceTrashed = { path in try await log.recordSourceTrash(entry.id, path: path) }
                 let note = try await mover.move(from: Paths.standardized(from), to: Paths.standardized(to),
@@ -174,6 +175,9 @@ public struct PlanApplier: PlanApplying {
                 try await finish(entry.id, added ? .done : .skipped, message: added ? nil : "Nothing to change.",
                                      result: FileSnapshot.of(target), tagWasPresent: !added)
             }
+        } catch let error as UserFiles.Stranded {
+            // AC3: never an ordinary failure: the item is under a temporary name, and the journal says where.
+            try await finish(entry.id, .needsRecovery, toPath: error.path, message: error.localizedDescription)
         } catch let error as SquaredAwayError {
             if case .operationLog = error { throw error }
             try await finish(entry.id, .failed, message: error.localizedDescription)

@@ -24,6 +24,29 @@ enum UserFiles {
         var errorDescription: String? { reason }
     }
 
+    /// The object was moved under a temporary name and could not be put back: the journal must say where it is.
+    struct Stranded: Error, LocalizedError {
+        let path: String
+        let reason: String
+        var errorDescription: String? { "It is now at \(path) (\(reason)); undo can put it back from there once checked." }
+    }
+
+    /// What a folder may hold when it goes to the Trash, checked after the grants read, right before the call.
+    enum Contents: Sendable {
+        case anything
+        case nothingBut(Set<String>)                       // e.g. [".DS_Store"]: an empty folder in all but that
+        case atMost(name: String, identity: FileIdentity)  // empty, or only the engine's own verified child
+
+        func allows(_ names: [String], child: (String) -> FileIdentity?) -> Bool {
+            switch self {
+            case .anything: return true
+            case .nothingBut(let allowed): return names.allSatisfy(allowed.contains)
+            case .atMost(let name, let identity):
+                return names.isEmpty || (names.count == 1 && Paths.sameBytes(names[0], name) && child(name)?.isSameItem(identity) == true)
+            }
+        }
+    }
+
     /// Where an object may be for the action to touch it.
     enum Containment: Sendable {
         case added   // inside the folders added right now, and not a protected place
@@ -52,11 +75,18 @@ enum UserFiles {
     // MARK: actions
 
     /// Sends the object to the Trash and returns where it went.
+    /// `contents`: for a folder, what it may hold; decided here, after the grants read (AC2, AS-030).
     @discardableResult
     static func trash(_ place: Place, expected: FileIdentity, from containment: Containment = .added,
-                      grants: Grants) async throws -> String? {
+                      contents: Contents = .anything, grants: Grants) async throws -> String? {
         let gate = SafetyGate(grantedRoots: await grants())   // the last await
         try prove(place, expected: expected, containment: containment, gate: gate)
+        if case .anything = contents {} else {
+            guard let folder = place.folder, let inside = FileOps.contents(of: place.name, in: folder, expected: expected),
+                  contents.allows(inside.names, child: inside.identity) else {
+                throw Refused("\(place.canonical) holds something this step did not put there, so it was left where it is.")
+            }
+        }
         do { return try FileOps.trash(place.canonical) }
         catch { throw Refused("\(place.canonical) could not be moved to the Trash: \(error.localizedDescription)") }
     }
@@ -70,6 +100,66 @@ enum UserFiles {
         try proveTarget(folder, name, gate: gate)
         if let held = place.folder { try FileOps.renameExclusive(held, place.name, folder, name) }
         else { try FileOps.renameExclusive(path: place.canonical, folder, name) }
+    }
+
+    /// A case-only rename (AC3): the object goes to `temp` and then to `name` inside `folder` with ONE grants read;
+    /// both steps are proved before the first, and nothing awaits between them. If the second step fails the
+    /// first is undone at once; only if that fails too does it throw `Stranded`, naming where the object is.
+    static func renameThroughTemporary(_ place: Place, expected: FileIdentity, from containment: Containment,
+                                       temp: String, into folder: FileOps.Folder, name: String, grants: Grants) async throws {
+        try FileOps.requireOneComponent(temp)
+        try FileOps.requireOneComponent(name)
+        guard let held = place.folder else { throw Refused("\(place.canonical) cannot be renamed in two steps without its folder.") }
+        let gate = SafetyGate(grantedRoots: await grants())   // the last await
+        try prove(place, expected: expected, containment: containment, gate: gate)
+        try proveTarget(held, temp, gate: gate)
+        try proveTarget(folder, name, gate: gate)
+        try FileOps.renameExclusive(held, place.name, held, temp)
+        do { try FileOps.renameExclusive(held, temp, folder, name) }
+        catch {
+            do { try FileOps.renameExclusive(held, temp, held, place.name) }
+            catch { throw Stranded(path: Paths.join(held.realPath, temp), reason: error.localizedDescription) }
+            throw error
+        }
+    }
+
+    /// Copies the object, verified (bytes, attributes, link text), into `folder`, which must be the engine's own
+    /// folder of identity `folderIdentity`, under `name` (AC1: a copy writes into the user's folders, so it is
+    /// an action like any other). Returns the copy's identity.
+    /// `target`: for a regular file, the empty file `makeFile` made (and the caller journaled) to copy into, so
+    /// even a half-written copy is provably the engine's own; nil for a folder or a link, which are copied whole.
+    static func copy(_ place: Place, expected: FileIdentity, from containment: Containment,
+                     into folder: FileOps.Folder, folderIdentity: FileIdentity, name: String, target: FileIdentity?,
+                     grants: Grants) async throws -> FileIdentity {
+        try FileOps.requireOneComponent(name)
+        let gate = SafetyGate(grantedRoots: await grants())   // the last await
+        try prove(place, expected: expected, containment: containment, gate: gate)
+        guard folder.isStillAtItsPlace, let own = FileOps.identity(in: folder), own.isSameItem(folderIdentity) else {
+            throw Refused("The folder for the copy at \(folder.realPath) was moved or replaced, so nothing was copied.")
+        }
+        let destination = Paths.join(folder.realPath, name)
+        guard gate.isGranted(canonical: destination), !ProtectedPaths.isProtectedDestination(destination) else {
+            throw Refused("\(destination) is not inside the folders you added, so nothing was copied.")
+        }
+        if let target {
+            try FileOps.copyFileVerified(from: place, expected: expected, into: folder, name, target: target)
+        } else {
+            try FileOps.copyVerified(from: place.canonical, to: destination)
+        }
+        guard let copy = FileOps.identity(in: folder, name) else { throw Refused("The copy at \(destination) disappeared.") }
+        return copy
+    }
+
+    /// Creates an empty file `name` inside `folder` (the engine's own copy folder) and returns its identity.
+    static func makeFile(_ name: String, in folder: FileOps.Folder, grants: Grants) async throws -> FileIdentity {
+        try FileOps.requireOneComponent(name)
+        let gate = SafetyGate(grantedRoots: await grants())   // the last await
+        try proveTarget(folder, name, gate: gate)
+        let fd = openat(folder.fd, name, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw Refused("The file for the copy could not be made in \(folder.realPath): \(FileOps.errnoText()).") }
+        close(fd)
+        guard let made = FileOps.identity(in: folder, name) else { throw Refused("The file for the copy disappeared.") }
+        return made
     }
 
     /// Creates the folder `name` inside `folder` and returns it opened, with its identity.

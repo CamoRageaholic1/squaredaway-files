@@ -58,6 +58,10 @@ public struct OperationUndoer: OperationUndoing {
                     try await perform(reversal, of: entry, gate: gate)
                     try await log.markUndone(entry.id)
                     restored += 1
+                } catch let error as UserFiles.Stranded {
+                    // AC3: the item sits under a temporary name; the journal says exactly where, and Check Again finds it.
+                    try await log.finish(entry.id, .needsRecovery, toPath: error.path, message: error.localizedDescription)
+                    skipped.append(Self.skipped(entry, error.localizedDescription))
                 } catch let error as SquaredAwayError {
                     if case .operationLog = error { throw error }
                     try await log.markUndoAbandoned(entry.id)
@@ -235,9 +239,16 @@ public struct OperationUndoer: OperationUndoing {
     private func perform(_ reversal: Reversal, of entry: OperationLog.Entry, gate: SafetyGate) async throws {
         var mover = Mover(gate: gate)
         mover.currentGrants = grantedRoots
+        // F4/F5: undo's own temporary names and copy folders are journaled too, so a step refused halfway always
+        // says where the item is, and a leftover stays findable.
+        let log = self.log
+        mover.onStart = { temp, _ in if let temp { try await log.recordTemp(entry.id, path: temp) } }
+        mover.onTempCreated = { box in try await log.recordTempIdentity(entry.id, device: box.device, inode: box.inode) }
         switch reversal {
         case .move(let from, let to, let expected, let source, let thenTrashCopy, _, _):
-            try await mover.move(from: from, to: to, expected: expected, source: source)
+            if let note = try await mover.move(from: from, to: to, expected: expected, source: source) {
+                try await log.noteOnEntry(entry.id, note)
+            }
             if thenTrashCopy { try await trashCopyIfOurs(entry) }
         case .trashCopy:
             try await trashCopyIfOurs(entry)   // the original never left; only the copy goes
@@ -298,7 +309,10 @@ public struct OperationUndoer: OperationUndoing {
                   let parent = try? FileOps.openFolder(Paths.parent(Paths.canonicalItem(folder.path)))
             else { continue }
             let place = UserFiles.Place(in: parent, Paths.lastComponent(Paths.canonicalItem(folder.path)))
-            if (try? await UserFiles.trash(place, expected: id, grants: grantedRoots)) != nil { removed.append(folder.path) }
+            // AC2: "empty" is decided inside the choke point, after its grants read, right before the Trash call.
+            if (try? await UserFiles.trash(place, expected: id, contents: .nothingBut([".DS_Store"]), grants: grantedRoots)) != nil {
+                removed.append(folder.path)
+            }
         }
         return removed
     }

@@ -131,6 +131,24 @@ enum FileOps {
         }
     }
 
+    /// The names inside the folder `name` of `parent`, read through a handle opened without following links,
+    /// and a way to ask the identity of one of them; nil unless that folder is `expected` and readable.
+    static func contents(of name: String, in parent: Folder, expected: FileIdentity) -> (names: [String], identity: (String) -> FileIdentity?)? {
+        let fd = openat(parent.fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0, let folder = try? Folder(fd: fd), let now = identity(in: folder), now.isSameItem(expected) else { return nil }
+        let listing = dup(folder.fd)
+        guard listing >= 0, let dir = fdopendir(listing) else { if listing >= 0 { close(listing) }; return nil }
+        defer { closedir(dir) }
+        var names: [String] = []
+        while let entry = readdir(dir) {
+            let entryName = withUnsafePointer(to: &entry.pointee.d_name) {
+                String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self))
+            }
+            if entryName != ".", entryName != ".." { names.append(entryName) }
+        }
+        return (names, { child in identity(in: folder, child) })
+    }
+
     static func identity(in folder: Folder, _ name: String) -> FileIdentity? {
         guard (try? requireOneComponent(name)) != nil else { return nil }
         var st = stat()
@@ -193,6 +211,31 @@ enum FileOps {
         guard copyfile(source, destination, nil, flags) == 0 else { throw Failure("Copying \(source) failed: \(errnoText()).") }
         try flushTree(destination)
         guard try sameTree(source, destination) else { throw Failure("The copy of \(source) does not match the original.") }
+    }
+
+    /// A regular file copied into the empty file `target` that the engine made in `folder` (so its identity was
+    /// known, and journaled, before any byte was written): both ends opened without following links and proved
+    /// by identity, data and attributes copied fd to fd, flushed to the device, then compared like any copy.
+    static func copyFileVerified(from place: UserFiles.Place, expected: FileIdentity, into folder: Folder, _ name: String,
+                                 target: FileIdentity) throws {
+        let source = place.folder.map { openat($0.fd, place.name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC) }
+            ?? open(place.canonical, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard source >= 0 else { throw Failure("\(place.canonical) could not be opened for the copy: \(errnoText()).") }
+        defer { close(source) }
+        let destination = openat(folder.fd, name, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard destination >= 0 else { throw Failure("The file for the copy could not be opened: \(errnoText()).") }
+        defer { close(destination) }
+        var a = stat(), b = stat()
+        guard fstat(source, &a) == 0, Int64(a.st_dev) == expected.device, UInt64(a.st_ino) == expected.inode,
+              fstat(destination, &b) == 0, Int64(b.st_dev) == target.device, UInt64(b.st_ino) == target.inode else {
+            throw Failure("The original or the file for its copy changed before the copy; nothing was copied.")
+        }
+        guard fcopyfile(source, destination, nil, copyfile_flags_t(COPYFILE_ALL)) == 0 else {
+            throw Failure("Copying \(place.canonical) failed: \(errnoText()).")
+        }
+        guard fcntl(destination, F_FULLFSYNC) == 0 else { throw Failure("The copy could not be flushed to the disk: \(errnoText()).") }
+        let copied = Paths.join(folder.realPath, name)
+        guard try sameTree(place.canonical, copied) else { throw Failure("The copy of \(place.canonical) does not match the original.") }
     }
 
     /// F_FULLFSYNC on every regular file and folder of the copy: fsync alone leaves data in the drive cache.
@@ -275,6 +318,8 @@ struct Mover {
     var onCreatedFolder: (String, FileIdentity) async throws -> Void = { _, _ in }
     var onStart: (_ tempPath: String?, _ crossVolume: Bool) async throws -> Void = { _, _ in }
     var onCopied: (_ copyInode: UInt64) async throws -> Void = { _ in }
+    /// F2: the identity of the empty file a regular file is copied into, journaled before any byte is written.
+    var onCopyTarget: (_ fileInode: UInt64) async throws -> Void = { _ in }
     /// SEC-053: the identity of the engine's own folder for a cross-volume copy, before any byte goes into it.
     var onTempCreated: (_ folder: FileIdentity) async throws -> Void = { _ in }
     var onSourceTrashed: (_ trashPath: String) async throws -> Void = { _ in }
@@ -427,15 +472,8 @@ struct Mover {
             // Same file under another case or normalization: two steps through a temporary name.
             let temp = ".squaredaway-case-\(tempTag)"
             try await onStart(Paths.join(srcFolder.realPath, temp), false)
-            try await UserFiles.rename(sourcePlace, expected: current, from: containment, into: srcFolder, name: temp, grants: grants)
-            do {
-                try await UserFiles.rename(.init(in: srcFolder, temp), expected: current, from: containment,
-                                           into: dstFolder, name: dstName, grants: grants)
-            } catch {
-                try? await UserFiles.rename(.init(in: srcFolder, temp), expected: current, from: containment,
-                                            into: srcFolder, name: srcName, grants: grants)
-                throw error
-            }
+            try await UserFiles.renameThroughTemporary(sourcePlace, expected: current, from: containment, temp: temp,
+                                                       into: dstFolder, name: dstName, grants: grants)
             return nil
         }
 
@@ -451,32 +489,50 @@ struct Mover {
         let temp = ".squaredaway-partial-\(tempTag)"
         try await onStart(Paths.join(dstFolder.realPath, temp), true)
         let (boxFolder, box) = try await UserFiles.makeFolder(temp, in: dstFolder, mode: 0o700, grants: grants)
-        /// Our own folder goes to the Trash only while it is still the folder we made, through the choke point.
-        func discardBox() async { _ = try? await UserFiles.trash(.init(in: dstFolder, temp), expected: box, grants: grants) }
-        do { try await onTempCreated(box) } catch { await discardBox(); throw error }
-        // No await from here to the copy: the source is still the checked item, and both folders are in place.
-        guard srcFolder?.isStillAtItsPlace ?? true, boxFolder.isStillAtItsPlace,
-              let now = srcFolder.map({ FileOps.identity(in: $0, srcName) }) ?? FileIdentity.of(srcReal), now.isSameItem(current) else {
-            await discardBox()
-            throw FileOps.Failure("The item at \(from) changed just before the copy; it was left alone.")
+        /// Our own folder goes to the Trash only while it is still the folder we made AND holds nothing but what
+        /// `contents` allows (AS-030): a folder holding anything else is left where it is, and the step says so.
+        func discardBox(_ contents: UserFiles.Contents = .nothingBut([])) async -> String {
+            do { try await UserFiles.trash(.init(in: dstFolder, temp), expected: box, contents: contents, grants: grants); return "" }
+            catch { return " The folder for the copy was left at \(Paths.join(dstFolder.realPath, temp)) (\(error.localizedDescription))." }
         }
-        do { try FileOps.copyVerified(from: srcReal, to: Paths.join(boxFolder.realPath, dstName)) }
-        catch { await discardBox(); throw error }
-        guard let copy = FileOps.identity(in: boxFolder, dstName) else { await discardBox(); throw FileOps.Failure("The copy disappeared.") }
+        func failed(_ error: Error, discarding contents: UserFiles.Contents = .nothingBut([])) async -> Error {
+            let note = await discardBox(contents)
+            return note.isEmpty ? error : FileOps.Failure(error.localizedDescription + note)
+        }
+        do { try await onTempCreated(box) } catch { throw await failed(error) }
+        // A regular file is copied into an empty file made first, whose identity is journaled before any byte is
+        // written (onCopyTarget), so recovery can prove even a half-written copy is ours (F2). Every copy is
+        // journaled again once verified (onCopied).
+        var target: FileIdentity?
+        if !current.isDirectory, !current.isSymlink {
+            do {
+                let made = try await UserFiles.makeFile(dstName, in: boxFolder, grants: grants)
+                target = made
+                try await onCopyTarget(made.inode)
+            } catch { throw await failed(error, discarding: target.map { .atMost(name: dstName, identity: $0) } ?? .nothingBut([])) }
+        }
+        // AC1: the copy is an action like any other: grants read afresh, source and folder re-proved, inside UserFiles.
+        let copy: FileIdentity
+        do {
+            copy = try await UserFiles.copy(sourcePlace, expected: current, from: containment, into: boxFolder,
+                                            folderIdentity: box, name: dstName, target: target, grants: grants)
+        } catch { throw await failed(error, discarding: target.map { .atMost(name: dstName, identity: $0) } ?? .nothingBut([])) }
         try await onCopied(copy.inode)
         // The copy gets its name only if it is still the verified copy, inside our folder, in place (AS-030).
         do {
             try await UserFiles.rename(.init(in: boxFolder, dstName), expected: copy, from: .added,
                                        into: dstFolder, name: dstName, grants: grants)
-        } catch { await discardBox(); throw error }
-        await discardBox()   // now empty; it goes to the Trash like everything else (nothing is ever deleted)
+        } catch { throw await failed(error, discarding: .atMost(name: dstName, identity: copy)) }
+        // Now empty; it goes to the Trash like everything else (nothing is ever deleted). If it cannot, the step's
+        // message names it (F5); it stays journaled, so recovery can find it.
+        let leftover = await discardBox()
         let trashed: String?
         do { trashed = try await UserFiles.trash(sourcePlace, expected: current, from: containment, grants: grants) }
-        catch { return "Copied and verified; the original was left at \(from) (\(error.localizedDescription))." }
+        catch { return "Copied and verified; the original was left at \(from) (\(error.localizedDescription))." + leftover }
         // Not inside the catch above: the original IS in the Trash now. If its location cannot be journaled
         // the error propagates and the run stops as needsRecovery, never "still at" the old place.
         if let trashed { try await onSourceTrashed(trashed) }
-        return nil
+        return leftover.isEmpty ? nil : String(leftover.dropFirst())
     }
 
     /// Opens `path`, creating each missing folder through the choke point (grants read at that moment).

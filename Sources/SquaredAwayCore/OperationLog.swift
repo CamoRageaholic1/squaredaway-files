@@ -306,6 +306,13 @@ actor OperationLog {
 
     // MARK: undo
 
+    /// Adds a sentence to a step's message (a leftover the engine could not remove, F5).
+    func noteOnEntry(_ id: UUID, _ text: String) throws {
+        try write { db in
+            try db.run("UPDATE entries SET message=COALESCE(message || ' ', '') || ? WHERE id=?", [.text(text), .text(id.uuidString)])
+        }
+    }
+
     func markUndone(_ id: UUID) throws {
         try write { db in try db.run("UPDATE entries SET state='undone' WHERE id=? AND state IN ('done','undoing')", [.text(id.uuidString)]) }
     }
