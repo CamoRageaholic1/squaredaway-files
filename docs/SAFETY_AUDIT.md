@@ -2,7 +2,9 @@
 
 ## Current verdict
 
-**A FOURTH OPEN FINDING (14:08): AS-042, Medium, from fable-review's sweep (S3): undo acts on whatever the recorded result points to; reproduced for a move and for a tag in a scratch copy of the committed tree. S1 and S2 of that sweep have no test (their window cannot be reached from outside).**
+**AS-039, AS-040, AS-041 AND AS-042 VERIFIED FIXED at bc8fc33 (Fable, 2026-11-28 14:14). The two paragraphs below are superseded. All five tests pass with their wrappers removed on the committed tree; the whole safety suite is 170 tests in 29 suites, PASS, no known issue. No finding above Low is open in this file. One Low observation is open: AS-043 (wording, and what it means for journals written before schema 4). No full check has run on bc8fc33: the fifth green (4090508) is older than these fixes. Not tested by me: S1 and S2 (window not reachable); they are closed by Opus's change as read, not by a test of mine.**
+
+**SUPERSEDED (14:08): AS-042, Medium, from fable-review's sweep (S3): undo acts on whatever the recorded result points to; reproduced for a move and for a tag in a scratch copy of the committed tree. S1 and S2 of that sweep have no test (their window cannot be reached from outside).**
 
 **THREE OPEN FINDINGS (Fable, 2026-11-28 14:05), all from Astra's second-vendor read of 0d432c9, all reproduced by test on that commit, which is the commit of the fifth green run: AS-039 (Medium: apply records whatever is at the destination as its result, and undo then trashes it), AS-040 (Medium: recovery adopts a same-inode file on another volume, and undo then trashes it), AS-041 (Low: Check Again settles an item whose folder was removed meanwhile). In the two Mediums a file the run never made goes to the Trash; nothing is destroyed. THE FIFTH GREEN BELOW DOES NOT COVER THEM: it ran before these tests existed. The sentence "NO FINDING IS OPEN IN THIS FILE" in the next paragraph is superseded.**
 
@@ -615,7 +617,7 @@ All three reproduce on the committed engine 0d432c9 (the commit of the fifth gre
 
 **Severity reason:** undo acts on a file the run never made. It goes to the Trash and is recoverable, and it needs someone to swap the published copy for another file in the short stretch between the publish and the journal write; same class and rating as AS-030.
 
-**Status:** OPEN. **Owner:** opus. **Where (Astra's read):** `FileOps.swift:576` publishes the proven copy and returns only a message; `PlanApplier.swift:149` snapshots whatever is at the destination afterwards and records it as the result; undo (`OperationUndoer.swift:195-207`, `:265-274`) trusts that record.
+**Status:** VERIFIED FIXED at bc8fc33 (Fable, 14:14). `aFileThatReplacedThePublishedCopyIsNeverAdoptedOrTrashed` passes without its wrapper: the step is recorded needsRecovery ("Moved, but what is at … now is not the item that was moved there, so undo leaves it alone"), undo restores 0, the replacement is still at the destination, the engine's copy is still where it was parked. Note what this costs: the original is in the Trash and is NOT put back by this undo (the test prints "original back: no"); the step says so and stays for Check Again. **Was:** OPEN. **Owner:** opus. **Where (Astra's read):** `FileOps.swift:576` publishes the proven copy and returns only a message; `PlanApplier.swift:149` snapshots whatever is at the destination afterwards and records it as the result; undo (`OperationUndoer.swift:195-207`, `:265-274`) trusts that record.
 
 **Failing test:** `RefusalHonestyTests.aFileThatReplacedThePublishedCopyIsNeverAdoptedOrTrashed`: a real cross-volume move on two test images; in the first grants read after the destination name appears, the published copy is parked and another file ("REPLACEMENT") put at the name; the grants stay valid. Apply records the step done; undo reports restored 1, and the replacement is gone from the destination. The parked verified copy is untouched.
 
@@ -625,7 +627,7 @@ All three reproduce on the committed engine 0d432c9 (the commit of the fifth gre
 
 **Severity reason:** an unrelated file is promoted to "this run's verified copy" and a later undo trashes it. Recoverable from the Trash. It needs an interrupted cross-volume step and, at the destination path, another volume holding a file with the same inode number (a disk swapped in at the same place), or a journal that names such a number.
 
-**Status:** OPEN. **Owner:** opus. **Where:** `Recovery.swift:33-36` compares the copy by inode only (`holds(_:inode:)`); `:47-49` and `:53-57` promote that snapshot to the finished result. The journal has had the copy folder's volume (`temp_device`) since schema 3, but this check does not use it.
+**Status:** VERIFIED FIXED at bc8fc33 (Fable, 14:14). The journal now records the copy's own volume (`copy_device`, schema 4). `anUnrelatedFileWithTheSameInodeNumberOnAnotherVolumeIsNotAdopted` passes without its wrapper, and its fixture now journals a volume (the source's) so that only the inode number matches: recovery records the step skipped, undo restores 0, the unrelated file is untouched. **Was:** OPEN. **Owner:** opus. **Where:** `Recovery.swift:33-36` compares the copy by inode only (`holds(_:inode:)`); `:47-49` and `:53-57` promote that snapshot to the finished result. The journal has had the copy folder's volume (`temp_device`) since schema 3, but this check does not use it.
 
 **Failing test:** `RefusalHonestyTests.anUnrelatedFileWithTheSameInodeNumberOnAnotherVolumeIsNotAdopted`: an interrupted cross-volume step whose journal names a copy folder on the source's volume and a copy inode equal to the inode of an unrelated file on a second test image, which sits at the destination path. After recovery the step is done ("Copied and verified…"); undo reports restored 1 and the unrelated file is gone. Limit: the matching number is written into the journal by the test; no disk is swapped in.
 
@@ -635,17 +637,27 @@ All three reproduce on the committed engine 0d432c9 (the commit of the fifth gre
 
 **Severity reason:** no file is touched. The recovery sheet records an item as done in a folder that is no longer added, so it can again offer an undo the engine will refuse.
 
-**Status:** OPEN. **Owner:** opus. **Where:** `RecoveryReporting.swift:20` reads the added folders once for the whole batch; the later items are checked against that list after awaited journal writes.
+**Status:** VERIFIED FIXED at bc8fc33 (Fable, 14:14). `checkAgainDoesNotSettleAnItemWhoseFolderWasRemovedMeanwhile` passes without its wrapper: the second item stays needsRecovery and the report says its place "is not inside the folders you added, so it was not looked at. Add that folder again, then Check Again." **Was:** OPEN. **Owner:** opus. **Where:** `RecoveryReporting.swift:20` reads the added folders once for the whole batch; the later items are checked against that list after awaited journal writes.
 
 **Failing test:** `CheckAgainSafetyTests.checkAgainDoesNotSettleAnItemWhoseFolderWasRemovedMeanwhile`: two unproven steps in two added folders; a second connection holds the journal's write lock while Check Again runs; the second folder is removed from the grants during the wait. The call waited 0.68 s, and the second step was recorded done.
 
 **Fix:** read the added folders again and recompute each item after the previous awaited write.
 
+### AS-043 — Low, OBSERVATION for a decision: a move to another volume journaled before schema 4 can no longer be undone, and the message gives the wrong reason
+
+**Severity reason:** nothing is moved, trashed or lost: undo leaves both files alone. The cost is a change the app can no longer take back, and a sentence that is not true for this case. Only journals written before bc8fc33 are affected, and the project has never left this machine.
+
+**Status:** OPEN, observation (Fable, 2026-11-28 14:14, on committed bc8fc33). **Owner:** chief to decide, then opus. **What a test shows:** `RecoveryReliabilityTests.aCopyRecordedWithoutItsVolumeIsLeftAloneByUndo`: a finished move to another volume whose journal row has the copy's inode but no volume (what schema 3 and older wrote). Undo restores 0, skips the step and says "The record of where this item went does not match the item it was, so it was left alone." The copy and the original are untouched. The record does not disagree with anything here: it lacks a volume number. Opus's 14:09 line says the message for such a record names an older record or a disk mounted again; that is not what undo printed.
+
+**Why it came up:** two older tests of mine (`copyCleanupRetryAfterUnlockFinishesWithoutRepeatingRestore` and the one above it) and one preview test forged a copy with no volume and failed on bc8fc33. I gave their fixtures the volume, as the engine itself now journals it, and kept the old shape as the test named above.
+
+**For the decision:** (a) accept, and make the message say what is true (the record is from an older version and cannot be proven); or (b) for a row with no `copy_device`, accept the copy when the recorded result's own volume and inode match the file found, which is what schema 3 relied on. (b) reopens part of AS-040 for old rows; I lean to (a).
+
 ### AS-042 — Medium: undo acts on whatever the recorded result points to, without comparing it with the item journaled before the step (fable-review's S3)
 
 **Severity reason:** undo moves a file, or takes a tag off a file, that the run never touched. Nothing is destroyed. It needs a result record that does not match the item journaled before the step: left by the short windows S1 and S2 below, or written into the journal by someone who can edit the app's support folder (the forged-journal side is Mythos's lane).
 
-**Status:** OPEN, reproduced by Fable 2026-11-28 14:08 in a scratch copy of the committed tree (engine 0d432c9). **Owner:** opus. **Where (fable-review):** `OperationUndoer.swift:292-293` `located()` prefers the recorded result and falls back to the journaled original only when there is none; the tag case uses the same lookup (`:145`).
+**Status:** VERIFIED FIXED at bc8fc33 (Fable, 14:14). Both tests pass without their wrappers: the preview blocks the step, undo restores 0 and says "The record of where this item went does not match the item it was, so it was left alone."; the other file is still at the destination with nothing at the original place (move), and the tag is still on the file (tag). **Was:** OPEN, reproduced by Fable 2026-11-28 14:08 in a scratch copy of the committed tree (engine 0d432c9). **Owner:** opus. **Where (fable-review):** `OperationUndoer.swift:292-293` `located()` prefers the recorded result and falls back to the journaled original only when there is none; the tag case uses the same lookup (`:145`).
 
 **Failing tests** (`RefusalHonestyTests`, journal seeded with the engine's own calls so the stored form is the engine's): `undoDoesNotMoveAFileThatOnlyTheRecordedResultPointsTo`: the journaled original is parked elsewhere, another file sits at the destination, and the recorded result is that other file's snapshot: the preview blocks nothing, undo reports restored 1 and the other file is now at the original place. `undoDoesNotUntagAFileThatOnlyTheRecordedResultPointsTo`: the same for a tag step: undo reports restored 1 and the tag is gone from a file the run never tagged.
 

@@ -151,9 +151,8 @@ struct CheckAgainSafetyTests {
         let itemB = report.items.first { $0.id == stepB }
         print("CHECK-AGAIN-NOTE AC6: the call took \(String(format: "%.2f", waited)) s (lock held 0.6 s); step A is \(String(describing: outcomeA)), step B is \(String(describing: outcomeB)); B in the report: \(itemB?.explanation ?? "not listed")")
         #expect(outcomeA == .done, "the first item, in a folder that is still added, should be settled")
-        withKnownIssue("AC6: Check Again settles an item whose folder was removed during the batch") {
-            #expect(outcomeB == .needsRecovery, "an item in a folder that is no longer added was recorded as \(String(describing: outcomeB))")
-        }
+        // AS-041: before bc8fc33 the second item was recorded done although its folder had been removed.
+        #expect(outcomeB == .needsRecovery, "an item in a folder that is no longer added was recorded as \(String(describing: outcomeB))")
         #expect((try? String(contentsOf: b2, encoding: .utf8)) == "B", "no file may be touched by Check Again")
     }
 

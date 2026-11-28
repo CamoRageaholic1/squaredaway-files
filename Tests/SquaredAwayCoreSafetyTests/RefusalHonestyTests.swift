@@ -393,9 +393,8 @@ struct RefusalHonestyTests {
         let undone = try await p.undoer.undo(stored)
         let atDestination = try? String(contentsOf: destination, encoding: .utf8)
         print("REFUSAL-NOTE AC4: step after apply: \(entry.outcome); undo restored \(undone.restored), skipped \(undone.skipped.map { $0.message ?? "" }); at the destination now: \(atDestination ?? "nothing"); parked copy: \((try? String(contentsOf: parked, encoding: .utf8)) ?? "gone"); original back: \((try? f.content(source)) ?? "no")")
-        withKnownIssue("AC4: apply journals whatever is at the destination as its result, and undo then trashes it") {
-            #expect(atDestination == "REPLACEMENT", "undo sent a file the run never made to the Trash")
-        }
+        // AS-039: before bc8fc33 apply recorded the replacement as its result and undo trashed it.
+        #expect(atDestination == "REPLACEMENT", "undo sent a file the run never made to the Trash")
         #expect((try? String(contentsOf: parked, encoding: .utf8)) == "original", "the verified copy the test parked must be untouched")
     }
 
@@ -427,7 +426,9 @@ struct RefusalHonestyTests {
             // The journal says: the copy folder was on the SOURCE's volume number (so: not the volume the
             // unrelated file is on), and the copy's inode number is the one the unrelated file happens to have.
             try await log.recordTempIdentity(step, device: sourceID.device, inode: 424_242)
-            try await log.recordCopy(step, copyInode: unrelatedID.inode)
+            // Since schema 4 the copy's own volume is journaled too: here it is the source's volume, NOT the
+            // one the unrelated file is on, so only the inode number matches.
+            try await log.recordCopy(step, copyInode: unrelatedID.inode, device: sourceID.device)
         }
         let root = f.root
         let p = parts(f, grants: { [root, destinationRoot] })
@@ -436,10 +437,9 @@ struct RefusalHonestyTests {
         let undone = try? await p.undoer.undo(run)
         let stillThere = try? String(contentsOf: unrelated, encoding: .utf8)
         print("REFUSAL-NOTE AC5: step after recovery: \(entry.outcome), message: \(entry.message ?? ""); undo restored \(undone?.restored ?? -1), skipped \(undone?.skipped.map { $0.message ?? "" } ?? []); unrelated file: \(stillThere ?? "gone")")
-        withKnownIssue("AC5: recovery adopts a same-inode file on another volume as this run's copy") {
-            #expect(entry.outcome != .done, "recovery promoted the step to done on a file from another volume")
-            #expect(stillThere == "someone else's file on the other volume", "undo sent an unrelated file to the Trash")
-        }
+        // AS-040: before bc8fc33 recovery promoted the step on the inode number alone and undo trashed the file.
+        #expect(entry.outcome != .done, "recovery promoted the step to done on a file from another volume")
+        #expect(stillThere == "someone else's file on the other volume", "undo sent an unrelated file to the Trash")
         #expect(try f.content(source) == "original", "the original must be untouched")
     }
 
@@ -473,10 +473,9 @@ struct RefusalHonestyTests {
         let undone = try await p.undoer.undo(run)
         let atDestination = try? String(contentsOf: a2, encoding: .utf8), atOriginal = try? f.content(a)
         print("REFUSAL-NOTE S3 move: preview blocked \(preview.blocked.count); undo restored \(undone.restored), skipped \(undone.skipped.map { $0.message ?? "" }); at the destination: \(atDestination ?? "nothing"); at the original place: \(atOriginal ?? "nothing")")
-        withKnownIssue("S3: undo moves a file that only the recorded result points to") {
-            #expect(atDestination == "stranger" && atOriginal == nil, "undo moved a file the run never moved")
-            #expect(undone.restored == 0 && preview.blocked.count == 1)
-        }
+        // AS-042: before bc8fc33 undo moved the other file to the original place and reported restored 1.
+        #expect(atDestination == "stranger" && atOriginal == nil, "undo moved a file the run never moved")
+        #expect(undone.restored == 0 && preview.blocked.count == 1)
         #expect((try? String(contentsOf: parked, encoding: .utf8)) == "A")
     }
 
@@ -507,10 +506,9 @@ struct RefusalHonestyTests {
         let run = try #require(try await p.undoer.recentRuns(limit: 5).first { $0.id == runID })
         let undone = try await p.undoer.undo(run)
         print("REFUSAL-NOTE S3 tag: undo restored \(undone.restored), skipped \(undone.skipped.map { $0.message ?? "" }); tags on the stranger now: \(tags())")
-        withKnownIssue("S3: undo takes a tag off a file that only the recorded result points to") {
-            #expect(tags() == ["Preview"], "undo took the tag off a file the run never tagged")
-            #expect(undone.restored == 0)
-        }
+        // AS-042: before bc8fc33 undo took the tag off this file and reported restored 1.
+        #expect(tags() == ["Preview"], "undo took the tag off a file the run never tagged")
+        #expect(undone.restored == 0)
         #expect((try? f.content(x)) == "stranger")
     }
 

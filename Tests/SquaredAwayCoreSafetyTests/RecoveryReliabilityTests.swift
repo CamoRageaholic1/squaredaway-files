@@ -19,7 +19,7 @@ struct RecoveryReliabilityTests {
             toPath: copy.path, state: .pending, crossVolume: false)
         try await log.beginRun(id: runID, date: Date(), ruleSetName: "Copy cleanup checkpoint", entries: [entry])
         try await log.markStarted(entryID, original: original, crossVolume: true)
-        try await log.recordCopy(entryID, copyInode: copySnapshot.fileID)
+        try await log.recordCopy(entryID, copyInode: copySnapshot.fileID, device: copySnapshot.device)   // since schema 4 a copy is proved by volume and inode
         try await log.finish(entryID, .done, result: copySnapshot)
         try await log.finishRun(runID, completion: .completed)
         // Model a verified copy whose original never left, then an ordinary locked-file failure
@@ -40,6 +40,36 @@ struct RecoveryReliabilityTests {
     /// AS-012 follow-up: after the lock is lifted, a second undo finishes only the outstanding copy
     /// cleanup. The original is not moved again (same inode, same bytes) and the run becomes undone.
     /// Runs on the test-owned disk image so the copy's Trash step never reaches ~/.Trash.
+    /// A verified copy recorded by an OLDER journal has no volume number. Since bc8fc33 such a record
+    /// proves nothing, so undo leaves both files alone and says why. This is by design. What it means for
+    /// a user: a move to another volume made before that version cannot be undone by the app afterwards.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aCopyRecordedWithoutItsVolumeIsLeftAloneByUndo() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let originalURL = try f.file("original", "contents")
+        let copy = try f.file("copy-\(UUID().uuidString)", "contents")
+        let original = try #require(FileIdentity.of(originalURL.path))
+        let copySnapshot = try #require(FileSnapshot.of(copy.path))
+        let log = OperationLog(supportDirectory: f.support)
+        let runID = UUID(), entryID = UUID()
+        try await log.beginRun(id: runID, date: Date(), ruleSetName: "Copy recorded by an older journal", entries: [
+            OperationLog.Entry(id: entryID, position: 0, kind: "move", fromPath: originalURL.path, toPath: copy.path, state: .pending, crossVolume: false)])
+        try await log.markStarted(entryID, original: original, crossVolume: true)
+        try await log.recordCopy(entryID, copyInode: copySnapshot.fileID)   // no volume: what schema 3 and older wrote
+        try await log.finish(entryID, .done, result: copySnapshot)
+        try await log.finishRun(runID, completion: .completed)
+        let engine = try await f.live()
+        let report = try await engine.undoer.undo(try #require(try await engine.undoer.lastRun()))
+        print("RECOVERY-NOTE older copy record: undo restored \(report.restored), skipped \(report.skipped.map { $0.message ?? "" })")
+        #expect(report.restored == 0 && report.skipped.count == 1, "a copy that cannot be proven must be left alone")
+        #expect(report.skipped.first?.message?.isEmpty == false, "the step must say why it was left")
+        #expect(f.exists(copy) && (try? f.content(copy)) == "contents", "the copy must be untouched")
+        #expect(try f.content(originalURL) == "contents")
+        #expect(FileIdentity.of(originalURL.path)?.isSameItem(original) == true)
+        await engine.roots.stopAccessingAll()
+    }
+
     @Test(.enabled(if: SafetyDiskImage.shared != nil))
     func copyCleanupRetryAfterUnlockFinishesWithoutRepeatingRestore() async throws {
         let volume = try #require(SafetyDiskImage.shared)
@@ -54,7 +84,7 @@ struct RecoveryReliabilityTests {
             toPath: copy.path, state: .pending, crossVolume: false)
         try await log.beginRun(id: runID, date: Date(), ruleSetName: "Copy cleanup retry", entries: [entry])
         try await log.markStarted(entryID, original: original, crossVolume: true)
-        try await log.recordCopy(entryID, copyInode: copySnapshot.fileID)
+        try await log.recordCopy(entryID, copyInode: copySnapshot.fileID, device: copySnapshot.device)   // since schema 4 a copy is proved by volume and inode
         try await log.finish(entryID, .done, result: copySnapshot)
         try await log.finishRun(runID, completion: .completed)
         try #require(chflags(copy.path, UInt32(UF_IMMUTABLE)) == 0)

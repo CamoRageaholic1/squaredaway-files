@@ -7,7 +7,17 @@ Paths used below:
 - **M** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwaySecurityTests/` (Mythos owns these; read-only for Astra)
 - **C** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwayCoreTests/` (Opus/Sonnet)
 
-Fable, 2026-11-28 13:40 (newest; supersedes everything below where it differs):
+Fable, 2026-11-28 14:14 (newest; supersedes everything below where it differs). Engine bc8fc33 (journal schema 4), safety suite 170 tests in 29 suites, PASS, no known issue. None of the tests in this block has been in a full check run.
+- **What apply records as its result (AS-039, Astra's AC4):** `S/RefusalHonestyTests.aFileThatReplacedThePublishedCopyIsNeverAdoptedOrTrashed`: real planner, applier and undoer; the published copy is replaced while the trashing of the original is journaled (scripted grants provider). Seen failing on 0d432c9, passing on bc8fc33.
+- **A copy is proven by volume and inode (AS-040, AC5):** `…anUnrelatedFileWithTheSameInodeNumberOnAnotherVolumeIsNotAdopted`: a file on a second disk image whose inode number equals the journaled copy's. Seen failing on 0d432c9, passing on bc8fc33.
+- **Check Again reads the added folders per item (AS-041, AC6):** `S/CheckAgainSafetyTests.checkAgainDoesNotSettleAnItemWhoseFolderWasRemovedMeanwhile`: the folder is removed while the first item's journal write waits on a held write lock. Seen failing on 0d432c9, passing on bc8fc33.
+- **Undo trusts a recorded result only if it is the journaled item (AS-042, fable-review's S3):** `S/RefusalHonestyTests.undoDoesNotMoveAFileThatOnlyTheRecordedResultPointsTo` and `…undoDoesNotUntagAFileThatOnlyTheRecordedResultPointsTo`: journals seeded with the engine's own calls. Seen failing on 0d432c9 (scratch copy of the committed tree), passing on bc8fc33.
+- **An older copy record with no volume (AS-043):** `S/RecoveryReliabilityTests.aCopyRecordedWithoutItsVolumeIsLeftAloneByUndo`: undo leaves both files alone and says why. Three older fixtures that forged a copy with no volume now journal it (`RecoveryReliabilityTests` twice, `UndoPreviewSafetyTests` once).
+- **Old journals:** `S/JournalMigrationTests` now exercises schema 1 to schema 4 (it drops every column schema 1 did not have, `copy_device` included). No test of mine starts from schema 2 or schema 3; Opus's journal test in C covers those by his 14:09 line, which I have not run.
+- **NO TEST, and why:** S1 and S2 (a same-volume move, rename or tag recording another file as its result): nothing awaitable sits between the change and the record, so the window cannot be reached from a test. Closed by Opus's change as read (the result is recorded only if the item at the destination is the one the mover proved).
+- Still no test of mine: undo's own copy folders after a refusal; a real second disk swapped in at the same place (R13's full form).
+
+Fable, 2026-11-28 13:40:
 - Added after the fifth green, engine 0d432c9, PASS: `aCopyFolderHoldingTheEnginesOwnCopyIsRemovedOnceTheDestinationIsBack` (AS-038 when the refusal comes after the copy was made: the folder holds a full copy; the step is not done, the original stays, nothing gets the destination name; once the destination is added again the folder goes to the Trash and the step says so). Safety suite is 164 tests. This one is not in a full check run.
 - Still no test of mine: undo's own copy folders after a refusal; a real second disk swapped in at the same place (R13's full form).
 
