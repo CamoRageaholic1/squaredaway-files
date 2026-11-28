@@ -80,7 +80,10 @@ struct FuzzTests {
         print("fuzz seed \(seed) (apply/undo, \(cases) cases)")
         let safeLiterals = ["-", "x", "_", " ", "e\u{0301}", "\u{1F600}"]
         for c in 0..<cases {
-            let f = try SecFixture("fuzzundo"); let e = try await f.live()
+            // A move creates its destination folder, and undo sends that folder (empty again) to the Trash. So this
+            // runs on the test-owned volume; without one, moves are left out and nothing is ever trashed.
+            let volume = TrashVolume.shared
+            let f = try SecFixture("fuzzundo", on: volume); let e = try await f.live()
             for i in 0..<g.int(1...8) {
                 var name = g.fileName()
                 if name.hasPrefix("._") || name == ".DS_Store" { name = "n\(i)" + name }
@@ -94,7 +97,8 @@ struct FuzzTests {
                                         ofItemAtPath: url.path)
             }
             let action: RuleAction
-            switch g.int(0...2) {
+            let pick = g.int(0...2)
+            switch (volume == nil && pick == 1) ? 0 : pick {
             case 0: action = .rename(template: "{name}" + g.pick(safeLiterals) + "\(g.int(0...999)).{ext}")
             case 1: action = .move(toFolder: "dest" + g.pick(safeLiterals) + "{ext}")
             default: action = .addTag("fuzz-\(g.int(0...99))")

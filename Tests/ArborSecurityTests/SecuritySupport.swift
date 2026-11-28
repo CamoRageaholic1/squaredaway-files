@@ -65,8 +65,12 @@ final class SecFixture: @unchecked Sendable {
     private let owned: Bool
     var cleanup: [() -> Void] = []
 
-    init(_ label: String = "fx") throws {
-        let tmp = try TestTempRoot.url().appendingPathComponent("ArborSec-\(label)-\(UUID().uuidString)")
+    /// `volume`: build the fixture on a test-owned disk image (see TrashVolume), so anything it trashes lands in
+    /// that volume's own Trash and never in the user's real ~/.Trash. nil = the jail's temp root on the boot volume,
+    /// for tests whose passing path trashes nothing.
+    init(_ label: String = "fx", on volume: DiskImage? = nil) throws {
+        let parent = try volume?.mount ?? TestTempRoot.url()
+        let tmp = parent.appendingPathComponent("ArborSec-\(label)-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         guard let real = realPath(tmp.path) else { throw SecError.setup("realpath \(tmp.path)") }
         base = URL(fileURLWithPath: real, isDirectory: true)

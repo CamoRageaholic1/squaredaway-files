@@ -21,25 +21,15 @@ struct EngineAttackTests {
         #expect(!tags(secret).contains("ArborSecTag"), "tag written through a symlink onto a file outside the root")
     }
 
-    // SEC-006: trashing a matched symlink moves the link, never the target.
-    @Test func symlinkedFileTrashMovesLinkOnly() async throws {
-        let f = try SecFixture("linktrash"); let e = try await f.live()
-        let secret = try f.file("secret-\(UUID().uuidString).pdf", "outside", in: f.outside)
-        let link = try f.link("link-\(UUID().uuidString).pdf", to: secret.path)
-        let preview = try await f.plan(e, .moveToTrash, [.extensionIn(["pdf"])])
-        let run = try await e.applier.apply(preview, progress: { _ in })
-        #expect(f.content(secret) == "outside", "the link target outside the root was moved")
-        if let done = run.entries.first(where: { $0.outcome == .done }), let to = done.toPath {
-            #expect(f.isSymlink(URL(fileURLWithPath: to)), "the Trash holds the target, not the link")
-            _ = try await e.undoer.undo(run) // put the link back; keeps the user's Trash clean
-            #expect(f.isSymlink(link))
-        }
-    }
+    // (symlinkedFileTrashMovesLinkOnly lives in OwnedTrashTests: its passing path really trashes something.)
+    //
+    // The three tests below trash only if the engine is WRONG. They still run on the test-owned volume when there
+    // is one, so even a failing engine cannot reach the user's real Trash.
 
     // SEC-007: the source is replaced by a symlink to an outside file between plan and apply.
     @Test(arguments: ["addTag", "trash", "rename"])
     func sourceSwappedForSymlinkAfterPlanIsNotFollowed(kind: String) async throws {
-        let f = try SecFixture("srcswap"); let e = try await f.live()
+        let f = try SecFixture("srcswap", on: TrashVolume.shared); let e = try await f.live()
         let source = try f.file("doc-\(UUID().uuidString).pdf", "inside")
         let secret = try f.file("secret.pdf", "outside", in: f.outside)
         let action: RuleAction = kind == "addTag" ? .addTag("ArborSecTag") : kind == "trash" ? .moveToTrash : .rename(template: "renamed.pdf")
@@ -57,7 +47,7 @@ struct EngineAttackTests {
     // SEC-002: the source is replaced by a DIFFERENT file (atomic save, new inode) between plan and apply.
     // The preview showed the old file; trashing or moving the new one was never previewed.
     @Test func sourceReplacedByDifferentFileAfterPlanIsSkipped() async throws {
-        let f = try SecFixture("identity"); let e = try await f.live()
+        let f = try SecFixture("identity", on: TrashVolume.shared); let e = try await f.live()
         let name = "report-\(UUID().uuidString).pdf"
         let source = try f.file(name, "previewed version")
         let old = Date().addingTimeInterval(-400 * 86_400)
@@ -77,7 +67,7 @@ struct EngineAttackTests {
     // Rules only plan a root's top-level items, so the nested source goes through the manual planner.
     @Test(arguments: ["addTag", "rename", "move", "trash"])
     func intermediateDirectorySwappedForSymlink(kind: String) async throws {
-        let f = try SecFixture("midswap"); let e = try await f.live()
+        let f = try SecFixture("midswap", on: TrashVolume.shared); let e = try await f.live()
         let inside = try f.file("sub/a.pdf", "inside")
         try f.dir("dest")
         let decoy = try f.file("a.pdf", "outside", in: f.outside)

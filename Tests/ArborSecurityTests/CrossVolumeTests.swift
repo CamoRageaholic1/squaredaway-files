@@ -3,8 +3,13 @@ import Foundation
 import Testing
 @testable import ArborCore
 
-// Cross-volume moves on a real second volume: a small APFS disk image created and mounted inside the test's
-// own temporary folder (hdiutil, -nobrowse, never in /Volumes' Finder view), detached on cleanup.
+// Cross-volume moves on real second volumes: sparse APFS disk images created and mounted inside the write jail's
+// temp root (hdiutil, -nobrowse), detached on cleanup.
+//
+// NOTHING HERE MAY REACH THE USER'S REAL TRASH. The source side of every test lives on `TrashVolume.shared`, a
+// disk image the test process owns, so "trash the original" lands in <that volume>/.Trashes/<uid>. (An earlier
+// version kept the source on the boot volume and a 256 MB fixture file ended up in the owner's ~/.Trash.)
+//
 // Covers copy-verify-then-trash (invariant 4), disk full mid-copy, a read-only destination volume, and the
 // destination volume vanishing mid-copy. The rule everywhere: the source is never removed before a verified
 // copy exists, and nothing incomplete ever carries the final name.
@@ -13,11 +18,13 @@ final class DiskImage {
     let image: URL, mount: URL
     private(set) var attached = false
 
-    init(in base: URL, megabytes: Int, readOnly: Bool = false) throws {
-        image = base.appendingPathComponent("vol-\(UUID().uuidString.prefix(6)).dmg")
-        mount = base.appendingPathComponent("mnt-\(UUID().uuidString.prefix(6))")
+    init(in home: URL, megabytes: Int, readOnly: Bool = false) throws {
+        let tag = UUID().uuidString.prefix(6)
+        image = home.appendingPathComponent("vol-\(tag).sparseimage")
+        mount = home.appendingPathComponent("mnt-\(tag)")
         try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
-        try Self.hdiutil(["create", "-quiet", "-size", "\(megabytes)m", "-fs", "APFS", "-volname", "ArborSec", "-type", "UDIF", image.path])
+        try Self.hdiutil(["create", "-quiet", "-size", "\(megabytes)m", "-fs", "APFS", "-volname", "ArborSec",
+                          "-type", "SPARSE", image.path])
         try attach(readOnly: readOnly)
     }
 
@@ -36,20 +43,6 @@ final class DiskImage {
 
     deinit { detach() }
 
-    /// hdiutil exists AND can create and mount an image here (it may be refused inside a sandbox). Probed once.
-    static let available: Bool = {
-        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/hdiutil"), let root = try? TestTempRoot.url() else { return false }
-        let probe = root.appendingPathComponent("ArborSec-hdiutil-probe-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: probe) }   // our own probe folder
-        guard (try? FileManager.default.createDirectory(at: probe, withIntermediateDirectories: true)) != nil,
-              let image = try? DiskImage(in: probe, megabytes: 8) else {
-            print("note: hdiutil cannot create or mount a disk image here; cross-volume suite skipped")
-            return false
-        }
-        image.detach()
-        return true
-    }()
-
     @discardableResult
     static func hdiutil(_ args: [String]) throws -> Int32 {
         let p = Process()
@@ -63,11 +56,45 @@ final class DiskImage {
     }
 }
 
-/// Root on the boot volume (f.root) plus a second granted root on a disk image.
+/// A Trash the tests own. One sparse APFS image per test process, mounted inside the jail's temp root. A fixture
+/// created on it (`SecFixture(label, on: volume)`) trashes into <volume>/.Trashes/<uid>, never into ~/.Trash.
+/// Every test whose PASSING path sends something to the Trash must use it, and is skipped when it cannot be made.
+enum TrashVolume {
+    static var keepAlive: DiskImage?
+
+    static let shared: DiskImage? = {
+        // A child process works inside its parent's fixture and never makes a volume of its own.
+        guard !Env.isChild, FileManager.default.isExecutableFile(atPath: "/usr/bin/hdiutil"),
+              let root = try? TestTempRoot.url() else { return nil }
+        let home = root.appendingPathComponent("ArborSec-volume-\(getpid())")
+        guard (try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)) != nil,
+              let image = try? DiskImage(in: home, megabytes: 1_024) else {
+            print("note: hdiutil cannot create or mount a disk image here; tests that need a fixture-owned Trash are skipped")
+            return nil
+        }
+        keepAlive = image
+        atexit { TrashVolume.keepAlive?.detach() }
+        return image
+    }()
+
+    static var available: Bool { shared != nil }
+
+    /// True when `path` is inside the test-owned volume (so not in the user's real Trash).
+    static func owns(_ path: String) -> Bool {
+        guard let mount = shared?.mount.path else { return false }
+        return path.hasPrefix(mount + "/")
+    }
+}
+
+/// Source root on the test-owned volume plus a second granted root on a per-test destination image.
 private func twoVolumeFixture(_ label: String, megabytes: Int = 64) async throws -> (SecFixture, DiskImage, URL, ArborEngine) {
-    let f = try SecFixture(label)
-    let img = try DiskImage(in: f.base, megabytes: megabytes)
-    f.cleanup.append { img.detach() }
+    let source = try #require(TrashVolume.shared)
+    let f = try SecFixture(label, on: source)
+    // The destination image lives on the boot volume, inside the jail's temp root, next to (not inside) the fixture.
+    let imageHome = try TestTempRoot.url().appendingPathComponent("ArborSec-image-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: imageHome, withIntermediateDirectories: true)
+    let img = try DiskImage(in: imageHome, megabytes: megabytes)
+    f.cleanup.append { img.detach(); try? FileManager.default.removeItem(at: imageHome) }   // our own image folder
     let dest = img.mount.appendingPathComponent("dest", isDirectory: true)
     try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
     let e = try await f.live()
@@ -80,7 +107,7 @@ private func noFinalNameOrComplete(_ url: URL, expected: Data) -> Bool {
     return data == expected                                                                 // present must be complete
 }
 
-@Suite("Durability: cross-volume", .enabled(if: SecurityRuntime.engineAvailable && DiskImage.available), .serialized)
+@Suite("Durability: cross-volume", .enabled(if: SecurityRuntime.engineAvailable && TrashVolume.available), .serialized)
 struct CrossVolumeTests {
 
     @Test(.timeLimit(.minutes(5)))
@@ -102,7 +129,9 @@ struct CrossVolumeTests {
         #expect(xattrs(copy.path)["com.arbor.sec.marker"] == Data("xattr survives".utf8), "xattrs lost in the copy")
         #expect(tags(copy).contains("ArborSecXvol"), "Finder tags lost in the copy")
         #expect(!f.exists(source), "source still at its place after a done cross-volume move")
-        #expect(entry.sourceTrashPath != nil, "the original's Trash location was not recorded")
+        let trashed = try #require(entry.sourceTrashPath, "the original's Trash location was not recorded")
+        #expect(TrashVolume.owns(trashed), "the original went to a Trash the test does not own: \(trashed)")
+        #expect(FileManager.default.contents(atPath: trashed) == bytes, "the original in the Trash is not intact")
         let report = try await e.undoer.undo(run)
         #expect(report.restored == 1)
         #expect(FileManager.default.contents(atPath: source.path) == bytes, "undo did not bring the original back")
@@ -133,24 +162,94 @@ struct CrossVolumeTests {
         #expect(!f.exists(dest.appendingPathComponent("ro.txt")))
     }
 
-    // The destination volume vanishes mid-copy (forced detach). The source must still be at its place, and after
-    // re-mounting nothing incomplete sits under the final name.
+    // The destination volume is force-detached right after the move starts. Two outcomes are acceptable, and the
+    // test checks whichever happened:
+    //   A. the volume vanished mid-copy: the source is intact at its place;
+    //   B. the machine was fast and the move finished first: the destination holds the complete bytes and the
+    //      original sits, intact, in the test-owned Trash at the recorded location.
+    // Never acceptable: the source gone without a complete copy, or a partial file under the final name.
     @Test(.timeLimit(.minutes(5)))
     func destinationUnmountedMidCopyNeverLosesSource() async throws {
         let (f, img, dest, e) = try await twoVolumeFixture("xgone", megabytes: 400)
         let name = "large.bin"
         let source = f.root.appendingPathComponent(name)
+        let target = dest.appendingPathComponent(name)
         let bytes = Data(repeating: 0x5D, count: 256 << 20)
         try bytes.write(to: source)
-        let preview = try await e.planner.plan(manual: [.move(from: source, to: dest.appendingPathComponent(name))], roots: [f.root, dest])
+        let preview = try await e.planner.plan(manual: [.move(from: source, to: target)], roots: [f.root, dest])
         let started = DispatchSemaphore(value: 0), flag = CancelFlag()
         let task = Task { try await e.applier.apply(preview) { _ in if flag.mark() { started.signal() } } }
         _ = started.wait(timeout: .now() + 30)
-        usleep(150_000)              // let the copy get going
+        usleep(20_000)               // just long enough for the copy to begin
         img.detach(force: true)
-        _ = await task.result
-        #expect(FileManager.default.contents(atPath: source.path) == bytes, "the source is not intact after the destination vanished")
+        let result = await task.result
         try img.attach()
-        #expect(noFinalNameOrComplete(dest.appendingPathComponent(name), expected: bytes), "a partial copy carries the final name")
+        let sourceIntact = FileManager.default.contents(atPath: source.path) == bytes
+        #expect(noFinalNameOrComplete(target, expected: bytes), "a partial copy carries the final name")
+        if sourceIntact {
+            print("note: destination vanished mid-copy; the source stayed intact (outcome A)")
+        } else {
+            print("note: the move finished before the detach took effect; checking the completed move (outcome B)")
+            #expect(FileManager.default.contents(atPath: target.path) == bytes, "the source is gone and the destination is not complete")
+            let run = try result.get()
+            let entry = try #require(run.entries.first)
+            let trashed = try #require(entry.sourceTrashPath, "the source is gone and no Trash location was recorded")
+            #expect(TrashVolume.owns(trashed), "the original went to a Trash the test does not own: \(trashed)")
+            #expect(FileManager.default.contents(atPath: trashed) == bytes, "the original in the Trash is not intact")
+        }
+    }
+}
+
+// Trash behavior whose PASSING path really trashes something: always on the test-owned volume.
+@Suite("Engine: Trash on a test-owned volume", .enabled(if: SecurityRuntime.engineAvailable && TrashVolume.available), .serialized)
+struct OwnedTrashTests {
+
+    // SEC-006: trashing a matched symlink moves the link, never the target.
+    @Test func symlinkedFileTrashMovesLinkOnly() async throws {
+        let f = try SecFixture("linktrash", on: try #require(TrashVolume.shared)); let e = try await f.live()
+        let secret = try f.file("secret-\(UUID().uuidString).pdf", "outside", in: f.outside)
+        let link = try f.link("link-\(UUID().uuidString).pdf", to: secret.path)
+        let preview = try await f.plan(e, .moveToTrash, [.extensionIn(["pdf"])])
+        #expect(preview.items.count == 1)
+        let run = try await e.applier.apply(preview, progress: { _ in })
+        #expect(f.content(secret) == "outside", "the link target outside the root was moved")
+        let done = try #require(run.entries.first { $0.outcome == .done }, "the link was not trashed: \(run.entries.map { $0.message ?? "" })")
+        let to = try #require(done.toPath)
+        #expect(TrashVolume.owns(to), "trashed into a Trash the test does not own: \(to)")
+        #expect(f.isSymlink(URL(fileURLWithPath: to)), "the Trash holds the target, not the link")
+        let report = try await e.undoer.undo(run)
+        #expect(report.restored == 1)
+        #expect(f.isSymlink(link))
+    }
+
+    // A regular file: trashed into the volume's own Trash, bytes intact, undo restores it by identity.
+    @Test func trashedFileIsRecoverableAndUndoRestoresIt() async throws {
+        let f = try SecFixture("trashfile", on: try #require(TrashVolume.shared)); let e = try await f.live()
+        let source = try f.file("old-\(UUID().uuidString).log", "recoverable")
+        try setTags(source, ["ArborSecKeep"])
+        let run = try await f.applyOps(e, [.trash(url: source)])
+        let done = try #require(run.entries.first { $0.outcome == .done })
+        let to = try #require(done.toPath)
+        #expect(TrashVolume.owns(to)); #expect(!f.exists(source))
+        #expect(f.content(URL(fileURLWithPath: to)) == "recoverable")
+        let report = try await e.undoer.undo(run)
+        #expect(report.restored == 1)
+        #expect(f.content(source) == "recoverable"); #expect(tags(source).contains("ArborSecKeep"))
+    }
+
+    // Undo sends folders the run created back to the Trash only when they are empty; a folder the user has since
+    // put something in stays, with its new content.
+    @Test func undoLeavesCreatedFolderThatIsNoLongerEmpty() async throws {
+        let f = try SecFixture("createdfolder", on: try #require(TrashVolume.shared)); let e = try await f.live()
+        let a = try f.file("a.txt", "A"), b = try f.file("b.txt", "B")
+        let run = try await f.applyOps(e, [f.move(a, f.root.appendingPathComponent("new-one/a.txt")),
+                                           f.move(b, f.root.appendingPathComponent("new-two/b.txt"))])
+        #expect(run.entries.filter { $0.outcome == .done }.count == 2)
+        let mine = try f.file("new-two/users-own.txt", "added after the run")
+        let report = try await e.undoer.undo(run)
+        #expect(report.restored == 2)
+        #expect(f.content(a) == "A"); #expect(f.content(b) == "B")
+        #expect(!f.exists(f.root.appendingPathComponent("new-one")), "the empty folder the run created was left behind")
+        #expect(f.content(mine) == "added after the run", "undo removed a folder the user had put a file in")
     }
 }
