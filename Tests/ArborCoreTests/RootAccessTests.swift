@@ -1,0 +1,195 @@
+import Darwin
+import Foundation
+import Testing
+@testable import ArborCore
+
+@Suite("RootAccess", .serialized)
+struct RootAccessTests {
+    private func support(_ t: TempDir) -> URL { t.at("support") }
+    private func mode(_ path: String) -> mode_t {
+        var st = stat(); _ = stat(path, &st); return st.st_mode & 0o777
+    }
+    private func roots(_ t: TempDir) -> String { Paths.join(Paths.standardized(support(t)), "roots.json") }
+
+    @Test func addedRootComesBackFromANewInstance() async throws {
+        let t = try TempDir("roots-restore"); defer { t.remove() }
+        let folder = try t.folder("Downloads")
+        let first = RootAccess(supportDirectory: support(t))
+        try await first.addRoot(folder)
+        await first.stopAccessingAll()
+
+        let second = RootAccess(supportDirectory: support(t))
+        let restored = try await second.restoreRoots()
+        #expect(restored.map { Paths.standardized($0) } == [Paths.canonicalFolder(t.p("Downloads"))])
+        #expect(await second.currentRoots().count == 1)
+        await second.stopAccessingAll()
+        #expect(await second.currentRoots().isEmpty)
+    }
+
+    @Test func storageIsPrivate() async throws {
+        let t = try TempDir("roots-modes"); defer { t.remove() }
+        let access = RootAccess(supportDirectory: support(t))
+        try await access.addRoot(try t.folder("A"))
+        #expect(mode(Paths.standardized(support(t))) == 0o700)
+        #expect(mode(roots(t)) == 0o600)
+        // Only an id, a path for display, and the bookmark: nothing about the folder's contents.
+        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: roots(t)))) as? [String: Any]
+        let entry = (json?["roots"] as? [[String: Any]])?.first
+        #expect(Set(entry?.keys.map { $0 } ?? []) == ["id", "path", "bookmark", "scoped"])
+        // No temp files left behind by the atomic write.
+        let left = try FileManager.default.contentsOfDirectory(atPath: Paths.standardized(support(t)))
+        #expect(left == ["roots.json"])
+    }
+
+    @Test func addingTheSameFolderTwiceKeepsOneRoot() async throws {
+        let t = try TempDir("roots-dupe"); defer { t.remove() }
+        let folder = try t.folder("A")
+        let access = RootAccess(supportDirectory: support(t))
+        try await access.addRoot(folder)
+        try await access.addRoot(folder)
+        try await access.addRoot(URL(fileURLWithPath: folder.path.uppercased() == folder.path ? folder.path : folder.path))
+        #expect(try await RootAccess(supportDirectory: support(t)).restoreRoots().count == 1)
+    }
+
+    @Test func restoringTwiceDoesNotDoubleStartOrDuplicate() async throws {
+        let t = try TempDir("roots-twice"); defer { t.remove() }
+        let access = RootAccess(supportDirectory: support(t))
+        try await access.addRoot(try t.folder("A"))
+        let a = try await access.restoreRoots()
+        let b = try await access.restoreRoots()
+        #expect(a == b)
+        #expect(await access.currentRoots().count == 1)
+        await access.stopAccessingAll()
+        await access.stopAccessingAll()          // idempotent
+        #expect(await access.currentRoots().isEmpty)
+    }
+
+    @Test func movedFolderIsFoundAgainAndItsPathRefreshed() async throws {
+        let t = try TempDir("roots-moved"); defer { t.remove() }
+        let old = try t.folder("Old")
+        let access = RootAccess(supportDirectory: support(t))
+        try await access.addRoot(old)
+        await access.stopAccessingAll()
+        try FileManager.default.moveItem(at: old, to: t.at("New"))
+
+        let second = RootAccess(supportDirectory: support(t))
+        let restored = try await second.restoreRoots()
+        #expect(restored.map { Paths.standardized($0) } == [Paths.canonicalFolder(t.p("New"))])
+        await second.stopAccessingAll()
+        // The refreshed entry is what a third launch sees, and it still resolves.
+        let third = try await RootAccess(supportDirectory: support(t)).restoreRoots()
+        #expect(third.map { Paths.standardized($0) } == [Paths.canonicalFolder(t.p("New"))])
+    }
+
+    @Test func missingFolderIsSkippedButItsEntryIsKept() async throws {
+        let t = try TempDir("roots-gone"); defer { t.remove() }
+        let folder = try t.folder("Gone")
+        let access = RootAccess(supportDirectory: support(t))
+        try await access.addRoot(folder)
+        await access.stopAccessingAll()
+        try FileManager.default.removeItem(at: folder)
+        let again = RootAccess(supportDirectory: support(t))
+        #expect(try await again.restoreRoots().isEmpty)
+        #expect(FileManager.default.fileExists(atPath: roots(t)), "the entry must survive an offline volume or a deleted folder")
+    }
+
+    @Test func removingARootForgetsItCompletely() async throws {
+        let t = try TempDir("roots-remove"); defer { t.remove() }
+        let a = try t.folder("A"), b = try t.folder("B")
+        let access = RootAccess(supportDirectory: support(t))
+        try await access.addRoot(a); try await access.addRoot(b)
+        try await access.removeRoot(a)
+        #expect(await access.currentRoots().map { Paths.standardized($0) } == [Paths.canonicalFolder(t.p("B"))])
+        #expect(try await RootAccess(supportDirectory: support(t)).restoreRoots().map { Paths.standardized($0) } == [Paths.canonicalFolder(t.p("B"))])
+        try await access.removeRoot(b)
+        #expect(!FileManager.default.fileExists(atPath: roots(t)), "nothing is kept after the last root is removed")
+        try await access.removeRoot(b)           // removing again is harmless
+    }
+
+    @Test(arguments: ["/", "/System", "/Library", "/Applications", "/usr", "/private", "/private/etc", "/Users", "/Volumes"])
+    func protectedFoldersCannotBeRoots(path: String) async throws {
+        let t = try TempDir("roots-protected"); defer { t.remove() }
+        let access = RootAccess(supportDirectory: support(t))
+        await #expect(throws: ArborError.self) { try await access.addRoot(URL(fileURLWithPath: path)) }
+        #expect(!FileManager.default.fileExists(atPath: roots(t)))
+    }
+
+    @Test func homeFolderItselfAndItsLibraryCannotBeRoots() async throws {
+        let t = try TempDir("roots-home"); defer { t.remove() }
+        let access = RootAccess(supportDirectory: support(t))
+        await #expect(throws: ArborError.self) { try await access.addRoot(URL(fileURLWithPath: Paths.realHome)) }
+        await #expect(throws: ArborError.self) { try await access.addRoot(URL(fileURLWithPath: Paths.realHome + "/Library")) }
+    }
+
+    @Test func aFileOrMissingPathCannotBeARoot() async throws {
+        let t = try TempDir("roots-notfolder"); defer { t.remove() }
+        let file = try t.file("plain.txt")
+        let access = RootAccess(supportDirectory: support(t))
+        await #expect(throws: ArborError.notAFolder(path: Paths.canonicalFolder(file.path))) { try await access.addRoot(file) }
+        await #expect(throws: ArborError.self) { try await access.addRoot(t.at("nope")) }
+    }
+
+    @Test func aLinkIsStoredAsItsTarget() async throws {
+        let t = try TempDir("roots-link"); defer { t.remove() }
+        _ = try t.folder("Real")
+        _ = try t.link("alias", to: t.p("Real"))
+        let access = RootAccess(supportDirectory: support(t))
+        try await access.addRoot(t.at("alias"))
+        #expect(await access.currentRoots().map { Paths.standardized($0) } == [Paths.canonicalFolder(t.p("Real"))])
+    }
+
+    @Test func aLinkInsideAProtectedTreeIsRefused() async throws {
+        let t = try TempDir("roots-link-sys"); defer { t.remove() }
+        _ = try t.link("sneaky", to: "/System/Library")
+        let access = RootAccess(supportDirectory: support(t))
+        await #expect(throws: ArborError.self) { try await access.addRoot(t.at("sneaky")) }
+    }
+
+    @Test func damagedOrOversizedOrLinkedStoreFailsClosed() async throws {
+        let t = try TempDir("roots-damaged"); defer { t.remove() }
+        let dir = Paths.standardized(support(t))
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let file = roots(t)
+
+        try Data("not json".utf8).write(to: URL(fileURLWithPath: file))
+        await #expect(throws: ArborError.self) { _ = try await RootAccess(supportDirectory: support(t)).restoreRoots() }
+        // A failed load must not be "repaired" by overwriting the file.
+        #expect(try String(contentsOfFile: file, encoding: .utf8) == "not json")
+        await #expect(throws: ArborError.self) { try await RootAccess(supportDirectory: support(t)).addRoot(try t.folder("A")) }
+        #expect(try String(contentsOfFile: file, encoding: .utf8) == "not json")
+
+        try FileManager.default.removeItem(atPath: file)
+        try Data(repeating: 0x20, count: RootAccess.maximumFileBytes + 1).write(to: URL(fileURLWithPath: file))
+        await #expect(throws: ArborError.self) { _ = try await RootAccess(supportDirectory: support(t)).restoreRoots() }
+
+        try FileManager.default.removeItem(atPath: file)
+        let decoy = try t.file("decoy.json", "{\"version\":1,\"roots\":[]}")
+        try FileManager.default.createSymbolicLink(atPath: file, withDestinationPath: decoy.path)
+        await #expect(throws: ArborError.self) { _ = try await RootAccess(supportDirectory: support(t)).restoreRoots() }
+    }
+
+    @Test func unknownFormatVersionIsRefused() async throws {
+        let t = try TempDir("roots-version"); defer { t.remove() }
+        try FileManager.default.createDirectory(atPath: Paths.standardized(support(t)), withIntermediateDirectories: true)
+        try Data("{\"version\":99,\"roots\":[]}".utf8).write(to: URL(fileURLWithPath: roots(t)))
+        await #expect(throws: ArborError.unsupportedFormatVersion(99)) { _ = try await RootAccess(supportDirectory: support(t)).restoreRoots() }
+    }
+
+    @Test func supportFolderThatIsALinkIsRefused() async throws {
+        let t = try TempDir("roots-supportlink"); defer { t.remove() }
+        let elsewhere = try t.folder("elsewhere")
+        _ = try t.link("support", to: elsewhere.path)
+        let access = RootAccess(supportDirectory: support(t))
+        await #expect(throws: ArborError.self) { try await access.addRoot(try t.folder("A")) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path).isEmpty)
+    }
+
+    @Test func tooLooseSupportFolderIsTightened() async throws {
+        let t = try TempDir("roots-loose"); defer { t.remove() }
+        let dir = Paths.standardized(support(t))
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o755])
+        try await RootAccess(supportDirectory: support(t)).addRoot(try t.folder("A"))
+        #expect(mode(dir) == 0o700)
+    }
+}

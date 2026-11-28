@@ -1,0 +1,270 @@
+import Darwin
+import Foundation
+import Testing
+@testable import ArborCore
+
+@Suite("RuleSetStore", .serialized)
+struct RuleSetStoreTests {
+    private func store(_ t: TempDir) -> RuleSetStore { RuleSetStore(supportDirectory: t.at("support")) }
+    private func folder(_ t: TempDir) -> String { Paths.join(Paths.standardized(t.at("support")), "RuleSets") }
+    private func mode(_ path: String) -> mode_t { var st = stat(); _ = stat(path, &st); return st.st_mode & 0o777 }
+
+    private func sample(_ name: String = "Tidy", id: UUID = UUID()) -> RuleSet {
+        RuleSet(id: id, name: name, rules: [
+            Rule(name: "PDFs", conditions: [.extensionIn(["pdf"]), .olderThan(days: 30)], action: .move(toFolder: "Documents/{year}")),
+            Rule(name: "Tag big", matchMode: .any, conditions: [.sizeAtLeast(50_000_000), .nameGlob("*.mov")], action: .addTag("Big")),
+        ])
+    }
+
+    // MARK: Save, load, delete
+
+    @Test func saveThenLoadRoundTrips() async throws {
+        let t = try TempDir("rs-roundtrip"); defer { t.remove() }
+        let s = store(t)
+        let a = sample("Alpha"), b = sample("Beta")
+        try await s.save(b); try await s.save(a)
+        #expect(try await s.loadAll() == [a, b])               // sorted by name
+        var edited = a; edited.name = "Alpha 2"
+        try await s.save(edited)
+        #expect(try await s.loadAll() == [edited, b])          // same id replaces in place
+    }
+
+    @Test func filesAreNamedByIDAndPrivate() async throws {
+        let t = try TempDir("rs-modes"); defer { t.remove() }
+        let set = sample("../../etc/passwd \u{0}\n")
+        try await store(t).save(set)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder(t)) == [set.id.uuidString + ".json"])
+        #expect(mode(folder(t)) == 0o700)
+        #expect(mode(Paths.join(folder(t), set.id.uuidString + ".json")) == 0o600)
+        #expect(try await store(t).loadAll() == [set])
+    }
+
+    @Test(arguments: ["../x", "/tmp/arbor-rs-pwned", "a/b", "..", ".", "x\u{0}y", String(repeating: "n", count: 255)])
+    func hostileNamesNeverEscapeTheStore(name: String) async throws {
+        let t = try TempDir("rs-names"); defer { t.remove() }
+        let before = try FileManager.default.contentsOfDirectory(atPath: t.path)
+        try? await store(t).save(sample(name))
+        let after = try FileManager.default.contentsOfDirectory(atPath: t.path)
+        #expect(Set(after).subtracting(before) == ["support"])
+        #expect(!FileManager.default.fileExists(atPath: "/tmp/arbor-rs-pwned"))
+    }
+
+    @Test func invalidRuleSetIsRefusedWholeAndNothingIsWritten() async throws {
+        let t = try TempDir("rs-invalid"); defer { t.remove() }
+        let s = store(t)
+        let good = sample("Good"); try await s.save(good)
+        let bad = RuleSet(name: "Bad", rules: [
+            Rule(name: "ok", conditions: [.extensionIn(["pdf"])], action: .addTag("x")),
+            Rule(name: "broken", conditions: [.nameRegex("(")], action: .moveToTrash),
+        ])
+        await #expect(throws: ArborError.self) { try await s.save(bad) }
+        #expect(try await s.loadAll() == [good])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder(t)) == [good.id.uuidString + ".json"])
+    }
+
+    @Test func deleteRemovesOnlyThatSetAndIgnoresMissingOnes() async throws {
+        let t = try TempDir("rs-delete"); defer { t.remove() }
+        let s = store(t)
+        let a = sample("A"), b = sample("B")
+        try await s.save(a); try await s.save(b)
+        let outside = try t.file("victim.json", "must survive")
+        try await s.delete(RuleSet(id: a.id, name: "../victim", rules: []))     // the name is never a path
+        try await s.delete(RuleSet(name: "never saved", rules: []))
+        #expect(try await s.loadAll() == [b])
+        #expect(try String(contentsOf: outside, encoding: .utf8) == "must survive")
+    }
+
+    @Test func loadAllSkipsUntrustedFilesWithoutFailingAndLeavesThem() async throws {
+        let t = try TempDir("rs-skip"); defer { t.remove() }
+        let s = store(t)
+        let good = sample("Good"); try await s.save(good)
+        let dir = folder(t)
+        func put(_ name: String, _ text: String) throws { try Data(text.utf8).write(to: URL(fileURLWithPath: Paths.join(dir, name))) }
+        try put("garbage.json", "not json")
+        try put("\(UUID().uuidString).json", "{")
+        // A valid file stored under another set's name must not impersonate it.
+        let other = sample("Other")
+        try put("\(UUID().uuidString).json", String(decoding: try RuleSetStore.encode(other), as: UTF8.self))
+        let decoy = try t.file("decoy.json", String(decoding: try RuleSetStore.encode(sample("Linked")), as: UTF8.self))
+        try FileManager.default.createSymbolicLink(atPath: Paths.join(dir, "\(UUID().uuidString).json"), withDestinationPath: decoy.path)
+        try Data(repeating: 0x20, count: RuleValidationLimits.maximumImportBytes + 1)
+            .write(to: URL(fileURLWithPath: Paths.join(dir, "\(UUID().uuidString).json")))
+        let filesBefore = try FileManager.default.contentsOfDirectory(atPath: dir).sorted()
+
+        #expect(try await s.loadAll() == [good])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir).sorted() == filesBefore)
+    }
+
+    @Test func atomicWritesLeaveNoTempFiles() async throws {
+        let t = try TempDir("rs-atomic"); defer { t.remove() }
+        let s = store(t)
+        let set = sample()
+        for _ in 0..<20 { try await s.save(set) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder(t)) == [set.id.uuidString + ".json"])
+    }
+
+    @Test func aSupportFolderThatIsALinkIsRefused() async throws {
+        let t = try TempDir("rs-supportlink"); defer { t.remove() }
+        let elsewhere = try t.folder("elsewhere")
+        _ = try t.link("support", to: elsewhere.path)
+        await #expect(throws: ArborError.self) { try await store(t).save(sample()) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path).isEmpty)
+    }
+
+    // MARK: Export and import
+
+    @Test func exportIsVersionedAndRoundTripsThroughImportAsANewSet() async throws {
+        let t = try TempDir("rs-export"); defer { t.remove() }
+        let s = store(t)
+        let set = sample("Shareable"); try await s.save(set)
+        let out = t.at("shared.json")
+        try await s.export(set, to: out)
+
+        let object = try JSONSerialization.jsonObject(with: Data(contentsOf: out)) as? [String: Any]
+        #expect(object?["version"] as? Int == 1)
+        #expect(!(try String(contentsOf: out, encoding: .utf8)).contains("\\/"), "slashes are not escaped")
+
+        let imported = try await s.importRuleSet(from: out)
+        #expect(imported.id != set.id)
+        #expect(imported.name == set.name && imported.rules == set.rules)
+        #expect(try await s.loadAll().count == 2)
+        #expect(try await s.loadAll().contains(set), "the original is untouched")
+    }
+
+    @Test func exportNeverOverwrites() async throws {
+        let t = try TempDir("rs-noreplace"); defer { t.remove() }
+        let existing = try t.file("mine.json", "precious")
+        await #expect(throws: ArborError.self) { try await store(t).export(sample(), to: existing) }
+        #expect(try String(contentsOf: existing, encoding: .utf8) == "precious")
+
+        let target = try t.file("target.txt", "also precious")
+        _ = try t.link("alias.json", to: target.path)
+        await #expect(throws: ArborError.self) { try await store(t).export(sample(), to: t.at("alias.json")) }
+        #expect(try String(contentsOf: target, encoding: .utf8) == "also precious")
+        // No temp file is left next to the destination.
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: t.path)) == ["mine.json", "target.txt", "alias.json"])
+    }
+
+    @Test func importNeverReplacesAnExistingSetWithTheSameID() async throws {
+        let t = try TempDir("rs-collide"); defer { t.remove() }
+        let s = store(t)
+        let mine = sample("Mine"); try await s.save(mine)
+        var evil = mine
+        evil.rules = [Rule(id: mine.rules[0].id, name: "PDFs", conditions: [.isKind(.file)], action: .moveToTrash)]
+        let input = t.at("evil.json")
+        try JSONEncoder().encode(evil).write(to: input)                        // unversioned, same id
+        let imported = try await s.importRuleSet(from: input)
+        #expect(imported.id != mine.id)
+        #expect(try await s.loadAll().contains(mine))
+    }
+
+    @Test func unversionedFilesFromTheDocsAreAccepted() async throws {
+        let t = try TempDir("rs-legacy"); defer { t.remove() }
+        let input = t.at("legacy.json")
+        try JSONEncoder().encode(sample("Legacy")).write(to: input)
+        let imported = try await store(t).importRuleSet(from: input)
+        #expect(imported.name == "Legacy")
+    }
+
+    @Test func futureAndMalformedVersionsAreRefused() async throws {
+        let t = try TempDir("rs-version"); defer { t.remove() }
+        let s = store(t)
+        let out = t.at("v.json"); try await s.export(sample(), to: out)
+        var object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: out)) as? [String: Any])
+        object["version"] = 9_999
+        let future = t.at("future.json")
+        try JSONSerialization.data(withJSONObject: object).write(to: future)
+        await #expect(throws: ArborError.unsupportedFormatVersion(9_999)) { _ = try await s.importRuleSet(from: future) }
+        object["version"] = "one"
+        let odd = t.at("odd.json")
+        try JSONSerialization.data(withJSONObject: object).write(to: odd)
+        await #expect(throws: ArborError.self) { _ = try await s.importRuleSet(from: odd) }
+        #expect(try await s.loadAll().isEmpty)
+    }
+
+    @Test(arguments: ["{", "null", "[]", "42", "\"text\"", "", "{\"version\":1}", "{\"version\":1,\"ruleSet\":{}}"])
+    func malformedImportsAreRefusedAndStoreIsUnchanged(json: String) async throws {
+        let t = try TempDir("rs-malformed"); defer { t.remove() }
+        let s = store(t)
+        let kept = sample("Kept"); try await s.save(kept)
+        let input = try t.file("in.json", json)
+        await #expect(throws: ArborError.self) { _ = try await s.importRuleSet(from: input) }
+        #expect(try await s.loadAll() == [kept])
+    }
+
+    @Test func importValidatesEveryRuleAndRefusesTheWholeSet() async throws {
+        let t = try TempDir("rs-hostile"); defer { t.remove() }
+        let s = store(t)
+        let cases: [(String, Rule)] = [
+            ("bad regex", Rule(name: "r", conditions: [.nameRegex("(")], action: .addTag("t"))),
+            ("catastrophic regex", Rule(name: "r", conditions: [.nameRegex("(a+)+$")], action: .addTag("t"))),
+            ("traversal template", Rule(name: "r", conditions: [.isKind(.file)], action: .rename(template: "../x"))),
+            ("empty template", Rule(name: "r", conditions: [.isKind(.file)], action: .rename(template: ""))),
+            ("unknown token", Rule(name: "r", conditions: [.isKind(.file)], action: .rename(template: "{evil}"))),
+            ("negative size", Rule(name: "r", conditions: [.sizeAtLeast(-1)], action: .addTag("t"))),
+            ("huge pattern", Rule(name: "r", conditions: [.nameContains(String(repeating: "a", count: 5_000))], action: .addTag("t"))),
+            ("control character tag", Rule(name: "r", conditions: [.isKind(.file)], action: .addTag("a\nRed"))),
+        ]
+        for (label, rule) in cases {
+            let input = t.at("hostile.json")
+            try? FileManager.default.removeItem(at: input)
+            try JSONEncoder().encode(RuleSet(name: "Hostile", rules: [Rule(name: "fine", conditions: [.extensionIn(["pdf"])], action: .addTag("x")), rule])).write(to: input)
+            var refused = false
+            do { _ = try await s.importRuleSet(from: input) } catch { refused = true }
+            #expect(refused, "import accepted \(label)")
+        }
+        #expect(try await s.loadAll().isEmpty, "a refused import must not leave a partial set")
+    }
+
+    @Test func tooManyRulesAreRefused() async throws {
+        let t = try TempDir("rs-many"); defer { t.remove() }
+        let rules = (0...RuleValidationLimits.maximumRules).map { Rule(name: "r\($0)", conditions: [.extensionIn(["a"])], action: .addTag("t")) }
+        await #expect(throws: ArborError.self) { try await store(t).save(RuleSet(name: "Many", rules: rules)) }
+    }
+
+    @Test func oversizedImportIsRefusedWithoutBeingDecoded() async throws {
+        let t = try TempDir("rs-big"); defer { t.remove() }
+        let input = t.at("huge.json")
+        FileManager.default.createFile(atPath: input.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: input)
+        try handle.truncate(atOffset: 64 << 20)                      // sparse: 64 MB, instant
+        try handle.close()
+        let start = Date()
+        await #expect(throws: ArborError.self) { _ = try await store(t).importRuleSet(from: input) }
+        #expect(Date().timeIntervalSince(start) < 2)
+    }
+
+    @Test func deepNestingIsRefusedWithoutOverflowingTheStack() async throws {
+        let t = try TempDir("rs-deep"); defer { t.remove() }
+        let depth = 1_000_000
+        let json = "{\"id\":\"9B1DEB4D-3B7D-4BAD-9BDD-2B0D7B3DCB6D\",\"name\":\"d\",\"rules\":"
+            + String(repeating: "[", count: depth) + String(repeating: "]", count: depth) + "}"
+        let input = try t.file("deep.json", json)
+        await #expect(throws: ArborError.self) { _ = try await store(t).importRuleSet(from: input) }
+        // Brackets inside strings are not nesting.
+        let inString = RuleSet(name: String(repeating: "[", count: 100) + "\\\"[[[", rules: [])
+        let ok = t.at("brackets.json"); try JSONEncoder().encode(inString).write(to: ok)
+        #expect(try await store(t).importRuleSet(from: ok).name == inString.name)
+    }
+
+    @Test func importFromAFifoDoesNotHang() async throws {
+        let t = try TempDir("rs-fifo"); defer { t.remove() }
+        let fifo = t.at("rules.json")
+        #expect(mkfifo(fifo.path, 0o600) == 0)
+        let start = Date()
+        await #expect(throws: ArborError.self) { _ = try await store(t).importRuleSet(from: fifo) }
+        #expect(Date().timeIntervalSince(start) < 2)
+    }
+
+    @Test func importOfAMissingFileIsNotFound() async throws {
+        let t = try TempDir("rs-missing"); defer { t.remove() }
+        await #expect(throws: ArborError.notFound(path: t.at("nope.json").path)) { _ = try await store(t).importRuleSet(from: t.at("nope.json")) }
+    }
+
+    @Test func jsonDepthCountsBracketsOutsideStringsOnly() {
+        #expect(RuleSetStore.jsonDepth(Data("{\"a\":[1,[2]]}".utf8)) == 3)
+        #expect(RuleSetStore.jsonDepth(Data("{\"a\":\"[[[[\"}".utf8)) == 1)
+        #expect(RuleSetStore.jsonDepth(Data("{\"a\":\"\\\"[[[\"}".utf8)) == 1)
+        #expect(RuleSetStore.jsonDepth(Data(String(repeating: "[", count: 5_000_000).utf8)) == RuleValidationLimits.maximumJSONDepth + 1)
+    }
+}
