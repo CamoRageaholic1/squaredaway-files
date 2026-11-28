@@ -199,6 +199,39 @@ Homebrew core, same day, all HTTP 404:
 
 No trademark search was run for SquaredAway. Swift Package Index and Setapp were not checked for this name.
 
+## SquaredAway Files, the updated name
+
+Checked 2026-11-28, after `docs/CONTRACT.md` recorded the owner's decision that the product is SquaredAway Files (two words, then the slug `squaredaway-files`). The bare name stays the hard conflict in the section above. That is why the qualifier exists. This pass asks whether the full name, or that slug, already belongs to something else. Same limits as the rest of this note: not a legal clearance, and a short search is not proof a name is free.
+
+**No exact-name hit on the sources opened.** No result is titled SquaredAway Files. No public GitHub user, organization, or repository in these queries uses the slug, and Homebrew core has no formula or cask by either spelling. The nearby product is unchanged: the Squared Away inventory app already recorded above. This pass does not clear that collision, and it does not clear the new string.
+
+GitHub, 2026-11-28:
+
+- [https://api.github.com/users/squaredaway-files](https://api.github.com/users/squaredaway-files) returned HTTP 404, message Not Found.
+- [https://api.github.com/users/squaredawayfiles](https://api.github.com/users/squaredawayfiles) returned HTTP 404, message Not Found.
+- [https://api.github.com/orgs/squaredaway-files](https://api.github.com/orgs/squaredaway-files) returned HTTP 404, message Not Found.
+- [Repository search `squaredaway-files in:name`](https://api.github.com/search/repositories?q=squaredaway-files+in:name&per_page=5) returned `total_count` 0, `incomplete_results` false.
+- [Repository search `squaredawayfiles in:name`](https://api.github.com/search/repositories?q=squaredawayfiles+in:name&per_page=5) returned `total_count` 0, `incomplete_results` false.
+- [Repository search `"SquaredAway Files"`](https://api.github.com/search/repositories?q=%22SquaredAway%20Files%22&per_page=5) (the default search fields, not limited to the repository name) returned `total_count` 0, `incomplete_results` false.
+
+Homebrew core, same day, all HTTP 404. A 404 on a letter-directory raw path is that URL, not every path Homebrew might use. Third-party taps were not scanned.
+
+- [formula squaredaway-files](https://formulae.brew.sh/api/formula/squaredaway-files.json)
+- [cask squaredaway-files](https://formulae.brew.sh/api/cask/squaredaway-files.json)
+- [formula squaredawayfiles](https://formulae.brew.sh/api/formula/squaredawayfiles.json)
+- [cask squaredawayfiles](https://formulae.brew.sh/api/cask/squaredawayfiles.json)
+- [raw Formula/s/squaredaway-files.rb](https://raw.githubusercontent.com/Homebrew/homebrew-core/master/Formula/s/squaredaway-files.rb)
+- [raw Casks/s/squaredaway-files.rb](https://raw.githubusercontent.com/Homebrew/homebrew-cask/master/Casks/s/squaredaway-files.rb)
+
+iTunes Search API, same day. None of the titles is SquaredAway Files. A result that matched because the query contains "file" is not a name match. The listing pages were not opened.
+
+- [macSoftware, term squaredaway-files, limit 10](https://itunes.apple.com/search?term=squaredaway-files&entity=macSoftware&limit=10) returned `resultCount` 4. Titles: FileBot (Point Planck Limited), SmartZipper Viewer, TextFileCutter, File Room: Photo Evidence Lab.
+- [macSoftware, term squaredaway files, limit 10](https://itunes.apple.com/search?term=squaredaway%20files&entity=macSoftware&limit=10) returned `resultCount` 6. Titles: FileBot, HighTop Files (Ryan Hanson), Cosmos - AI Files Assistant, Offline Files, SmartZipper Viewer, Big Mean Folder Machine 2 (Frank Reiff).
+- [software, term squaredaway files, limit 15](https://itunes.apple.com/search?term=squaredaway%20files&entity=software&limit=15) returned `resultCount` 12. Titles: Documents Pro, Download & Edit; Documents (Office Docs); WinZip: #1 zip & unzip tool; Content - Workspace ONE; Docs PDF Opener Zip Files compress & unzip Rar new; IZArc; RAR Opener; Rar Sharp; Extended File Info; ZArchiver - Zip UnZip; zip unzip 7z rar dzip extract; Wiler File Manager.
+- [software, term squaredaway-files, limit 10](https://itunes.apple.com/search?term=squaredaway-files&entity=software&limit=10) returned `resultCount` 8. Titles: Extended File Info, uniFile, FoxZip:Zip and RAR Tool, BoardMob, Zip File - Extractor & Viewer, unzip + zip & send, FilePeek Markdown Viewer, Clarity Vault.
+
+No trademark search, Swift Package Index search, or Setapp check was run for SquaredAway Files or `squaredaway-files`.
+
 ## What these checks do not show
 
 - They are not a legal clearance. One US registration was opened. The other registration numbers listed on that TSDR page were not opened. No foreign register was searched. The eight alternatives were not run through TSDR.
@@ -207,4 +240,5 @@ No trademark search was run for SquaredAway. Swift Package Index and Setapp were
 - Homebrew coverage is the core formula API, the core cask API, the core raw paths for `arbor`, and the penso tap files that were opened. Other taps can still contain a formula.
 - GitHub `in:name` matches a string inside a repository name. `total_count` 0 means that query returned no public repositories. It does not mean the word is unused on GitHub issues, organizations with no repos, or private repositories. A user account with the name can still exist, and several do.
 - A SourceForge URL for a project slug `file-arbor` returned HTTP 403, so it is not used as a source.
+- The SquaredAway Files string and the slug `squaredaway-files` were not run through TSDR, the Swift Package Index, or Setapp. Homebrew for that string is the four core API URLs and the two raw letter-directory paths listed in that section.
 - No account was created, no name was registered, and nothing here was published.
