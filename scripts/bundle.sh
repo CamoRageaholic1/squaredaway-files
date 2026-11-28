@@ -2,6 +2,10 @@
 # Wraps .build/local/Arbor (the binary scripts/build.sh builds; internal name) into .build/local/SquaredAway.app.
 # Usage: ./scripts/bundle.sh [--build] [--debug]
 #   --build  run scripts/build.sh first (release: -O, no DEBUG flag)
+#   --sandbox  release only: sign with Resources/SquaredAway-sandbox.entitlements (app sandbox, user-selected
+#            read-write, app-scope bookmarks: exactly the three keys of SR-H2) and hardened runtime, then verify
+#            the signature and that no other entitlement slipped in. Ad-hoc signed: for local testing, not
+#            distribution.
 #   --debug  also recompile the app executable with -DDEBUG -Onone -g. Only DEBUG builds contain the
 #            dev UI driver (ARBOR_DEMO) and honor ARBOR_MOCK. Default is release (C-001).
 set -euo pipefail
@@ -15,14 +19,16 @@ BUILD=${ARBOR_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
 OUT=.build/local
 APP=$OUT/$NAME.app
 
-DO_BUILD=0; DEBUG=0
+DO_BUILD=0; DEBUG=0; SANDBOX=0
 for arg in "$@"; do
   case $arg in
     --build) DO_BUILD=1 ;;
     --debug) DEBUG=1 ;;
+    --sandbox) SANDBOX=1 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
+(( SANDBOX && DEBUG )) && { echo "--sandbox is a release variant; do not combine it with --debug" >&2; exit 2; }
 (( DO_BUILD || DEBUG )) && ./scripts/build.sh
 [[ -x $OUT/$BIN ]] || { echo "missing $OUT/$BIN; run ./scripts/build.sh first" >&2; exit 1; }
 EXE=$OUT/$BIN
@@ -39,7 +45,10 @@ mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
 cp $EXE $APP/Contents/MacOS/$NAME
 cp Sources/Arbor/Resources/CamoZeroDay_Makers_Mark_Transparent.svg $APP/Contents/Resources/
 cp ATTRIBUTION.md $APP/Contents/Resources/ATTRIBUTION.md
-[[ -d Resources ]] && cp -R Resources/. $APP/Contents/Resources/ 2>/dev/null || true
+[[ -d Resources ]] && # Resources/ also holds the entitlements file: that is a signing input, never shipped inside the app.
+if [[ -d Resources ]]; then
+  for f in Resources/*(N); do [[ ${f:e} == entitlements ]] || cp -R $f $APP/Contents/Resources/; done
+fi
 
 cat > $APP/Contents/Info.plist <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -68,6 +77,23 @@ cat > $APP/Contents/Info.plist <<PLIST
 PLIST
 printf 'APPL????' > $APP/Contents/PkgInfo
 
-# Ad-hoc signature so the bundle launches locally. Not a distribution signature.
-codesign --force --sign - $APP >/dev/null 2>&1 || echo "note: ad-hoc codesign failed; the app may still launch"
-echo "bundled $APP ($( (( DEBUG )) && echo debug || echo release ))"
+# Ad-hoc signature with the hardened runtime (never get-task-allow, no exceptions). Not a distribution signature.
+ENTITLEMENTS=Resources/SquaredAway-sandbox.entitlements
+if (( SANDBOX )); then
+  [[ -f $ENTITLEMENTS ]] || { echo "missing $ENTITLEMENTS" >&2; exit 1; }
+  codesign --force --sign - --options runtime --entitlements $ENTITLEMENTS $APP \
+    || { echo "codesign failed" >&2; exit 1; }
+  # Verify: valid signature, hardened runtime on, and exactly the three allowed entitlements.
+  codesign --verify --strict $APP || { echo "signature does not verify" >&2; exit 1; }
+  INFO=$(codesign -dv $APP 2>&1)       # captured first: grep -q would close the pipe early and trip pipefail
+  [[ "$INFO" == *"runtime"* ]] || { echo "hardened runtime flag missing" >&2; exit 1; }
+  GOT=$(codesign -d --entitlements - --xml $APP 2>/dev/null | plutil -convert json -o - - | python3 -c \
+    'import json,sys; d=json.load(sys.stdin); print(" ".join(sorted(k for k,v in d.items() if v)))')
+  WANT="com.apple.security.app-sandbox com.apple.security.files.bookmarks.app-scope com.apple.security.files.user-selected.read-write"
+  [[ "$GOT" == "$WANT" ]] || { echo "unexpected entitlements: $GOT" >&2; exit 1; }
+else
+  codesign --force --sign - --options runtime $APP >/dev/null 2>&1 || echo "note: ad-hoc codesign failed; the app may still launch"
+fi
+VARIANT=$( (( DEBUG )) && echo debug || echo release )
+(( SANDBOX )) && VARIANT="$VARIANT, sandboxed"
+echo "bundled $APP ($VARIANT)"
