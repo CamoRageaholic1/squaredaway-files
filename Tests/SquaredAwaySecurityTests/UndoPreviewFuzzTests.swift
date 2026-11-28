@@ -11,7 +11,8 @@ import Testing
 // Each case: a small tree, one manual plan of several steps written against the tree as it is BEFORE the run, so
 // that some steps depend on others once applied (tag a file then rename it; change a file inside a folder then
 // rename or move the folder; move a file into a folder then rename that folder). After the run the disk is
-// sometimes disturbed (an original place re-occupied, a moved item removed or replaced), so that blocked steps and
+// sometimes disturbed (an original place re-occupied, a moved item removed or replaced, an item locked, a folder made
+// read-only), so that blocked steps and
 // steps that depend on a blocked step both occur. Then: preview, then undo, nothing in between.
 // Knobs: SQUAREDAWAY_SEC_FUZZ_PREVIEW_CASES (default 120), SQUAREDAWAY_SEC_SEED.
 
@@ -69,9 +70,20 @@ struct UndoPreviewFuzzTests {
 
             // Sometimes disturb the tree after the run, so some steps can no longer be put back.
             var disturbance = "none"
+            var unlock: [() -> Void] = []          // locks and read-only folders are lifted again after undo
             if pick(2) == 0 {
                 let victim = done[pick(done.count)]
-                switch pick(3) {
+                switch pick(6) {
+                case 3:      // the item the step left behind is locked (Finder's Locked box), file or folder
+                    if let to = victim.toPath, chflags(to, UInt32(UF_IMMUTABLE)) == 0 { unlock.append { _ = chflags(to, 0) }; disturbance = "locked \(to)" }
+                case 4:      // the folder that holds the item now is read-only
+                    if let to = victim.toPath {
+                        let parent = (to as NSString).deletingLastPathComponent
+                        if chmod(parent, 0o555) == 0 { unlock.append { _ = chmod(parent, 0o755) }; disturbance = "read-only \(parent)" }
+                    }
+                case 5:      // the folder the item goes back to is read-only
+                    let parent = (victim.fromPath as NSString).deletingLastPathComponent
+                    if chmod(parent, 0o555) == 0 { unlock.append { _ = chmod(parent, 0o755) }; disturbance = "read-only \(parent)" }
                 case 0:      // the original place is taken by something else
                     if !f.exists(URL(fileURLWithPath: victim.fromPath)), f.exists(URL(fileURLWithPath: victim.fromPath).deletingLastPathComponent()) {
                         let fd = open(victim.fromPath, O_CREAT | O_EXCL | O_WRONLY, 0o600); if fd >= 0 { close(fd); disturbance = "occupied \(victim.fromPath)" }
@@ -88,6 +100,7 @@ struct UndoPreviewFuzzTests {
             // Same moment: preview, then undo, nothing in between.
             let preview = try await e.undoer.undoPreview(for: run)
             let report = try await e.undoer.undo(run)
+            unlock.forEach { $0() }
             let listed = Set(preview.entries.map(\.id)), blocked = Set(preview.blocked.keys)
             let skipped = Set(report.skipped.map(\.id))
             let promised = listed.subtracting(blocked)
@@ -158,21 +171,48 @@ struct UndoPreviewFuzzTests {
             let skipped = report.skipped
             let over = skipped.filter { promised.contains($0.id) }
             summary.append("\(c.name): preview promised \(promised.count) of \(preview.entries.count), undo restored \(report.restored), skipped \(skipped.count)")
-            // SEC-051 (Low, open 2026-11-28, engine de02c94): all five cases over-promise today, because the shared
-            // check looks at where things are and who they are, not at whether they may be changed. Nothing is lost:
-            // undo skips the step and says why. Recorded as a known issue so the suite stays green; when the engine
-            // blocks these in the preview this fails on purpose ("known issue was not recorded") and the wrapper
-            // comes off in the retest.
-            withKnownIssue("SEC-051 open: the undo preview promises a step that a lock or a read-only folder makes undo skip") {
-                #expect(over.isEmpty, """
-                    OVER-PROMISE, \(c.name): the preview listed \(over.count) step(s) as able to be put back and undo skipped them:
-                    \(over.map { "\($0.kind) \(URL(fileURLWithPath: $0.fromPath).lastPathComponent): \(($0.message ?? "").replacingOccurrences(of: f.root.path, with: ""))" }.joined(separator: "\n"))
-                    """)
-            }
+            // SEC-051 (Low), as found on de02c94: all five cases over-promised, because the shared check looked at where
+            // things are and who they are, not at whether they may be changed. Fixed in 64e523c.
+            #expect(over.isEmpty, """
+                OVER-PROMISE, \(c.name): the preview listed \(over.count) step(s) as able to be put back and undo skipped them:
+                \(over.map { "\($0.kind) \(URL(fileURLWithPath: $0.fromPath).lastPathComponent): \(($0.message ?? "").replacingOccurrences(of: f.root.path, with: ""))" }.joined(separator: "\n"))
+                """)
             // What must hold today and after any fix: a locked or read-only place loses nothing.
             #expect(report.restored + skipped.count == preview.entries.count, "\(c.name): undo neither restored nor skipped a step")
             await e.roots.stopAccessingAll()
         }
         print("locked / read-only places:\n  " + summary.joined(separator: "\n  "))
+    }
+
+    // The other side of SEC-051: undo shares the new check, so a check that is too strict would make undo refuse what
+    // it could put back, and the preview would agree with it. These are read-only things the system still lets
+    // you move: each must be promised AND restored.
+    @Test func whatIsReadOnlyButStillMovableIsPutBack() async throws {
+        struct Case { let name: String; let ops: (SecFixture) throws -> [PlanItem.Op]; let restrict: (SecFixture) -> (() -> Void) }
+        let cases: [Case] = [
+            Case(name: "a renamed file made read-only (renaming needs the folder, not the file)",
+                 ops: { f in [.rename(from: try f.file("a.txt", "a"), to: f.root.appendingPathComponent("b.txt"))] },
+                 restrict: { f in let p = f.root.appendingPathComponent("b.txt").path; _ = chmod(p, 0o444); return { _ = chmod(p, 0o644) } }),
+            Case(name: "a moved file made read-only",
+                 ops: { f in try f.dir("sub"); return [.move(from: try f.file("a.txt", "a"), to: f.root.appendingPathComponent("sub/a.txt"))] },
+                 restrict: { f in let p = f.root.appendingPathComponent("sub/a.txt").path; _ = chmod(p, 0o444); return { _ = chmod(p, 0o644) } }),
+            Case(name: "a folder renamed in place and made read-only (it keeps its parent)",
+                 ops: { f in try f.file("d/x.txt", "x"); return [.rename(from: f.root.appendingPathComponent("d"), to: f.root.appendingPathComponent("e"))] },
+                 restrict: { f in let p = f.root.appendingPathComponent("e").path; _ = chmod(p, 0o555); return { _ = chmod(p, 0o755); _ = chmod(f.root.appendingPathComponent("d").path, 0o755) } }),
+        ]
+        for c in cases {
+            let f = try SecFixture("preview-movable")
+            let ops = try c.ops(f)
+            let e = try await f.live()
+            let run = try await e.applier.apply(try await e.planner.plan(manual: ops, roots: [f.root]), progress: { _ in })
+            try #require(run.entries.allSatisfy { $0.outcome == .done }, "\(c.name): fixture run did not complete")
+            let lift = c.restrict(f)
+            let preview = try await e.undoer.undoPreview(for: run)
+            let report = try await e.undoer.undo(run)
+            lift()
+            #expect(preview.blocked.isEmpty, "\(c.name): the preview refuses it: \(preview.blocked.values.joined(separator: " / ").replacingOccurrences(of: f.root.path, with: ""))")
+            #expect(report.restored == run.entries.count, "\(c.name): undo restored \(report.restored) of \(run.entries.count): \(report.skipped.map { ($0.message ?? "").replacingOccurrences(of: f.root.path, with: "") })")
+            await e.roots.stopAccessingAll()
+        }
     }
 }
