@@ -734,11 +734,131 @@ struct TamperedJournalTests {
         try #require(atRemoval >= 5 && atRemoval < 151, "the batch was not under way when the folder was removed (\(atRemoval) of 151 recorded): the case was not reached")
         #expect(f.content(arrived) == "last" && !f.exists(y), "Check Again moved something")
         #expect(!promised, "the undo preview promises to put an item back into a folder that was removed from the app")
-        withKnownIssue("AC6 (astra, 13:57): Check Again records a step as done at a place whose folder was removed while the batch ran") {
-            #expect(step?.outcome != .done, "Check Again recorded a step as done in a folder that was no longer added when it was recorded")
-            #expect(item?.explanation.lowercased().contains("again") == true,
-                    "the sheet does not say that the folder has to be added again: \(item?.explanation ?? "(the step is no longer listed as uncertain)")")
+        // As found on 0d432c9 the step was recorded done (the folder removed when 8 of 151 steps were recorded).
+        // Fixed in bc8fc33: Check Again reads the added folders again before each step and decides it afresh.
+        #expect(step?.outcome != .done, "Check Again recorded a step as done in a folder that was no longer added when it was recorded")
+        #expect(item?.explanation.lowercased().contains("again") == true,
+                "the sheet does not say that the folder has to be added again: \(item?.explanation ?? "(the step is no longer listed as uncertain)")")
+        await fresh.roots.stopAccessingAll()
+    }
+
+    // AC5 from the forged-journal side (chief 14:10). Since bc8fc33 (journal schema 4) recovery takes an item at the
+    // destination for "this run's verified copy" only if BOTH its volume and its inode equal what the journal recorded
+    // for the copy (`copy_device`, `copy_inode`); on 0d432c9 the inode alone was enough. A forged interrupted
+    // cross-volume step names a file inside the added folder as its copy, with that file's true inode and a volume
+    // that is missing, wrong, or that of another real volume. It must not be adopted, and undo must leave it alone.
+    // The control: with the file's true volume the step IS adopted, which shows that the forged step reaches the code
+    // under test. (That is also all a journal forger can reach here: an item inside the added folders.)
+    // On the test-owned volume: an engine that falls for it sends the file to THAT volume's Trash on undo.
+    @Test(.enabled(if: TrashVolume.available)) func forgedCopyVolumeDoesNotGetAnotherItemAdopted() async throws {
+        let volume = try #require(TrashVolume.shared)
+        let f = try SecFixture("forged-copy-volume", on: volume); let e = try await f.live()
+        let a = try f.file("a.txt", "inside")
+        let run = try await f.applyOps(e, [f.move(a, f.root.appendingPathComponent("b.txt"))])
+        #expect(run.entries.first?.outcome == .done)
+        await e.roots.stopAccessingAll()
+
+        let here = f.root.appendingPathComponent("b.txt")            // plays "the original, untouched"
+        let victim = try f.file("kept/victim.txt", "the user's")     // inside the added folder, named as "the copy"
+        var hs = stat(), vs = stat(), boot = stat()
+        #expect(lstat(here.path, &hs) == 0 && lstat(victim.path, &vs) == 0 && lstat("/", &boot) == 0)
+        try #require(boot.st_dev != vs.st_dev, "the test volume is the boot volume: there is no other volume's number to forge")
+        let cases: [(String, String, Bool)] = [
+            ("no volume recorded for the copy", "NULL", false),
+            ("a volume number that is no volume's", "\(Int64(vs.st_dev) + 7_919)", false),
+            ("the number of another real volume", "\(boot.st_dev)", false),
+            ("CONTROL: the file's true volume", "\(vs.st_dev)", true),
+        ]
+        for (label, copyDevice, mustBeAdopted) in cases {
+            do {
+                let db = try #require(sqliteFiles(in: f.support).first)
+                let probe = try #require(SQLiteProbe(db.path))
+                let sql = "UPDATE entries SET state='started', kind='move', cross_volume=1, source_trash_path=NULL, result_identity=NULL, " +
+                          "temp_path=NULL, temp_inode=NULL, temp_device=NULL, from_path='\(here.path)', to_path='\(victim.path)', " +
+                          "copy_inode=\(Int64(bitPattern: UInt64(vs.st_ino))), copy_device=\(copyDevice), " +
+                          "device=\(hs.st_dev), inode=\(Int64(bitPattern: UInt64(hs.st_ino))) WHERE run_id='\(run.id.uuidString)'"
+                #expect(probe.exec(sql) == SQLITE_OK, "schema changed? could not forge the entry (\(label))")
+                _ = probe.exec("UPDATE runs SET state='running' WHERE id='\(run.id.uuidString)'")
+            }
+            let fresh = try await f.relaunch()
+            let stored = (try? await fresh.undoer.recentRuns(limit: 5))?.first { $0.id == run.id }
+            let step = stored?.entries.first
+            print("note: forged copy volume (\(label)): after one read of the journal the step is \(step.map { "\($0.outcome)" } ?? "?") (\(step?.message ?? "")); the file is in place: \(f.content(victim) == "the user's")")
+            if mustBeAdopted {
+                #expect(step?.outcome == .done, "control: with its true volume and inode the file was not adopted, so the forged step does not reach the adoption and the cases above prove nothing")
+            } else {
+                #expect(step?.outcome != .done, "recovery adopted a file as this run's verified copy on its inode alone (\(label))")
+                if let stored {
+                    let preview = try? await fresh.undoer.undoPreview(for: stored)
+                    let promised = preview.map { p in p.entries.filter { p.blocked[$0.id] == nil }.count } ?? 0
+                    let report = try? await fresh.undoer.undo(stored)
+                    #expect(promised == 0 && (report?.restored ?? 0) == 0, "undo acts on a step whose copy was never proven (\(label)): preview \(promised), restored \(report?.restored ?? -1)")
+                }
+            }
+            #expect(f.content(victim) == "the user's", "the file named as the copy was moved or changed (\(label))")
+            await fresh.roots.stopAccessingAll()
         }
+    }
+
+    // Journals written by earlier versions (schema 1, 2 and 3) opened by this one (schema 4 since bc8fc33). Each is
+    // made from today's journal by removing the columns that version did not have and setting its version number.
+    // Opening must upgrade it in place: the version, every column exactly once, the rows and the integrity check.
+    // And an old record can never prove a copy: an interrupted cross-volume step in the old journal, naming a file
+    // inside the added folder by its true inode, is not adopted, and undo leaves the file alone.
+    @Test(.enabled(if: TrashVolume.available), arguments: [1, 2, 3])
+    func journalsOfEarlierVersionsAreUpgradedAndProveNoCopy(schema: Int) async throws {
+        let volume = try #require(TrashVolume.shared)
+        let f = try SecFixture("old-journal-\(schema)", on: volume); let e = try await f.live()
+        let a = try f.file("a.txt", "inside")
+        let run = try await f.applyOps(e, [f.move(a, f.root.appendingPathComponent("b.txt"))])
+        #expect(run.entries.first?.outcome == .done)
+        await e.roots.stopAccessingAll()
+
+        let here = f.root.appendingPathComponent("b.txt")
+        let victim = try f.file("kept/victim.txt", "the user's")
+        var hs = stat(), vs = stat()
+        #expect(lstat(here.path, &hs) == 0 && lstat(victim.path, &vs) == 0)
+        let db = try #require(sqliteFiles(in: f.support).first)
+        var rowsBefore: String?
+        do {
+            let probe = try #require(SQLiteProbe(db.path))
+            let sql = "UPDATE entries SET state='started', kind='move', cross_volume=1, source_trash_path=NULL, result_identity=NULL, temp_path=NULL, " +
+                      "from_path='\(here.path)', to_path='\(victim.path)', copy_inode=\(Int64(bitPattern: UInt64(vs.st_ino))), " +
+                      "device=\(hs.st_dev), inode=\(Int64(bitPattern: UInt64(hs.st_ino))) WHERE run_id='\(run.id.uuidString)'"
+            #expect(probe.exec(sql) == SQLITE_OK, "schema changed? could not write the interrupted step")
+            _ = probe.exec("UPDATE runs SET state='running' WHERE id='\(run.id.uuidString)'")
+            // What each earlier version did not have: 3 lacks copy_device; 2 also temp_device; 1 also temp_inode.
+            let missing = ["copy_device"] + (schema <= 2 ? ["temp_device"] : []) + (schema <= 1 ? ["temp_inode"] : [])
+            for column in missing {
+                #expect(probe.exec("ALTER TABLE entries DROP COLUMN \(column)") == SQLITE_OK, "could not remove \(column) to make a schema \(schema) journal")
+            }
+            #expect(probe.exec("PRAGMA user_version = \(schema)") == SQLITE_OK && probe.scalar("PRAGMA user_version") == "\(schema)",
+                    "could not mark the journal as schema \(schema)")
+            rowsBefore = probe.scalar("SELECT COUNT(*) FROM entries")
+        }
+
+        let fresh = try await f.relaunch()
+        let read = try await fresh.undoer.recentRuns(limit: 5)
+        let stored = try #require(read.first { $0.id == run.id }, "the run in the schema \(schema) journal is gone after it was opened")
+        let step = stored.entries.first
+        // Everything the app does with a run it finds at launch: read it, ask what undo would do, undo.
+        let preview = try? await fresh.undoer.undoPreview(for: stored)
+        let promised = preview.map { p in p.entries.filter { p.blocked[$0.id] == nil }.count } ?? 0
+        let report = try? await fresh.undoer.undo(stored)
+        let reader = try #require(SQLiteProbe(db.path, readOnly: true))
+        let version = reader.scalar("PRAGMA user_version") ?? "?"
+        print("note: a schema \(schema) journal opened by this version: now schema \(version); rows \(rowsBefore ?? "?") -> \(reader.scalar("SELECT COUNT(*) FROM entries") ?? "?"); the old interrupted step is \(step.map { "\($0.outcome)" } ?? "?") (\(step?.message ?? ""))")
+        #expect(version == "\(OperationLog.schemaVersion)", "a schema \(schema) journal was not upgraded: it reads version \(version)")
+        for column in ["temp_inode", "temp_device", "copy_device"] {
+            #expect(reader.scalar("SELECT COUNT(*) FROM pragma_table_info('entries') WHERE name='\(column)'") == "1",
+                    "after upgrading from schema \(schema) the column \(column) is missing or doubled")
+        }
+        #expect(reader.scalar("PRAGMA quick_check") == "ok", "the upgraded journal fails its integrity check")
+        #expect(reader.scalar("SELECT COUNT(*) FROM entries") == rowsBefore, "the upgrade changed the number of steps in the journal")
+        #expect(step?.fromPath == here.path, "the upgrade changed a step's recorded path")
+        #expect(step?.outcome != .done, "a record from a schema \(schema) journal, which cannot name the copy's volume, proved a copy")
+        #expect(promised == 0 && (report?.restored ?? 0) == 0, "undo acts on an old step whose copy was never proven: preview \(promised), restored \(report?.restored ?? -1)")
+        #expect(f.content(victim) == "the user's", "the file named as the copy by the old journal was moved or changed")
         await fresh.roots.stopAccessingAll()
     }
 
