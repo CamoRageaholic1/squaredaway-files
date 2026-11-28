@@ -104,34 +104,40 @@ struct ExhaustionTests {
         print("note: regex \(pattern) \(verdict), plan returned in \(String(format: "%.2f", took))s")
     }
 
-    // SEC-009 (SR-G1 total budget): names tuned so each match stays just UNDER the per-name budget. Per-name
-    // limits alone then let a folder of such names hold the planner for (files x budget).
+    // SEC-009 / SEC-041 (SR-G1 total budget): names tuned so each match stays UNDER the per-name budget while the
+    // sum is well OVER the per-plan budget. The plan must then be refused for the rule, whatever the machine is doing.
+    // Budgets are counted in the matching thread's CPU time since 4eb7b42, so this test tunes and judges in CPU
+    // time too: wall-clock says nothing on a busy machine (at load average 68 a plan that used 1.6 s of CPU took 6.2 s).
     @Test(.timeLimit(.minutes(5)))
     func regexTotalTimeIsBoundedAcrossManyNames() async throws {
         let pattern = "^((ab)+)+$"
         let re = try NSRegularExpression(pattern: pattern)
-        func cost(_ pairs: Int) -> TimeInterval {
+        func cpuCost(_ pairs: Int) -> TimeInterval {       // CPU seconds this thread spends on one failing match
             let s = String(repeating: "ab", count: pairs) + "!"
-            let t = Date()
+            let t = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             _ = re.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length))
-            return Date().timeIntervalSince(t)
+            return TimeInterval(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t) / 1e9
         }
-        // About 3 ms per name: far enough under the 50 ms per-name budget that scheduling jitter does not trip it
-        // (at 12 ms per name a busy machine sometimes did, and the plan was then refused early by luck).
+        // About 4 to 6 ms of CPU per name: under the 10 ms per-name budget, and 1,000 of them is at least twice the
+        // 2 s per-plan budget.
         var pairs = 6
-        while pairs < 30 && cost(pairs) < 0.003 { pairs += 1 }
-        let each = cost(pairs)
-        guard each < 0.015 else { print("note: could not tune a name near 3 ms (\(each)s at \(pairs) pairs); skipped"); return }
+        while pairs < 30 && cpuCost(pairs) < 0.004 { pairs += 1 }
+        let each = (0..<3).map { _ in cpuCost(pairs) }.min() ?? 0
+        guard each >= 0.0035, each < 0.008 else {
+            print("note: could not tune a name to 4-6 ms of CPU (\(each)s at \(pairs) pairs); skipped"); return
+        }
         let files = 1_000
         let f = try SecFixture("redos-total"); let e = try await f.live()
         for i in 0..<files { try f.file(String(repeating: "ab", count: pairs) + "!\(i)", "x") }
         let start = Date()
-        var refused = false
-        do { _ = try await f.plan(e, .addTag("t"), [.nameRegex(pattern)]) } catch { refused = true }
+        var refused = false, reason = ""
+        do { _ = try await f.plan(e, .addTag("t"), [.nameRegex(pattern)]) } catch { refused = true; reason = "\(error)" }
         let took = Date().timeIntervalSince(start)
-        print("note: \(files) names at \(String(format: "%.1f", each * 1000)) ms each: plan \(refused ? "refused" : "returned") after \(String(format: "%.2f", took))s")
-        // SR-G1: a total regex budget of 2 s per plan (0.5 s allowed here for listing and bookkeeping).
-        #expect(took < 2.5, "the planner spent \(String(format: "%.1f", took))s in regex matching for \(files) files; 100,000 such names would take \(Int(took / Double(files) * 100_000 / 60)) minutes")
+        var load = [Double](repeating: 0, count: 3); getloadavg(&load, 3)
+        print("note: \(files) names at \(String(format: "%.1f", each * 1000)) ms CPU each (\(String(format: "%.1f", each * Double(files))) s in all): " +
+              "plan \(refused ? "refused" : "returned") after \(String(format: "%.2f", took))s wall, load average \(String(format: "%.0f", load[0]))")
+        #expect(refused, "a plan whose regex matching needs \(String(format: "%.1f", each * Double(files))) s of CPU was not refused (per-plan budget is 2 s)")
+        if refused { print("note: refusal reason: \(reason.prefix(160))") }
     }
 
     // SEC-009: glob with many stars against a long attacker-named file.

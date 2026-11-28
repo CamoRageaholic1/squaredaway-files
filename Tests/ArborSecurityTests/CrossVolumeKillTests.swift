@@ -9,7 +9,7 @@ import Testing
 //   - the original's bytes exist intact, at its place or in the test-owned Trash at the recorded location;
 //   - the destination NAME is absent or complete, never partial;
 //   - a fresh engine's log knows about anything that changed, and undo leaves the original at its place;
-//   - no hidden .arbor-* partial files are left lying in the destination folder.
+//   - no hidden partial files are left lying in the destination folder.
 // Knobs: ARBOR_SEC_XKILL_ITERATIONS (default 6), ARBOR_SEC_XKILL_MB (default 192).
 
 @Suite("Child entry points (cross-volume)", .enabled(if: Env.isChild))
@@ -82,7 +82,10 @@ struct CrossVolumeKillTests {
                 _ = try await fresh.undoer.undo(run)
                 #expect(holds(source), "\(label): after undo the original is not back at its place (run \(run.completion), entry \(run.entries.first.map { "\($0.outcome) \($0.message ?? "")" } ?? "none"))")
             }
-            let hidden = ((try? f.fm.contentsOfDirectory(atPath: dest.path)) ?? []).filter { $0.hasPrefix(".arbor-") }
+            // Any hidden leftover counts, whatever prefix the engine uses for its partial copies (it was .arbor-,
+            // it is .squaredaway- since 086c402).
+            let hidden = ((try? f.fm.contentsOfDirectory(atPath: dest.path)) ?? [])
+                .filter { $0.utf8.first == UInt8(ascii: ".") && $0 != ".DS_Store" }
             #expect(hidden.isEmpty, "\(label): the interrupted copy left hidden partial files in the destination: \(hidden)")
             await fresh.roots.stopAccessingAll()
         }
