@@ -40,7 +40,7 @@ A package (an `.app`, a `.photoslibrary`, an `.xcodeproj`, and the same kind of 
 
 Your home folder itself cannot be added. Neither can `~/Library`, `/`, `/System`, `/Library`, `/Applications`, `/usr`, `/bin`, or `/private`. Pick a folder inside one of those, such as Downloads. The alert starts "Could not add" and then the folder name. Details are in [PERMISSIONS.md](PERMISSIONS.md).
 
-Removing a folder uses the sidebar context menu, Remove from Sidebar. That drops SquaredAway Files's permit for the folder. It does not move or delete the folder.
+Removing a folder uses the sidebar context menu, "Remove from Sidebar (Keeps Files)". On a folder the app cannot open, the button is "Remove from Sidebar". Either one drops SquaredAway Files's permit for the folder. It does not move or delete the folder. If one of the 25 most recent runs changed a file in that folder and that run is not already undone, the app asks first. The note says the files stay where they are, and that Undo cannot reverse that run unless the folder is added again. A folder no recent run has changed is removed at once. This guide read that from `AppModel.requestRemoveRoot` and did not click through it.
 
 The next launch brings the same folders back from saved bookmarks. If one cannot be brought back, an orange banner lists it. Dismiss hides the banner. The two reasons the app shows are in [Warnings and banners](#warnings-and-banners).
 
@@ -153,7 +153,7 @@ A preview can be used once. Applying it again, or applying one that was edited, 
 
 Undo Last Run (the toolbar, the Organize menu, or Command-Z when you are not typing in a text field) looks up the newest run that still has a completed change. If that run was already undone, it offers the next one it can still reverse, from the 25 most recent runs. If none of those can be reversed, the alert is "Nothing to undo" / "No applied run is left to reverse." Undo This Run… on a result sheet reverses that sheet's run.
 
-The confirmation names the run, shows when it was applied, and lists each change in reverse. It says nothing is overwritten: if an original spot is taken, that item is skipped. A cancelled run says only the finished part is listed. A run that needs recovery says only changes the app can prove are listed.
+The confirmation names the run, shows when it was applied, and lists each change in reverse. It says nothing is overwritten: if an original spot is taken, that item is skipped. A cancelled run says only the finished part is listed. A run that needs recovery says only changes the app can prove are listed. Sonnet reports (`5dd7ec7`) that a confirmation opened from the recovery sheet or the launch banner re-reads that run from the journal first, including after Check Again. Fable filed the earlier mismatch as AS-024 and has not yet posted a retest of the fix. This guide did not repeat the probe.
 
 Undo N Changes starts the restore. The sheet then says "Restoring…". When it finishes, it counts how many were restored and how many could not be restored. If every listed change was restored, it says "Everything Was Restored". If the run had nothing left to undo, it says "Nothing Was Changed" and says the run may already have been undone. A skip includes the reason under that row. When that undo moved empty folders the run had created, the same sheet says "Also moved one empty folder to the Trash:" or "Also moved N empty folders to the Trash:" and lists each path. That line can sit above either of those titles.
 
