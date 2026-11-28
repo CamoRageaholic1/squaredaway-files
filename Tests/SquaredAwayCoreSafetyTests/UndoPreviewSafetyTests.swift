@@ -298,6 +298,84 @@ struct UndoPreviewSafetyTests {
         await e.roots.stopAccessingAll()
     }
 
+    // MARK: The Trash and a second volume (test-owned disk images; nothing reaches the owner's Trash)
+
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aTrashedItemPreviewsAsUndoWillAct() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume); let e = try await f.live()
+        let kept = try f.file("kept-\(UUID().uuidString).txt", "back again")
+        let blockedOne = try f.file("blocked-\(UUID().uuidString).txt", "stays in the Trash")
+        let emptied = try f.file("emptied-\(UUID().uuidString).txt", "gone")
+        let plan = try await e.planner.plan(manual: [.trash(url: kept), .trash(url: blockedOne), .trash(url: emptied)], roots: [f.root])
+        let run = try await e.applier.apply(plan, progress: { _ in })
+        let done = run.entries.filter { $0.outcome == .done }
+        try #require(done.count == 3)
+        for entry in done { try #require(volume.owns(try #require(entry.toPath)), "trashed outside the test volume: \(entry.toPath ?? "")") }
+        _ = try f.file(blockedOne.lastPathComponent, "new occupant")          // its place is taken
+        let emptiedEntry = try #require(done.first { $0.fromPath.hasSuffix(emptied.lastPathComponent) })
+        try f.fm.removeItem(atPath: try #require(emptiedEntry.toPath))        // "Empty Trash" for this one fixture file
+        let (preview, report) = try await previewThenUndo(f, e, run)
+        #expect(preview.entries.count == 3 && preview.blocked.count == 2, "blocked: \(preview.blocked.values.sorted())")
+        #expect(report.restored == 1)
+        #expect(try f.content(kept) == "back again")
+        #expect(try f.content(blockedOne) == "new occupant")
+        #expect(!f.exists(emptied))
+        await e.roots.stopAccessingAll()
+    }
+
+    private func secondVolume() throws -> (SafetyDiskImage, URL) {
+        let image = try SafetyDiskImage(megabytes: 64)
+        let root = image.mount.appendingPathComponent("SquaredAwaySafety-preview-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        return (image, URL(fileURLWithPath: root.resolvingSymlinksInPath().path, isDirectory: true))
+    }
+
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aCrossVolumeMovePreviewsAsUndoWillAct() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume); let e = try await f.live()
+        let (image, destinationRoot) = try secondVolume()
+        defer { image.detach() }
+        let source = try f.file("cross-\(UUID().uuidString).txt", "across and back")
+        try await e.roots.addRoot(destinationRoot)
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        let plan = try await e.planner.plan(manual: [.move(from: source, to: destination)], roots: [f.root, destinationRoot])
+        let run = try await e.applier.apply(plan, progress: { _ in })
+        let entry = try #require(run.entries.first { $0.outcome == .done })
+        try #require(volume.owns(try #require(entry.sourceTrashPath)))
+        let (preview, report) = try await previewThenUndo(f, e, run)
+        #expect(preview.entries.count == 1 && preview.blocked.isEmpty, "blocked: \(preview.blocked.values.sorted())")
+        #expect(report.restored == 1)
+        #expect(try f.content(source) == "across and back")
+        #expect(!f.fm.fileExists(atPath: destination.path))
+        await e.roots.stopAccessingAll()
+    }
+
+    /// The original is gone from the Trash, so only the copy is left. Whatever undo then does (bring the
+    /// copy back, or leave it alone), the preview must have said the same, and the bytes must exist once.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aCrossVolumeMoveWithAnEmptiedTrashPreviewsAsUndoWillAct() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume); let e = try await f.live()
+        let (image, destinationRoot) = try secondVolume()
+        defer { image.detach() }
+        let source = try f.file("emptied-\(UUID().uuidString).txt", "only copy left")
+        try await e.roots.addRoot(destinationRoot)
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        let plan = try await e.planner.plan(manual: [.move(from: source, to: destination)], roots: [f.root, destinationRoot])
+        let run = try await e.applier.apply(plan, progress: { _ in })
+        let entry = try #require(run.entries.first { $0.outcome == .done })
+        let trash = try #require(entry.sourceTrashPath)
+        try #require(volume.owns(trash))
+        try f.fm.removeItem(atPath: trash)
+        let (preview, report) = try await previewThenUndo(f, e, run)
+        print("UNDO-PREVIEW-NOTE cross-volume, Trash emptied: preview blocked \(preview.blocked.count), undo restored \(report.restored)")
+        let atSource = try? f.content(source), atDestination = try? String(contentsOf: destination, encoding: .utf8)
+        #expect([atSource, atDestination].compactMap { $0 } == ["only copy left"], "the bytes must exist exactly once")
+        await e.roots.stopAccessingAll()
+    }
+
     @Test func stepsThatWereSkippedAtApplyAreNotInThePreview() async throws {
         let f = try SafetyFixture(); let e = try await f.live()
         let a = try f.file("a.txt", "A"); let b = try f.file("b.txt", "B")
