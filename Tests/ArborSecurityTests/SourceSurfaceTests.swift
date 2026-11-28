@@ -28,6 +28,11 @@ private let reviewedSites: [(String, String)] = [
     // execute(_ sql:) wrapper: every caller passes constant SQL (BEGIN/COMMIT/pragmas/schema), reviewed 2026-11-28.
     // sqlIsParameterized still flags interpolated SQL at the call sites.
     ("SQLiteDatabase.swift", "sqlite3_exec(handle, sql, nil, nil, &error)"),
+    // Journal retention (9cb5950), reviewed 2026-11-28: `doomed` is a constant subquery written in the source, and
+    // the cutoff and the run count are bound as arguments. No data is spliced into the SQL text.
+    ("OperationLog.swift", "WHERE run_id IN (\\(doomed))\", args)"),
+    ("OperationLog.swift", "WHERE id IN (\\(doomed))\", args)"),
+    ("OperationLog.swift", "PRAGMA journal_size_limit=\\(walSizeLimitBytes);"),   // a compile-time constant
 ]
 
 private struct Hit: CustomStringConvertible {
