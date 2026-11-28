@@ -310,6 +310,55 @@ struct RefusalHonestyTests {
         }
     }
 
+    /// AS-038, the variant I had named as untested: the refusal comes AFTER the copy was made, so the copy
+    /// folder holds a full copy of the user's file. Once the destination is added again that folder must
+    /// go to the Trash (it holds nothing but the engine's own journaled copy), the original must still be
+    /// in its place, and nothing may ever have been given the destination name.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aCopyFolderHoldingTheEnginesOwnCopyIsRemovedOnceTheDestinationIsBack() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let image = try SafetyDiskImage(megabytes: 64); defer { image.detach() }
+        let f = try SafetyFixture(on: volume)
+        let made = image.mount.appendingPathComponent("SquaredAwaySafety-as038b-\(UUID().uuidString)")
+        try f.fm.createDirectory(at: made, withIntermediateDirectories: false)
+        let destinationRoot = URL(fileURLWithPath: made.resolvingSymlinksInPath().path, isDirectory: true)
+        let source = try f.file("as038b-\(UUID().uuidString).txt", "original")
+        let name = source.lastPathComponent
+        let destination = destinationRoot.appendingPathComponent(name)
+        let root = f.root
+        let revoked = Mutex<Bool>(false)
+        // The destination is dropped as soon as the copy inside the engine's folder has bytes in it.
+        let p = parts(f, grants: { [self] in
+            if let box = hiddenNames(destinationRoot, ".squaredaway-partial-").first,
+               let size = (try? FileManager.default.attributesOfItem(atPath: destinationRoot.appendingPathComponent(box).appendingPathComponent(name).path))?[.size] as? Int,
+               size > 0 { revoked.set(true) }
+            return revoked.get() ? [root] : [root, destinationRoot]
+        })
+        let plan = try await p.planner.plan(manual: [.move(from: source, to: destination)], roots: [root, destinationRoot])
+        let run = try await p.applier.apply(plan, progress: { _ in })
+        let leftover = try #require(hiddenNames(destinationRoot, ".squaredaway-partial-").first, "precondition: the refused move left its copy folder")
+        let leftoverURL = destinationRoot.appendingPathComponent(leftover)
+        let copyInside = try? String(contentsOf: leftoverURL.appendingPathComponent(name), encoding: .utf8)
+        let (first, _) = try await record(p.undoer, run.id)
+        print("REFUSAL-NOTE AS-038 after the copy: step is \(first.outcome); copy inside the folder: \(copyInside ?? "none"); original: \((try? f.content(source)) ?? "gone")")
+        try #require(copyInside == "original", "precondition: the refusal came after the copy was made")
+        #expect(first.outcome != .done)
+        #expect(try f.content(source) == "original", "the original must be untouched")
+        #expect(!f.fm.fileExists(atPath: destination.path), "nothing may have been given the destination name")
+
+        let p2 = parts(f, grants: { [root, destinationRoot] })
+        let again = try #require(try await p2.undoer.recentRuns(limit: 5).first { $0.id == run.id })
+        _ = try? await p2.undoer.checkAgain(again)
+        let stillThere = f.fm.fileExists(atPath: leftoverURL.path)
+        let (entry, _) = try await record(p2.undoer, run.id)
+        print("REFUSAL-NOTE AS-038 after the copy, destination back: copy folder still there: \(stillThere); step is \(entry.outcome)")
+        #expect(!stillThere, "the folder holds only the engine's own copy and its destination is back, yet it was left")
+        #expect(entry.outcome != .done, "cleaning the leftover must not turn the refused step into a done one")
+        #expect((entry.message ?? "").contains("moved to the Trash"))
+        #expect(try f.content(source) == "original", "the original must still be in its place")
+        #expect(!f.fm.fileExists(atPath: destination.path), "nothing may appear at the destination name")
+    }
+
     // MARK: F5, a copy folder the engine could not remove
 
     /// A cross-volume move whose destination folder is removed once the engine's hidden copy folder exists.
