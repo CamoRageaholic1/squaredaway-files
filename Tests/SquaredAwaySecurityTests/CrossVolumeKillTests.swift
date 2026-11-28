@@ -93,6 +93,31 @@ struct CrossVolumeKillTests {
         print("note: cross-volume kill outcomes: \(outcomes.sorted { $0.key < $1.key }.map { "\($0.value)x \($0.key)" }.joined(separator: "; "))")
     }
 
+    // A pipe inside a folder that is moved to another volume. A copy that opens the pipe for reading waits for a writer
+    // that never comes, with the run lock held: the app would hang on that folder until it is force quit. Whatever the
+    // engine decides (refuse the folder, or carry the pipe over as a pipe), it must come back, the regular file beside
+    // the pipe must still exist intact at one of the two places, and nothing may be lost. Run in a child process, so
+    // a hang costs a 30 second timeout here and not the suite.
+    @Test(.timeLimit(.minutes(5)))
+    func folderHoldingAPipeMovedToAnotherVolumeComesBack() async throws {
+        let (f, _, dest, e) = try await twoVolumeFixture("xpipe")
+        await e.roots.stopAccessingAll()                           // the child is the only writer
+        let source = f.root.appendingPathComponent("album"), target = dest.appendingPathComponent("album")
+        try f.file("album/a.txt", "kept")
+        #expect(mkfifo(source.appendingPathComponent("pipe").path, 0o600) == 0, "could not make the pipe: errno \(errno)")
+        let outcome = try Child.run("childCrossVolumeMove", arg: f.base.path, timeout: 30, marker: "apply-start",
+                                    env: ["SQUAREDAWAY_SEC_DEST": dest.path, "SQUAREDAWAY_SEC_ITEM": "album"])
+        let atSource = f.content(source.appendingPathComponent("a.txt")), atTarget = f.content(target.appendingPathComponent("a.txt"))
+        print("note: folder holding a pipe, moved to another volume: the child \(outcome.timedOut ? "HUNG and was killed after 30 s" : "came back (exit \(outcome.status))"); a.txt at the source: \(atSource ?? "absent"), at the destination: \(atTarget ?? "absent")")
+        #expect(!outcome.timedOut, "moving a folder that holds a pipe to another volume never came back")
+        #expect(atSource == "kept" || atTarget == "kept", "the file beside the pipe is at neither place")
+        let fresh = try await f.relaunch()
+        if let run = try await fresh.undoer.lastRun(), let entry = run.entries.first {
+            print("note: folder holding a pipe: the step is \(entry.outcome) (\(entry.message ?? "no message"))")
+        }
+        await fresh.roots.stopAccessingAll()
+    }
+
     // The same kill, on a FOLDER (fable-review's remark (c) on 5f75484; chief 10:53). A regular file is copied into an
     // empty file whose inode is journaled before any byte is written, so recovery can prove a half-written copy is the
     // engine's own and sends it to the Trash with its folder (the test above). A folder is copied whole and journaled

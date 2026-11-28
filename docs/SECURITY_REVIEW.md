@@ -671,7 +671,24 @@ All retests ran inside the write jail against committed code (commit in the Stat
   138 tests in 31 suites pass, no known issue; ThreadSanitizer 138, no reports; AddressSanitizer 138, no reports.
   `4af37b7` (09:55): ThreadSanitizer 138, no reports; AddressSanitizer no reports, 137 of 138, the one failure my
   own tripwire reading a declaration as a call (fixed `b00e67a`). `5f75484` (11:10): plain build, 139 tests in 31
-  suites pass, 1 known issue (SEC-054).
+  suites pass, 1 known issue (SEC-054). Sanitizers on `5f75484` (11:15, builds checked to be instrumented, the 15
+  source scans left out because they do not execute engine code): ThreadSanitizer 126 tests in 30 suites, pass, no
+  reports; AddressSanitizer 126 tests in 30 suites, pass, no reports. The suite has since grown to 143 tests.
+- **The journal side of F2 (`5f75484`).** A forged interrupted entry that names a folder carrying the engine's own
+  temporary name for that run and step, with its true identity, is left alone when the folder holds a file the
+  journal has no record of, and when it holds two files with one of them named as "the copy"; the step says where
+  it is (`forgedInterruptedEntryCannotGetAnOutsideFolderTrashedAtLaunch`, third forgery). What a journal forger can
+  still reach after this: a folder inside the added folders that carries exactly such a name and holds nothing, or
+  exactly one item the forger names. It goes to the Trash, not away. Only the engine makes folders with that name.
+- **A pipe inside a folder moved to another volume (`5f75484`).** The move comes back (the copy fails with
+  "Operation not supported"), the step is recorded as failed, the file beside the pipe is intact at its place
+  (`folderHoldingAPipeMovedToAnotherVolumeComesBack`). The copy folder is left behind there too: SEC-054 again,
+  without a kill.
+- **The test seam in the choke point** (`UserFiles.betweenCaseSteps`, in the engine lead's next commit): a hook
+  called between the two renames of a case-only rename, compiled into the release build as well. In shipped code
+  it is declared once, called once and assigned nowhere, so it is always nil in the app; a test fails if that
+  changes (`theTestSeamInTheChokePointIsNeverSetByShippedCode`). Compiling it out of release builds would be
+  cleaner still; noted to the engine lead, not a finding.
 - **A folder killed while being copied to another volume (`5f75484`).** Eight kills over two runs: the original
   intact at its place every time, nothing under the final name, nothing in any Trash, and the leftover named in the
   step's message. What is not clean is the leftover itself: SEC-054.

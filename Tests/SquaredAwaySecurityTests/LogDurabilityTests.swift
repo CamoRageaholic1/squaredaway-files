@@ -373,6 +373,42 @@ struct TamperedJournalTests {
         let second = rerun?.first { $0.id == run.id }?.entries.first
         print("note: forged interrupted entry aimed inside the added folder: step is now \(second.map { "\($0.outcome)" } ?? "?") (\(second?.message ?? "")); ordinary folder still in place: \(f.exists(inside))")
         #expect(f.exists(inside) && f.content(insideKept) == "the user's", "recovery sent an ordinary folder inside the added folder to the Trash because the journal called it a temporary copy")
+        await again.roots.stopAccessingAll()
+
+        // Third forgery, the journal side of F2 (5f75484): a folder that DOES carry the engine's temporary name for this
+        // run and step, in the destination's own folder, with its true identity in the journal, but holding a file the
+        // journal has no record of. From 38bda54 to 1850f30 recovery sent such a folder to the Trash with whatever was
+        // in it; now what it holds is decided inside the choke point, and it stays. Then two files, with the journal
+        // naming one of them as "the copy": still more than the one item the journal can account for, so it stays.
+        let step = try #require(run.entries.first?.id)
+        let boxName = ".squaredaway-partial-\(run.id.uuidString.prefix(8))-\(step.uuidString.prefix(8))"
+        let box = f.root.appendingPathComponent(boxName, isDirectory: true)
+        let boxKept = try f.file("\(boxName)/elsewhere.txt", "not the engine's")
+        var bst = stat(), kst = stat()
+        #expect(lstat(box.path, &bst) == 0 && lstat(boxKept.path, &kst) == 0)
+        let cases = [("no copy recorded", "NULL", false),
+                     ("two files, one named as the copy", "\(Int64(bitPattern: UInt64(kst.st_ino)))", true)]
+        for (label, copyInode, addSecond) in cases {
+            if addSecond { try f.file("\(boxName)/second.txt", "also not the engine's") }
+            do {
+                let db = try #require(sqliteFiles(in: f.support).first)
+                let probe = try #require(SQLiteProbe(db.path))
+                let sql = "UPDATE entries SET state='started', kind='move', cross_volume=1, copy_inode=\(copyInode), source_trash_path=NULL, " +
+                          "from_path='\(here.path)', to_path='\(f.root.appendingPathComponent("elsewhere.txt").path)', temp_path='\(box.path)', " +
+                          "temp_inode=\(Int64(bitPattern: UInt64(bst.st_ino))), temp_device=\(bst.st_dev), " +
+                          "device=\(hs.st_dev), inode=\(Int64(bitPattern: UInt64(hs.st_ino))) WHERE run_id='\(run.id.uuidString)'"
+                #expect(probe.exec(sql) == SQLITE_OK, "schema changed? could not forge the entry (\(label))")
+                _ = probe.exec("UPDATE runs SET state='running' WHERE id='\(run.id.uuidString)'")
+            }
+            let third = try await f.relaunch()
+            let read = try? await third.undoer.recentRuns(limit: 5)
+            let settled = read?.first { $0.id == run.id }?.entries.first
+            print("note: forged entry naming an engine-named folder (\(label)): step is now \(settled.map { "\($0.outcome)" } ?? "?") (\(settled?.message ?? "")); folder still in place: \(f.exists(box))")
+            #expect(f.exists(box) && f.content(boxKept) == "not the engine's",
+                    "recovery sent a folder to the Trash although it held something the journal has no record of (\(label))")
+            #expect(settled?.message?.contains(boxName) == true, "the folder was left and the step does not say where (\(label))")
+            await third.roots.stopAccessingAll()
+        }
     }
 
     // The rest of the class (chief, 2026-11-28): every other journal field that leads to an action on a path, each

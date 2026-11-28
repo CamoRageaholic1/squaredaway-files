@@ -168,9 +168,10 @@ struct SourceSurfaceTests {
                         "\\bcopyItem\\(", "\\blinkItem\\(", "\\bcreateSymbolicLink\\(", call("link"), call("symlink"),
                         "\\blinkat\\(", "\\bsymlinkat\\(", "\\bcreateFile\\("].compactMap { try? NSRegularExpression(pattern: $0) }
         let primitiveCalls = ["FileOps\\.trash\\(", "FileOps\\.renameExclusive\\(", call("trash"), call("renameExclusive"),
-                              "FileOps\\.copyVerified\\(", "FileOps\\.copyFileVerified\\(", call("copyVerified"), call("copyFileVerified")]
+                              "FileOps\\.copyVerified\\(", "FileOps\\.copyFileVerified\\(", call("copyVerified"), call("copyFileVerified"),
+                              "FileOps\\.copyFolderVerified\\(", call("copyFolderVerified")]   // the folder copy made for SEC-054
             .compactMap { try? NSRegularExpression(pattern: $0) }
-        try #require(rawCalls.count == 25 && primitiveCalls.count == 8, "a pattern in this test does not compile")
+        try #require(rawCalls.count == 25 && primitiveCalls.count == 10, "a pattern in this test does not compile")
         try #require(Self.coreSources.contains { $0.lastPathComponent == chokePoint }, "\(chokePoint) is gone: the choke point moved, update this test")
         // SR-C5, until now "checked by review": what a copy may do is fixed where it is made. The whole-item copy
         // never replaces and never follows a link; the file a regular file is copied into is created new, by the
@@ -182,6 +183,11 @@ struct SourceSurfaceTests {
                 "the whole-item copy no longer says COPYFILE_EXCL and COPYFILE_NOFOLLOW where its flags are made")
         #expect(source(chokePoint).contains("let fd = openat(folder.fd, name, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)"),
                 "the file a copy is written into is no longer created with O_EXCL and O_NOFOLLOW in \(chokePoint)")
+        // The helpers that hold the two raw copy calls are reachable only through the primitives above: where they
+        // exist they are private to FileOps, so the compiler itself keeps every other caller out.
+        for helper in ["copyWhole", "copyThrough"] where source("FileOps.swift").contains("static func \(helper)(") {
+            #expect(source("FileOps.swift").contains("private static func \(helper)("), "FileOps.\(helper) holds a raw copy call and is no longer private")
+        }
 
         var outside: [String] = []
         var unused = (primitiveLines + tagLines + ownFiles).map { "\($0.0): \($0.1)" }
@@ -352,6 +358,26 @@ struct SourceSurfaceTests {
         print("own-file helpers called, or permissions changed, outside the support stores: \(outside.count)")
         #expect(outside.isEmpty, "an own-file helper is called, or a permission changed, where nobody reviewed it:\n\(outside.joined(separator: "\n"))")
         #expect(unused.isEmpty, "these reviewed lines no longer match any line; remove or update them here:\n\(unused.sorted().joined(separator: "\n"))")
+    }
+
+    // A test seam inside the choke point (`UserFiles.betweenCaseSteps`, a hook called between the two renames of a
+    // case-only rename so a test can force the stranded case) is a mutable hook in the most sensitive code there is,
+    // and it is compiled into the release build too. The fence: in everything that ships it is declared once and
+    // called once, and nothing ever assigns it, so in the app it is always nil. If the seam is removed, nothing to check.
+    @Test func theTestSeamInTheChokePointIsNeverSetByShippedCode() throws {
+        var uses: [String] = []
+        for url in Self.allSources {
+            let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            for (i, raw) in text.components(separatedBy: "\n").enumerated() where codePart(raw).contains("betweenCaseSteps") {
+                uses.append("\(url.lastPathComponent):\(i + 1) \(raw.trimmingCharacters(in: .whitespaces))")
+            }
+        }
+        guard !uses.isEmpty else { return }
+        let allowed = ["nonisolated(unsafe) static var betweenCaseSteps: (() -> Void)?", "betweenCaseSteps?()"]
+        let unexpected = uses.filter { use in !(use.hasPrefix("UserFiles.swift:") && allowed.contains { use.hasSuffix($0) }) }
+        print("test seam betweenCaseSteps: \(uses.count) lines in shipped code, \(unexpected.count) unexpected")
+        #expect(uses.count == 2, "the seam should be declared once and called once in shipped code:\n\(uses.joined(separator: "\n"))")
+        #expect(unexpected.isEmpty, "shipped code sets or uses the choke point's test seam:\n\(unexpected.joined(separator: "\n"))")
     }
 
     // The narrow allowance behind the exemption above. `NSWorkspace.shared.open` may appear exactly once in all of
