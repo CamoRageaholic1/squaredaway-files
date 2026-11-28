@@ -12,6 +12,9 @@ Owner's standing order (2026-11-27): every pane stays busy until this ships. Mai
 ## Contract changes approved 2026-11-27 (read `Sources/ArborCore/API.swift` and the answers in `docs/CHANGES.md`)
 `FileSnapshot`; `PlanItem.expectedSource`; issues `sourceChanged` and `invalidPlan`; `plan(manual:roots:)`; apply accepts only engine-issued, single-use plans and re-checks everything before each change; kernel no-overwrite rename; `OperationEntry.resultIdentity / sourceTrashPath / tagWasPresent`; outcomes `pending` and `needsRecovery`; `RunCompletion` on `OperationRun`; one mutation run at a time per support directory; undo by stored run ID; shared bounded rule limits.
 
+## Name change (2026-11-27): the product is SquaredAway
+See `docs/CONTRACT.md`. sonnet: N1, user-facing name, bundle name, bundle id `dev.camozeroday.squaredaway`, support folder name, About panel, `bundle.sh` output `SquaredAway.app`; do it right after your current item. grok: N2, finish the name check by verifying **SquaredAway** (GitHub, Homebrew, App Store, nearby products) and report any hard conflict to the chief at once; then rename the product in every doc. Everyone else: internal `Arbor*` identifiers stay until the chief's coordinated rename.
+
 ## opus (engine lead: the critical path)
 - O1. Planner: finish `RulePlanner`, add `plan(manual:roots:)`, fill `expectedSource`, register issued plans. Delete `Sources/ArborCore/APIShim.swift` in the same commit.
 - O2. Journal (SQLite: WAL, synchronous FULL, versioned schema, directory 0700, file 0600, parameterized statements only) and the applier, to the normative contract on `PlanApplying`. Read `docs/SECURITY_REQUIREMENTS.md` first if Mythos has landed it.

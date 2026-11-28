@@ -43,8 +43,11 @@ Identity is already set in the repo (CamoZeroDay noreply). Commit only your own 
 ## Attribution
 `ATTRIBUTION.md` and the About panel in the app carry the CamoZeroDay maker's mark. Sonnet builds the About panel. The asset is `Sources/Arbor/Resources/CamoZeroDay_Makers_Mark_Transparent.svg` (light artwork, transparent: it must sit on a dark surface). `assets/attribution/CamoZeroDay_Makers_Mark_Dark.png` is a pre-rendered 2240 x 1360 version on #151814 for tools that cannot draw SVG. Do not recolor or redraw the mark.
 
-## Working name
-"Arbor". Keep the name in one place (`AppInfo`-style constant) so renaming later is cheap.
+## Name: SquaredAway (owner's decision, 2026-11-27)
+The product is **SquaredAway** (one word, capital S and A). "Arbor" was a working name and is retired for anything a user sees.
+- Now: every user-facing string, window title, the About panel, the bundle name, the bundle identifier `dev.camozeroday.squaredaway`, the Application Support folder name, and all docs say SquaredAway. sonnet owns the app side, grok the docs.
+- Not yet: internal identifiers (`Arbor`, `ArborCore`, `ArborEngine`, the `Sources/Arbor*` and `Tests/Arbor*` folders, `scripts`, this repo's local folder) stay as they are until the chief does one coordinated rename at a quiet point with every pane committed. Do NOT rename modules, types, folders or files yourself: it would break four other panes mid-work.
+- The name comes from one constant in the app (`AppInfo`). Engine code must not hard-code the product name; it takes the support directory from the caller.
 
 ## Security review (added 2026-11-27)
 Mythos (pane `mythos`) reviews security and durability and writes findings to `docs/SECURITY_REVIEW.md`. Mythos does not fix code. Opus fixes engine findings, Sonnet fixes app findings: when `docs/STATUS.md` names finding IDs for your pane, Critical and High come before new features. Say in `docs/STATUS.md` which commit fixed which ID so Mythos can retest. If you disagree with a finding, say why under it in `docs/CHANGES.md`; the chief decides.
