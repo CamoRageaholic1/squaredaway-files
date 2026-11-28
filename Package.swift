@@ -1,41 +1,41 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-// Arbor: a local-only macOS file organizer built around a file tree.
+// SquaredAway: a local-only macOS file organizer built around a file tree.
 // Zero third-party dependencies on purpose (system SQLite3 only).
 let package = Package(
-    name: "Arbor",
+    name: "SquaredAwayFiles",
     platforms: [.macOS(.v14)],
     products: [
-        .library(name: "ArborCore", targets: ["ArborCore"]),
-        .executable(name: "Arbor", targets: ["Arbor"]),
+        .library(name: "SquaredAwayCore", targets: ["SquaredAwayCore"]),
+        .executable(name: "SquaredAwayFiles", targets: ["SquaredAwayFiles"]),
     ],
     targets: [
         // Engine: scanning, rules, dry-run planning, apply, undo, bookmarks. No UI imports.
         .target(
-            name: "ArborCore"
+            name: "SquaredAwayCore"
         ),
         // SwiftUI app. Talks to the engine only through the types in API.swift.
         .executableTarget(
-            name: "Arbor",
-            dependencies: ["ArborCore"],
+            name: "SquaredAwayFiles",
+            dependencies: ["SquaredAwayCore"],
             resources: [.copy("Resources/CamoZeroDay_Makers_Mark_Transparent.svg")]
         ),
         .testTarget(
-            name: "ArborCoreTests",
-            dependencies: ["ArborCore"]
+            name: "SquaredAwayCoreTests",
+            dependencies: ["SquaredAwayCore"]
         ),
         // Adversarial safety tests written independently of the implementation.
         .testTarget(
-            name: "ArborCoreSafetyTests",
-            dependencies: ["ArborCore"],
+            name: "SquaredAwayCoreSafetyTests",
+            dependencies: ["SquaredAwayCore"],
             // Helpers run by scripts/test.sh and scripts/check.sh, not test sources.
             exclude: ["write_jail.py", "run_bounded.py", "run_app_model.sh"]
         ),
         // Security review tests (owner: the security reviewer).
         .testTarget(
-            name: "ArborSecurityTests",
-            dependencies: ["ArborCore"]
+            name: "SquaredAwaySecurityTests",
+            dependencies: ["SquaredAwayCore"]
         ),
     ],
     // Swift 5 language mode for every target (the code is written and checked for it).

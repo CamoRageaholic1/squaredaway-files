@@ -9,7 +9,7 @@ Owner's standing order (2026-11-27): every pane stays busy until this ships. Mai
 4. Blocked on a decision only the chief or the owner can make? Write it in `docs/STATUS.md` starting with `BLOCKED:` and move to your next item meanwhile.
 5. Ownership still holds (`docs/CONTRACT.md`). Peer review means reading and reporting, not editing someone else's files. Pairing means one pane owns the file and the other reviews each commit.
 
-## Contract changes approved 2026-11-27 (read `Sources/ArborCore/API.swift` and the answers in `docs/CHANGES.md`)
+## Contract changes approved 2026-11-27 (read `Sources/SquaredAwayCore/API.swift` and the answers in `docs/CHANGES.md`)
 `FileSnapshot`; `PlanItem.expectedSource`; issues `sourceChanged` and `invalidPlan`; `plan(manual:roots:)`; apply accepts only engine-issued, single-use plans and re-checks everything before each change; kernel no-overwrite rename; `OperationEntry.resultIdentity / sourceTrashPath / tagWasPresent`; outcomes `pending` and `needsRecovery`; `RunCompletion` on `OperationRun`; one mutation run at a time per support directory; undo by stored run ID; shared bounded rule limits.
 
 ## ENDGAME (chief, 2026-11-28 01:55): how this converges
@@ -27,24 +27,24 @@ Phase A list. opus: O8 build (approved), AS-020 if not already closed by 711c28f
 Plain "SquaredAway" collides with a shipping app, so the owner added the qualifier. Details in `docs/CONTRACT.md`. sonnet: N3, change the user-facing name to `SquaredAway Files`, bundle `SquaredAway Files.app`, bundle id `dev.camozeroday.squaredawayfiles`, support folder `SquaredAway Files`; check every script handles the space in the name (quote paths). grok: N4, check "SquaredAway Files" and `squaredaway-files` (GitHub, Homebrew, App Store, nearby products), add the result to `docs/research/NAME_CHECK.md`, report a hard conflict with a `CONFLICT:` line, then update every doc to the full name. Everyone else: internal `Arbor*` identifiers stay.
 
 ## opus (engine lead: the critical path)
-- O1. Planner: finish `RulePlanner`, add `plan(manual:roots:)`, fill `expectedSource`, register issued plans. Delete `Sources/ArborCore/APIShim.swift` in the same commit.
+- O1. Planner: finish `RulePlanner`, add `plan(manual:roots:)`, fill `expectedSource`, register issued plans. Delete `Sources/SquaredAwayCore/APIShim.swift` in the same commit.
 - O2. Journal (SQLite: WAL, synchronous FULL, versioned schema, directory 0700, file 0600, parameterized statements only) and the applier, to the normative contract on `PlanApplying`. Read `docs/SECURITY_REQUIREMENTS.md` first if Mythos has landed it.
 - O3. Undo by stored run ID, per-entry completion, identity re-check, fail closed.
-- O4. Single-run gate across instances and processes, cancellation, `RunCompletion`, a busy error in `ArborError`.
-- O5. Review Sonnet's `RootAccess.swift` and `RuleSetStore.swift` (you are the engine lead; write review notes in `docs/CHANGES.md` under a heading for each file), then wire `ArborEngine.live(supportDirectory:)`.
+- O4. Single-run gate across instances and processes, cancellation, `RunCompletion`, a busy error in `SquaredAwayError`.
+- O5. Review Sonnet's `RootAccess.swift` and `RuleSetStore.swift` (you are the engine lead; write review notes in `docs/CHANGES.md` under a heading for each file), then wire `SquaredAwayEngine.live(supportDirectory:)`.
 - O6. Performance pass: 100,000-file tree, summaries, planner on 50,000 files; numbers in `docs/STATUS.md`.
 
 ## sonnet (app, plus two delegated engine files)
-- S1. NOW: the app build is red on non-exhaustive switches (`Sources/Arbor/Model/Formatting.swift`) after the contract change. Handle `sourceChanged`, `invalidPlan`, outcomes `pending` / `needsRecovery`, and show `RunCompletion` (`cancelled`, `needsRecovery`) in the result sheet. Route inline rename, drag and drop and Move to Trash through `planner.plan(manual:roots:)`; add it to the mock.
-- S2. Delegated engine work, new files you now own: `Sources/ArborCore/RootAccess.swift` (`RootAccessing`: security-scoped bookmarks, stale refresh, balanced start and stop, stored 0600 in the support directory, nothing kept after a root is removed) and `Sources/ArborCore/RuleSetStore.swift` (`RuleSetStoring`: versioned JSON files, atomic writes, bounded read before decoding, import and export, validation through Opus's `RuleValidator` and the shared limits), with tests in `Tests/ArborCoreTests/RootAccessTests.swift` and `Tests/ArborCoreTests/RuleSetStoreTests.swift`. Touch no other core file. Opus reviews both.
+- S1. NOW: the app build is red on non-exhaustive switches (`Sources/SquaredAwayFiles/Model/Formatting.swift`) after the contract change. Handle `sourceChanged`, `invalidPlan`, outcomes `pending` / `needsRecovery`, and show `RunCompletion` (`cancelled`, `needsRecovery`) in the result sheet. Route inline rename, drag and drop and Move to Trash through `planner.plan(manual:roots:)`; add it to the mock.
+- S2. Delegated engine work, new files you now own: `Sources/SquaredAwayCore/RootAccess.swift` (`RootAccessing`: security-scoped bookmarks, stale refresh, balanced start and stop, stored 0600 in the support directory, nothing kept after a root is removed) and `Sources/SquaredAwayCore/RuleSetStore.swift` (`RuleSetStoring`: versioned JSON files, atomic writes, bounded read before decoding, import and export, validation through Opus's `RuleValidator` and the shared limits), with tests in `Tests/SquaredAwayCoreTests/RootAccessTests.swift` and `Tests/SquaredAwayCoreTests/RuleSetStoreTests.swift`. Touch no other core file. Opus reviews both.
 - S3. Fix app findings from Astra's preview audit and from Mythos as they are routed.
-- S4. Remove the app-side safety policy in `ManualPlanBuilder` once the engine's manual planner lands; switch to `ArborEngine.live` when Opus lands it; smoke-test apply and undo on a temporary tree, never a real folder.
+- S4. Remove the app-side safety policy in `ManualPlanBuilder` once the engine's manual planner lands; switch to `SquaredAwayEngine.live` when Opus lands it; smoke-test apply and undo on a temporary tree, never a real folder.
 - S5. Your own rough list: Quick Look panel, drag and drop tested, live re-sort by size, undo leaving created folders.
 - S6. `scripts/bundle.sh`: entitlements file and hardened-runtime flags for a sandboxed variant (minimum set: user-selected read-write, app-scope bookmarks), ad-hoc signed locally. Ask Mythos to review.
 
 ## sonnet, second queue (2026-11-28; first queue S1 to S6 and N1, N3 are done)
 Chief's answers to your four questions: (1) Top level only is INTENDED for this release: a rule set acts on items directly inside each root, never inside subfolders. Say so in the preview header and the rule editor; recursion is a later, opt-in feature. (2) `{ext}` is always lowercase: routed to opus. (3) Refuse bare rule-set JSON with no version envelope (SR-F5), with a clear error. (4) New contract method `RootAccessing.lastRestoreIssues()` returning `[RootRestoreIssue]` (see API.swift; a default returns empty): implement it in `RootAccess.swift` and show a dismissible banner listing each dropped root and why.
-- S7. Astra's app findings in `docs/SAFETY_AUDIT.md`: AS-003, AS-004, AS-005, AS-007 (High) and AS-006 (Medium). Her probes are `Tests/ArborCoreSafetyTests/AppModelHarness.swift`, run with `Tests/ArborCoreSafetyTests/run_app_model.sh`: they must pass. State the fixing commit per ID.
+- S7. Astra's app findings in `docs/SAFETY_AUDIT.md`: AS-003, AS-004, AS-005, AS-007 (High) and AS-006 (Medium). Her probes are `Tests/SquaredAwayCoreSafetyTests/AppModelHarness.swift`, run with `Tests/SquaredAwayCoreSafetyTests/run_app_model.sh`: they must pass. State the fixing commit per ID.
 - S8. Mythos's findings owned by you in `docs/SECURITY_REVIEW.md`: SEC-031, SEC-032, SEC-037, SEC-038, and confirm SEC-036 is closed by S6.
 - S9. The four answers above.
 - S10. `scripts/smoke.sh`: an automated end-to-end run of the release bundle's own code paths on a temporary tree and a disposable support folder (plan, apply, undo, relaunch, undo history still there), exit non-zero on any mismatch. Astra adds it to `scripts/check.sh`.
@@ -52,16 +52,16 @@ Chief's answers to your four questions: (1) Top level only is INTENDED for this 
 - S12. Peer review: read Opus's `PlanApplier.swift`, `OperationUndoer.swift` and `Recovery.swift` as the caller of that API and write what is awkward, ambiguous or missing for the app under a heading in `docs/CHANGES.md`.
 
 ## fable (data-integrity tester, standing in for astra since 2026-11-28)
-Owns Astra's paths and queue now: `Tests/ArborCoreSafetyTests/**`, `docs/SAFETY_AUDIT.md`, `docs/SAFETY_COVERAGE.md`, `scripts/check.sh`. Brief and handoff note: `docs/briefs/fable-safety.md`. Commits its own work.
+Owns Astra's paths and queue now: `Tests/SquaredAwayCoreSafetyTests/**`, `docs/SAFETY_AUDIT.md`, `docs/SAFETY_COVERAGE.md`, `scripts/check.sh`. Brief and handoff note: `docs/briefs/fable-safety.md`. Commits its own work.
 
 ## astra: STOOD DOWN from writing (usage limit hit 2026-11-28; Fable owns the paths below)
-If you are Astra and your usage window has reset: do NOT edit any file. Fable now owns your test folder, audit, coverage map and `scripts/check.sh`. Your job is verification only: run `scripts/test.sh Tests/ArborCoreSafetyTests` (jailed) and `Tests/ArborCoreSafetyTests/run_app_model.sh`, and report pass and fail counts in one `docs/STATUS.md` line as a cross-vendor second run. Then wait for the chief. The old queue below is kept for Fable.
+If you are Astra and your usage window has reset: do NOT edit any file. Fable now owns your test folder, audit, coverage map and `scripts/check.sh`. Your job is verification only: run `scripts/test.sh Tests/SquaredAwayCoreSafetyTests` (jailed) and `Tests/SquaredAwayCoreSafetyTests/run_app_model.sh`, and report pass and fail counts in one `docs/STATUS.md` line as a cross-vendor second run. Then wait for the chief. The old queue below is kept for Fable.
 
 ## astra's original queue (now Fable's) (independent safety tester; never edits `Sources/**`)
 - A1. App preview audit (brief 2, step 2): every UI path that ends in a change.
 - A2. `docs/SAFETY_COVERAGE.md` (brief 2, step 3) and the missing tests.
 - A3. Migrate the suite to the approved contract: engine-issued previews, forged or replayed plan gives `invalidPlan`, swapped source gives `sourceChanged`, cancelled run returned with `.cancelled`, undo by ID, busy gate.
-- A4. New file you own, `scripts/check.sh`: one command that builds release, runs all three suites, and fails on: debug strings (`ARBOR_DEMO`, `ARBOR_MOCK`) or network symbols in the release binary, tracked files that should not be tracked, any open High or Critical in `docs/SAFETY_AUDIT.md` or `docs/SECURITY_REVIEW.md`.
+- A4. New file you own, `scripts/check.sh`: one command that builds release, runs all three suites, and fails on: debug strings (`SQUAREDAWAY_DEMO`, `SQUAREDAWAY_MOCK`) or network symbols in the release binary, tracked files that should not be tracked, any open High or Critical in `docs/SAFETY_AUDIT.md` or `docs/SECURITY_REVIEW.md`.
 - A5. Review each Opus applier, journal and undo commit as it lands; do not wait for "done". Then Phase 2 of brief 1 on the live engine.
 
 ## mythos (security and durability; never edits `Sources/**`)
@@ -75,7 +75,7 @@ If you are Astra and your usage window has reset: do NOT edit any file. Fable no
 ## grok (docs, research, launch drafts; no code)
 - G1. Name check. G2. Competing tools. G3. Launch kit drafts, each headed DRAFT, NOT FOR POSTING, checklist opens with the release gate.
 - G4. `docs/USER_GUIDE.md`: first run, adding folders, writing a rule, reading a preview, applying, undoing, what each warning means. Plus `docs/FAQ.md` and `docs/TROUBLESHOOTING.md`.
-- G5. Read every user-facing string in `Sources/Arbor/**` (read-only) and write `docs/UX_COPY_REVIEW.md` for Sonnet: unclear labels, inconsistent terms, error messages that do not say what to do next.
+- G5. Read every user-facing string in `Sources/SquaredAwayFiles/**` (read-only) and write `docs/UX_COPY_REVIEW.md` for Sonnet: unclear labels, inconsistent terms, error messages that do not say what to do next.
 - G6. Update `docs/PRIVACY.md` and `docs/RULES.md` for the approved contract changes (the journal stores paths plus minimal identity and recovery metadata, never file contents).
 - G7. When the live engine lands: re-check every doc against real behavior; `docs/examples/` starter rule sets.
 
@@ -87,8 +87,8 @@ The suites attack a file-moving engine and run outside the agent sandboxes. A bu
 ## opus, second queue (2026-11-28; O1 to O6 and every routed High and Medium are done)
 - O7. The three open Low security findings: SEC-046 (a last-line check at the syscall: `FileOps` refuses any name with more than one component), SEC-041 (regex budget must not be wall-clock on a busy machine: count work, or scale the budget, so a harmless preview is never refused), SEC-045 (journal growth). Chief's policy for SEC-045, overridable by the owner: keep every run from the last 90 days and at least the newest 200 runs; never prune a run that is pending or needs recovery; prune and checkpoint the WAL at engine start after a clean open; a pruned run is simply no longer undoable and the app says so.
 - O8. Recovery the user can understand: for a run that ended `needsRecovery`, the engine should be able to say, per uncertain entry, where the file is now (found by identity at the source, the destination, or the Trash when readable) and what, if anything, can still be done. Propose the smallest API for that in `docs/CHANGES.md` (a read-only report plus a safe "check again"), then build it once the chief answers. Sonnet shows it.
-- O9. Deep review of the app's engine use, as the engine author: `Sources/Arbor/Model/AppModel.swift` and friends. Anything that calls the engine in an order or under an assumption the engine does not promise (stale previews, cancel, quit during a run, two windows, relaunch mid-run). Findings in `docs/CHANGES.md` for sonnet.
-- O10. Doc comments on every public type and method in `Sources/ArborCore` that lacks one, written for an outside contributor: what it promises, what it never does. No behavior change.
+- O9. Deep review of the app's engine use, as the engine author: `Sources/SquaredAwayFiles/Model/AppModel.swift` and friends. Anything that calls the engine in an order or under an assumption the engine does not promise (stale previews, cancel, quit during a run, two windows, relaunch mid-run). Findings in `docs/CHANGES.md` for sonnet.
+- O10. Doc comments on every public type and method in `Sources/SquaredAwayCore` that lacks one, written for an outside contributor: what it promises, what it never does. No behavior change.
 - O11. `Package.swift` and the folder layout: make sure a contributor with Xcode can `swift build` and `swift test` (three test targets, resources, Swift 5 mode, macOS 14). You cannot run SwiftPM here; check it by reading and say so.
 
 ## sonnet, third queue (2026-11-28; S1 to S12 done)
@@ -100,7 +100,7 @@ The suites attack a file-moving engine and run outside the agent sandboxes. A bu
 
 ## grok, third queue (2026-11-28; G1 to G7 are done or drafted)
 - G8. `docs/ARCHITECTURE.md` for contributors, written from the source (read-only): the modules and what each file owns, the path of one change from rule to preview to journal to apply to undo, where the safety checks sit, what the app may and may not do without the engine. Only what the code shows.
-- G9. `docs/TESTING.md`: the three suites and who owns them, the write-jail and why, `ARBOR_TEST_TEMP_ROOT`, the rule about real folders, how to run `scripts/test.sh` and `scripts/check.sh`, what the release check refuses.
+- G9. `docs/TESTING.md`: the three suites and who owns them, the write-jail and why, `SQUAREDAWAY_TEST_TEMP_ROOT`, the rule about real folders, how to run `scripts/test.sh` and `scripts/check.sh`, what the release check refuses.
 - G10. Consistency sweep of every doc and every `.github` file: no leftover "Arbor" as a product name, never bare "SquaredAway", every launch draft headed DRAFT, NOT FOR POSTING, no real name, no placeholder left, links between docs resolve. List what you changed.
 - G11. `docs/launch/homebrew-cask.rb.draft` (draft only, marked as such, with placeholders for URL and checksum) and `docs/NON_GOALS.md`: what the app deliberately does not do (permanent delete, overwrite, network, running scripts, acting inside subfolders in this release) and why.
 - G12. When Sonnet lists its accessibility labels, review the wording of each label.

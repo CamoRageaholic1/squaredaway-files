@@ -49,7 +49,7 @@ BEFORE=$(listing "$TREE")
 launch() {   # launch <label> <demo script> [folder...]
   local label=$1 script=$2; shift 2
   pkill -x SquaredAwayFilesSandboxTest 2>/dev/null || true       # only the process this script launches
-  open -n -W -a "$APP" --env "ARBOR_DEMO=$script" --env "ARBOR_SNAPSHOT_DIR=$WORK" \
+  open -n -W -a "$APP" --env "SQUAREDAWAY_DEMO=$script" --env "SQUAREDAWAY_SNAPSHOT_DIR=$WORK" \
        --stdout "$WORK/$label.out" --stderr "$WORK/$label.err" "$@"
 }
 

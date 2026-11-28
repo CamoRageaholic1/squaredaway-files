@@ -1,8 +1,8 @@
 import Darwin
 import Foundation
-import ArborCore
+import SquaredAwayCore
 
-// End-to-end smoke test of the engine the app ships (the same ArborEngine.live(supportDirectory:) call the app
+// End-to-end smoke test of the engine the app ships (the same SquaredAwayEngine.live(supportDirectory:) call the app
 // makes), on a temporary tree and a disposable support folder. Never touches a real folder, never creates a
 // folder (so nothing can land in the real Trash). Exit status 0 only if every check passes.
 //
@@ -30,8 +30,8 @@ func canon(_ path: String) -> String {
     defer { free(resolved) }
     return String(cString: resolved)
 }
-// Under the write-jail (scripts/smoke.sh) ARBOR_TEST_TEMP_ROOT is the only writable place; use it when present.
-let tempRoot = ProcessInfo.processInfo.environment["ARBOR_TEST_TEMP_ROOT"] ?? NSTemporaryDirectory()
+// Under the write-jail (scripts/smoke.sh) SQUAREDAWAY_TEST_TEMP_ROOT is the only writable place; use it when present.
+let tempRoot = ProcessInfo.processInfo.environment["SQUAREDAWAY_TEST_TEMP_ROOT"] ?? NSTemporaryDirectory()
 let base = URL(fileURLWithPath: tempRoot, isDirectory: true)
     .appendingPathComponent("SquaredAwayFilesSmoke-\(UUID().uuidString)", isDirectory: true)
 let tree = base.appendingPathComponent("tree", isDirectory: true)
@@ -63,7 +63,7 @@ do {
     let original = listing(tree)
 
     // Launch 1.
-    let engine = ArborEngine.live(supportDirectory: support)
+    let engine = SquaredAwayEngine.live(supportDirectory: support)
     try await engine.roots.addRoot(tree)
     let granted = try await engine.roots.restoreRoots()
     check(granted.map { canon($0.path) } == [canon(tree.path)], "the added folder is granted (granted \(granted.map(\.path)), expected \(tree.path))")
@@ -98,7 +98,7 @@ do {
 
     // Launch 2: a new engine on the same support folder.
     await engine.roots.stopAccessingAll()
-    let relaunched = ArborEngine.live(supportDirectory: support)
+    let relaunched = SquaredAwayEngine.live(supportDirectory: support)
     let back = try await relaunched.roots.restoreRoots()
     check(back.map { canon($0.path) } == [canon(tree.path)], "after relaunch the folder is still granted (got \(back.map(\.path)))")
     check(try await relaunched.ruleSets.loadAll() == [rules], "after relaunch the rule set is still there")

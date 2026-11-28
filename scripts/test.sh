@@ -3,10 +3,10 @@
 # and there is no XCTest). Contributors with Xcode can use `swift test` instead.
 #
 #   scripts/test.sh                                   # every dir under Tests/
-#   scripts/test.sh Tests/ArborCoreTests              # one suite dir
-#   scripts/test.sh Tests/ArborCoreSafetyTests -- --filter Undo   # args after -- go to the test runner
+#   scripts/test.sh Tests/SquaredAwayCoreTests              # one suite dir
+#   scripts/test.sh Tests/SquaredAwayCoreSafetyTests -- --filter Undo   # args after -- go to the test runner
 #
-# How: ArborCore is compiled with -enable-testing into a static lib, each test dir is compiled with a
+# How: SquaredAwayCore is compiled with -enable-testing into a static lib, each test dir is compiled with a
 # generated @main that calls Swift Testing's own SwiftPM entry point, and the binary runs. The runner
 # accepts the usual `swift test` flags: --filter, --skip, --no-parallel, --verbose, --xunit-output.
 # Must run outside any sandbox that blocks xcrun's cache directory.
@@ -38,14 +38,14 @@ while (( $# )); do
 done
 (( ${#dirs} )) || dirs=(Tests/*(/N))
 
-CORE=(Sources/ArborCore/**/*.swift(N))
+CORE=(Sources/SquaredAwayCore/**/*.swift(N))
 swiftc -swift-version 5 -parse-as-library -target $T -Onone -g -enable-testing \
-  -module-name ArborCore -emit-module -emit-module-path $OUT/ArborCore.swiftmodule \
-  -emit-library -static $CORE -o $OUT/libArborCore.a || { echo "test.sh: ArborCore failed to compile"; exit 1; }
+  -module-name SquaredAwayCore -emit-module -emit-module-path $OUT/SquaredAwayCore.swiftmodule \
+  -emit-library -static $CORE -o $OUT/libSquaredAwayCore.a || { echo "test.sh: SquaredAwayCore failed to compile"; exit 1; }
 
 cat > $OUT/Runner.swift <<'EOF'
 import Testing
-@main struct ArborTestRunner {
+@main struct SquaredAwayTestRunner {
     static func main() async { await Testing.__swiftPMEntryPoint() as Never }
 }
 EOF
@@ -57,14 +57,14 @@ for dir in $dirs; do
   if (( ! ${#srcs} )); then echo "test.sh: $dir has no sources, skipped"; continue; fi
   echo "==> $name"
   if ! swiftc -swift-version 5 -parse-as-library -target $T -Onone -g -module-name $name \
-      -plugin-path $PLUGINS -I $OUT -L $OUT -lArborCore -F $FW -framework Testing \
+      -plugin-path $PLUGINS -I $OUT -L $OUT -lSquaredAwayCore -F $FW -framework Testing \
       -Xlinker -rpath -Xlinker $FW -Xlinker -rpath -Xlinker $LIB \
       $srcs $OUT/Runner.swift -o $OUT/$name; then
     echo "test.sh: $name failed to compile"; failed+=("$name (compile)"); continue
   fi
   # Compiled outside, run inside Astra's write jail: writes only to a fresh test temp root, .build,
   # ~/.Trash and /dev; no network. It fails closed if sandbox-exec is unavailable (no fallback).
-  python3 "$PWD/Tests/ArborCoreSafetyTests/write_jail.py" -- "$PWD/$OUT/$name" "${runner_args[@]}" || failed+=("$name")
+  python3 "$PWD/Tests/SquaredAwayCoreSafetyTests/write_jail.py" -- "$PWD/$OUT/$name" "${runner_args[@]}" || failed+=("$name")
 done
 
 if (( ${#failed} )); then echo "test.sh: FAILED: ${(j:, :)failed}"; exit 1; fi

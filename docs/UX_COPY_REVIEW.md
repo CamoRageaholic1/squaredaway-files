@@ -1,20 +1,20 @@
 # UX copy review
 
-For Sonnet. Read-only pass over `Sources/Arbor/**` on 2026-11-28. No Swift was edited for this note. The product name in anything a user sees is SquaredAway Files.
+For Sonnet. Read-only pass over `Sources/SquaredAwayFiles/**` on 2026-11-28. No Swift was edited for this note. The product name in anything a user sees is SquaredAway Files.
 
 Each item is a string that is unclear, disagrees with another string, or names a failure without saying what to do next. A "suggest" line is a direction. It is not text the app already shows.
 
-Strings the app displays from the engine are listed at the end. They live outside `Sources/Arbor`. Do not edit those files from this note.
+Strings the app displays from the engine are listed at the end. They live outside `Sources/SquaredAwayFiles`. Do not edit those files from this note.
 
 ## Fix these
 
-1. The Edit menu says "Undo" and "Redo". Command-Z calls `undoCommand()` in `Sources/Arbor/ArborApp.swift`, which reverses the newest organize run unless a text field is active. The toolbar button for that same run is "Undo Last Run". The result sheet says "Undo This Run…". "Redo" is text redo and never runs a preview again. Suggest: name the menu item the way the toolbar does, and do not pair it with a Redo that means something else. `docs/KEYBOARD.md` already says Command-Shift-Z does not re-apply a run.
+1. The Edit menu says "Undo" and "Redo". Command-Z calls `undoCommand()` in `Sources/SquaredAwayFiles/SquaredAwayFilesApp.swift`, which reverses the newest organize run unless a text field is active. The toolbar button for that same run is "Undo Last Run". The result sheet says "Undo This Run…". "Redo" is text redo and never runs a preview again. Suggest: name the menu item the way the toolbar does, and do not pair it with a Redo that means something else. `docs/KEYBOARD.md` already says Command-Shift-Z does not re-apply a run.
 
-2. Organize menu "Preview Rules" (`ArborApp.swift`) and the toolbar "Preview" (`ContentView.swift`) call the same function. The toolbar help says "Dry run: show every change before anything moves." "Dry run" is the odd phrase. Suggest one verb, Preview, and help text in the same plain words as the sheet footer ("Nothing changes until you click Apply.").
+2. Organize menu "Preview Rules" (`SquaredAwayFilesApp.swift`) and the toolbar "Preview" (`ContentView.swift`) call the same function. The toolbar help says "Dry run: show every change before anything moves." "Dry run" is the odd phrase. Suggest one verb, Preview, and help text in the same plain words as the sheet footer ("Nothing changes until you click Apply.").
 
 3. The tree's context menu says "Quick Look" (`TreeView.swift`). The inspector button says "Show Preview" (`InspectorView.swift`). Space and Quick Look open the system panel. Show Preview renders inside the inspector. The button's help mentions Space. The menu item does not say it is the panel. Suggest keeping both actions and making the menu name say it opens the Quick Look panel.
 
-4. Ellipsis is inconsistent. The menus and the empty state use "Add Folder…". The toolbar is "Add Folder". The menu is "Edit Rules…". The toolbar is "Edit Rules". Same actions (`ContentView.swift`, `ArborApp.swift`). Suggest the ellipsis on the control that opens a panel or a sheet, in both places.
+4. Ellipsis is inconsistent. The menus and the empty state use "Add Folder…". The toolbar is "Add Folder". The menu is "Edit Rules…". The toolbar is "Edit Rules". Same actions (`ContentView.swift`, `SquaredAwayFilesApp.swift`). Suggest the ellipsis on the control that opens a panel or a sheet, in both places.
 
 5. The tree column is "Modified" (`TreeView.swift`). The sort menu item is "Date Modified" (`TreeSort.label` in `TreeController.swift`). Suggest one of those labels in both places.
 
@@ -58,11 +58,11 @@ Strings the app displays from the engine are listed at the end. They live outsid
 
 25. About says "Open source. Local only. No third-party code." (`SettingsView.swift`). Local only and no third-party code match the app. "Open source" does not tell the user where the source is, and this repository is still private. Suggest leaving the license claim for a later decision. Do not invent a URL. If the line stays, it should not imply a public download.
 
-## Shown to the user, written outside Sources/Arbor
+## Shown to the user, written outside Sources/SquaredAwayFiles
 
-The app puts `error.localizedDescription` and a journal `message` on screen as-is. These sentences still say "Arbor". Fixing them is an engine change, not an edit under `Sources/Arbor`, unless a later note routes it.
+The app puts `error.localizedDescription` and a journal `message` on screen as-is. These sentences still say "Arbor". Fixing them is an engine change, not an edit under `Sources/SquaredAwayFiles`, unless a later note routes it.
 
-- `ArborError.unsupportedFormatVersion`: "This rule set uses format version N, which this version of Arbor cannot read." It does not say to export a new file. The no-version refusal does say that, and it is the better pattern.
+- `SquaredAwayError.unsupportedFormatVersion`: "This rule set uses format version N, which this version of Arbor cannot read." It does not say to export a new file. The no-version refusal does say that, and it is the better pattern.
 - `IssueText` and `FileOps` when a destination exists: the path "already exists; Arbor never overwrites." The preview row in `Formatting.swift` already says "[name] already exists there" and does not say Arbor. The result line is the engine sentence.
 - Operation log, newer schema: "written by a newer version of Arbor".
 - Undo skips: "the one Arbor moved there", "which item Arbor …", "Arbor cannot prove where this item is", "Arbor does not know how to undo".
@@ -96,7 +96,7 @@ These already say what happened and what to do. Do not rewrite them for tone.
 
 ## Labels after the accessibility pass
 
-Read from `Sources/Arbor` on 2026-11-28, after the menu and toolbar strings had changed. No Swift was edited. This pass did not walk VoiceOver. The items above are the earlier request. They stay as the record of what was asked.
+Read from `Sources/SquaredAwayFiles` on 2026-11-28, after the menu and toolbar strings had changed. No Swift was edited. This pass did not walk VoiceOver. The items above are the earlier request. They stay as the record of what was asked.
 
 These labels are clear and can stay:
 
@@ -113,7 +113,7 @@ These labels are clear and can stay:
 
 Wording still worth a change:
 
-1. Two controls are titled "Undo Last Run…". The Edit menu item (`ArborApp.swift`, Command-Z) undoes typing while a text field is active, and otherwise looks up a run. The toolbar and the Organize menu call `requestUndoLastRun()` and do not undo typing. Same words, different behavior. Suggest help on the Edit item: "Undoes typing while a text field is active. Otherwise, undoes the last run."
+1. Two controls are titled "Undo Last Run…". The Edit menu item (`SquaredAwayFilesApp.swift`, Command-Z) undoes typing while a text field is active, and otherwise looks up a run. The toolbar and the Organize menu call `requestUndoLastRun()` and do not undo typing. Same words, different behavior. Suggest help on the Edit item: "Undoes typing while a text field is active. Otherwise, undoes the last run."
 2. "New Rule Set" opens the rule editor immediately (`AppModel.newRuleSet`) and has no ellipsis. "Edit Rules…" and "Import Rule Set…" do. Suggest "New Rule Set…".
 3. The sidebar Add menu's accessibility label is "Add folder or rule set". The menu also contains "Import Rule Set…". Suggest naming the import.
 4. The sort-direction button's label is "Ascending" or "Descending" (`ContentView.swift`). Suggest "Sort ascending" and "Sort descending".
@@ -122,11 +122,11 @@ Wording still worth a change:
 
 ## Engine sentences after ace74de
 
-The list under "Shown to the user, written outside Sources/Arbor" quotes engine sentences that said "Arbor". Commit `ace74de` changed those sentences. Read from the committed engine on 2026-11-28, they now say "this version of the app", "already exists, and nothing is ever overwritten", "a newer version of the app", and "not the one that was moved there". The earlier list stays as the record of what was asked. This pass did not retest the new sentences on screen.
+The list under "Shown to the user, written outside Sources/SquaredAwayFiles" quotes engine sentences that said "Arbor". Commit `ace74de` changed those sentences. Read from the committed engine on 2026-11-28, they now say "this version of the app", "already exists, and nothing is ever overwritten", "a newer version of the app", and "not the one that was moved there". The earlier list stays as the record of what was asked. This pass did not retest the new sentences on screen.
 
 ## Strings from S13, before S15
 
-Read from committed `Sources/Arbor` at `4c08bef` on 2026-11-28. This is not G16. G16 waits until S15. No Swift was edited.
+Read from committed `Sources/SquaredAwayFiles` at `4c08bef` on 2026-11-28. This is not G16. G16 waits until S15. No Swift was edited.
 
 These can stay:
 
@@ -143,7 +143,7 @@ Still unclear:
 
 ## Strings after S15
 
-Read from committed `Sources/Arbor` on 2026-11-28, after the status line that says S15 is done. Sonnet's line says the earlier 25 items were applied in S11, with the differences named there. This section is G16. No Swift was edited. The S13 list above stays as the earlier record. Its four unclear spots are still the strings in the tree. The rule-set banner now puts a set name in quotes (`ContentView.swift`).
+Read from committed `Sources/SquaredAwayFiles` on 2026-11-28, after the status line that says S15 is done. Sonnet's line says the earlier 25 items were applied in S11, with the differences named there. This section is G16. No Swift was edited. The S13 list above stays as the earlier record. Its four unclear spots are still the strings in the tree. The rule-set banner now puts a set name in quotes (`ContentView.swift`).
 
 Still unclear:
 

@@ -1,12 +1,12 @@
 DRAFT, NOT FOR POSTING
 
-This file is a draft in the repository. Do not post it, attach it to a tag, or publish a download. There is no release. The `0.1.0` in the file name is the default of `ARBOR_VERSION` in `scripts/bundle.sh`. It is not a git tag and not a published version.
+This file is a draft in the repository. Do not post it, attach it to a tag, or publish a download. There is no release. The `0.1.0` in the file name is the default of `SQUAREDAWAY_VERSION` in `scripts/bundle.sh`. It is not a git tag and not a published version.
 
 Read on 2026-11-28: `docs/STATUS.md`, `docs/SAFETY_AUDIT.md`, `docs/SECURITY_REVIEW.md`, `docs/SECURITY_REQUIREMENTS.md`, `README.md`, and `scripts/bundle.sh`. These notes describe only what those sources support. This draft did not rebuild the app and did not repeat the smoke test.
 
 ## What works
 
-A release build runs on the on-disk engine. `ARBOR_MOCK=1` exists only in a debug build.
+A release build runs on the on-disk engine. `SQUAREDAWAY_MOCK=1` exists only in a debug build.
 
 In this checkout the app can:
 
@@ -19,7 +19,7 @@ In this checkout the app can:
 
 The status board records a smoke test on a temporary tree and a disposable support folder: preview, apply, and undo. That test was not repeated for this draft. It was not run on a real home folder.
 
-The local build script, `scripts/build.sh`, compiles for `arm64-apple-macosx14.0`. The app bundle is `.build/local/SquaredAway Files.app`. The executable inside it is `SquaredAwayFiles`. The binaries `scripts/build.sh` and `swift build` produce are still `.build/local/Arbor` and `.build/debug/Arbor`.
+The local build script, `scripts/build.sh`, compiles for `arm64-apple-macosx14.0`. The app bundle is `.build/local/SquaredAway Files.app`. The executable inside it is `SquaredAwayFiles`. The binaries `scripts/build.sh` and `swift build` produce are still `.build/local/SquaredAwayFiles` and `.build/debug/SquaredAwayFiles`.
 
 `scripts/bundle.sh` signs that bundle ad hoc, with the hardened runtime (`codesign --sign -`). That is not a Developer ID signature and it is not notarization. `./scripts/bundle.sh --sandbox` is a separate release-only build that adds the app sandbox. The default bundle is not sandboxed.
 

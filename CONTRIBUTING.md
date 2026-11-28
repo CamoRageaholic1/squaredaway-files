@@ -2,7 +2,7 @@
 
 SquaredAway Files is a local macOS file organizer. The safety invariants below are the product. A change that breaks one of them is not ready, even if the tests are green.
 
-The public engine surface is `Sources/ArborCore/API.swift`. Do not change a signature there. If you need a new one, append a request to `docs/CHANGES.md` (what, why, and the proposed signature) and keep working against the current contract.
+The public engine surface is `Sources/SquaredAwayCore/API.swift`. Do not change a signature there. If you need a new one, append a request to `docs/CHANGES.md` (what, why, and the proposed signature) and keep working against the current contract.
 
 ## Build
 
@@ -20,7 +20,7 @@ With only the Command Line Tools (Apple silicon):
 ./scripts/build.sh
 ```
 
-That script writes `.build/local/Arbor`. `swift build` writes `.build/debug/Arbor`. `Package.swift` is for Xcode. Do not add a package dependency.
+That script writes `.build/local/SquaredAwayFiles`. `swift build` writes `.build/debug/SquaredAwayFiles`. `Package.swift` is for Xcode. Do not add a package dependency.
 
 ## Test
 
@@ -38,16 +38,16 @@ With only the Command Line Tools, and for any recorded run:
 
 ```sh
 ./scripts/test.sh
-./scripts/test.sh Tests/ArborCoreTests
-./scripts/test.sh Tests/ArborCoreSafetyTests -- --filter Undo
+./scripts/test.sh Tests/SquaredAwayCoreTests
+./scripts/test.sh Tests/SquaredAwayCoreSafetyTests -- --filter Undo
 ```
 
-With no arguments, `scripts/test.sh` runs every directory under `Tests/`. Arguments after `--` are passed to the Swift Testing runner (`--filter`, `--skip`, `--no-parallel`, `--verbose`, `--xunit-output`). The script compiles ArborCore with `-enable-testing` and must run outside a sandbox that blocks `xcrun`'s cache directory.
+With no arguments, `scripts/test.sh` runs every directory under `Tests/`. Arguments after `--` are passed to the Swift Testing runner (`--filter`, `--skip`, `--no-parallel`, `--verbose`, `--xunit-output`). The script compiles SquaredAwayCore with `-enable-testing` and must run outside a sandbox that blocks `xcrun`'s cache directory.
 
 Suites:
 
-- `Tests/ArborCoreTests` covers the engine.
-- `Tests/ArborCoreSafetyTests` is the adversarial safety suite.
+- `Tests/SquaredAwayCoreTests` covers the engine.
+- `Tests/SquaredAwayCoreSafetyTests` is the adversarial safety suite.
 
 ### Temporary directories only
 

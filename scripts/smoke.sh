@@ -7,10 +7,10 @@
 # Two parts:
 #  1. The release bundle itself: right name and bundle id, signed, hardened runtime, no debug switches or
 #     network symbols in the binary, SVG and attribution inside it.
-#  2. (inside the write-jail) The engine flow in scripts/smoke/main.swift: the same ArborEngine.live(supportDirectory:) the app calls,
+#  2. (inside the write-jail) The engine flow in scripts/smoke/main.swift: the same SquaredAwayEngine.live(supportDirectory:) the app calls,
 #     on a temporary tree and a disposable support folder (plan, apply, replay refused, relaunch, undo history,
 #     undo, manual rename). It never touches a real folder and never creates a folder (nothing reaches the Trash).
-# The release app has no scripting hooks by design (no ARBOR_DEMO), so the UI itself is not driven here.
+# The release app has no scripting hooks by design (no SQUAREDAWAY_DEMO), so the UI itself is not driven here.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -37,7 +37,7 @@ info=$(codesign -dv "$APP" 2>&1) || true
 [[ "$info" == *runtime* ]] || bad "hardened runtime flag missing"
 exe="$APP/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$plist")"
 syms=$(strings "$exe")
-for marker in ARBOR_DEMO ARBOR_MOCK ARBOR_SUPPORT_DIR StubDraggingInfo MockEngine URLSession NWConnection Sparkle; do
+for marker in SQUAREDAWAY_DEMO SQUAREDAWAY_MOCK SQUAREDAWAY_SUPPORT_DIR StubDraggingInfo MockEngine URLSession NWConnection Sparkle; do
   [[ "$syms" == *"$marker"* ]] && bad "release binary contains $marker"
 done
 (( fail )) && { print -u2 "SMOKE FAILED (bundle)"; exit 1 }
@@ -45,9 +45,9 @@ print "ok:   release bundle: name, id, signature, hardened runtime, resources, n
 
 # 2. Engine flow.
 mkdir -p "$OUT/smoke"
-swiftc -swift-version 5 -target arm64-apple-macosx14.0 -O -I "$OUT" -L "$OUT" -lArborCore \
+swiftc -swift-version 5 -target arm64-apple-macosx14.0 -O -I "$OUT" -L "$OUT" -lSquaredAwayCore \
   scripts/smoke/main.swift -o "$OUT/smoke/smoke"
 # The flow drives the live engine, so it runs inside the write-jail like every other engine test: it may write only to
 # its own unique temp root (and .build, and the real Trash, which it never uses). write_jail.py refuses to fall back to
-# running unjailed. It sets ARBOR_TEST_TEMP_ROOT and TMPDIR for the child.
-exec python3 "$PWD/Tests/ArborCoreSafetyTests/write_jail.py" -- "$PWD/$OUT/smoke/smoke"
+# running unjailed. It sets SQUAREDAWAY_TEST_TEMP_ROOT and TMPDIR for the child.
+exec python3 "$PWD/Tests/SquaredAwayCoreSafetyTests/write_jail.py" -- "$PWD/$OUT/smoke/smoke"

@@ -5,7 +5,7 @@
 # The url and sha256 lines are placeholders. Do not replace them with a guessed
 # address or a guessed hash.
 #
-# version is the default of ARBOR_VERSION in scripts/bundle.sh. It is not a git
+# version is the default of SQUAREDAWAY_VERSION in scripts/bundle.sh. It is not a git
 # tag and not a published release.
 #
 # The build target in scripts/build.sh is arm64-apple-macosx14.0. The app name

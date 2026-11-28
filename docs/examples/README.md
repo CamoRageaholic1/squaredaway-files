@@ -4,7 +4,7 @@ DRAFT, NOT FOR POSTING. These files are examples in the repo. They are not a rel
 
 Each file is an envelope: `formatVersion` is 1, and `ruleSet` holds the rule set. A file that is only the inner object is refused. Import assigns a new id to the set and to every rule, then saves. The ids in these files are placeholders.
 
-The JSON was encoded on 2026-11-28 with Swift 6.4.2, using the same case names as `Sources/ArborCore/API.swift` and the same encoder options as `RuleSetStore.encode`: pretty-printed, sorted keys, slashes not escaped. A round trip through that encoder and decoder succeeded. The app's importer was not run.
+The JSON was encoded on 2026-11-28 with Swift 6.4.2, using the same case names as `Sources/SquaredAwayCore/API.swift` and the same encoder options as `RuleSetStore.encode`: pretty-printed, sorted keys, slashes not escaped. A round trip through that encoder and decoder succeeded. The app's importer was not run.
 
 A relative move folder is created inside the folder you preview, when you apply. `~` is not used here. `{ext}` is always lowercase. `{year}` is four digits from the modification date. `olderThan` counts days of 86400 seconds, and the comparison is strict. Rules see only the items directly inside the folder you preview.
 

@@ -18,7 +18,7 @@ Build and open the local bundle from the repository:
 open ".build/local/SquaredAway Files.app"
 ```
 
-`./scripts/build.sh` compiles for Apple silicon only (`arm64-apple-macosx14.0`). The system is macOS 14 or later. `swift build` (Xcode) produces `.build/debug/Arbor`, which is the bare executable, not the app bundle.
+`./scripts/build.sh` compiles for Apple silicon only (`arm64-apple-macosx14.0`). The system is macOS 14 or later. `swift build` (Xcode) produces `.build/debug/SquaredAwayFiles`, which is the bare executable, not the app bundle.
 
 ## The window says "No Folder"
 
@@ -52,9 +52,9 @@ Dismiss only hides the banner.
 
 ## "Demo data" is showing, and Apply does not touch real files
 
-That label is the in-memory engine. It is compiled only into a debug build, and only when `ARBOR_MOCK=1`. Settings says real files are only read, never changed. A release build does not read `ARBOR_MOCK` or `ARBOR_SUPPORT_DIR`. Rebuild with `./scripts/bundle.sh` and open `SquaredAway Files.app` if you meant to organize real folders.
+That label is the in-memory engine. It is compiled only into a debug build, and only when `SQUAREDAWAY_MOCK=1`. Settings says real files are only read, never changed. A release build does not read `SQUAREDAWAY_MOCK` or `SQUAREDAWAY_SUPPORT_DIR`. Rebuild with `./scripts/bundle.sh` and open `SquaredAway Files.app` if you meant to organize real folders.
 
-`ARBOR_SUPPORT_DIR`, in a debug build that is not on the mock, points the log and the rule store at another folder. A release build always uses `~/Library/Application Support/SquaredAway Files/`.
+`SQUAREDAWAY_SUPPORT_DIR`, in a debug build that is not on the mock, points the log and the rule store at another folder. A release build always uses `~/Library/Application Support/SquaredAway Files/`.
 
 ## The editor will not save
 

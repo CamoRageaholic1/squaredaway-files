@@ -78,7 +78,7 @@ Import a file the app exported. The file has a format version. A file with no fo
 
 ## What is the "Demo data" label?
 
-It appears only in a debug build started with `ARBOR_MOCK=1`. The tree is sample data in memory. Real folders are not changed. A release build has no such switch.
+It appears only in a debug build started with `SQUAREDAWAY_MOCK=1`. The tree is sample data in memory. Real folders are not changed. A release build has no such switch.
 
 ## Is the app on the App Store, Homebrew, or a public site?
 

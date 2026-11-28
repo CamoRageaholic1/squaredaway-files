@@ -2,7 +2,7 @@
 
 This plan is for a private trial on this Mac. It is not a release, and it is not for posting. The release gate in `docs/CONTRACT.md` is not met until you have run SquaredAway Files on your own folders and are satisfied, and until the open findings below are closed or accepted by you in writing. This note was written on 2026-11-28 from the user guide, the starter examples, `docs/SAFETY_AUDIT.md`, and `docs/SECURITY_REVIEW.md`. It did not run the trial.
 
-Open the app you build from this repository. Do not use `ARBOR_MOCK=1`. If the tree says "Demo data", quit and open `.build/local/SquaredAway Files.app` from `./scripts/bundle.sh`. That bundle is signed ad hoc. It is not a Developer ID build.
+Open the app you build from this repository. Do not use `SQUAREDAWAY_MOCK=1`. If the tree says "Demo data", quit and open `.build/local/SquaredAway Files.app` from `./scripts/bundle.sh`. That bundle is signed ad hoc. It is not a Developer ID build.
 
 ## Known limits, before any folder
 

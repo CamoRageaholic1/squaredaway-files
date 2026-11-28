@@ -1,18 +1,18 @@
 # Architecture
 
-The app the user sees is SquaredAway Files. The Swift modules, types, and the built executable stay `Arbor` and `ArborCore`. This note was read from the source on 2026-11-28. It is not a test report.
+The app the user sees is SquaredAway Files. The Swift modules, types, and the built executable stay `Arbor` and `SquaredAwayCore`. This note was read from the source on 2026-11-28. It is not a test report.
 
-`Package.swift` builds two products and no third-party dependencies. `ArborCore` is the engine library. `Arbor` is the SwiftUI app and depends only on `ArborCore`. The engine files import Foundation, Darwin, or the system SQLite library. None of them import SwiftUI. The language mode on both targets is Swift 5. The platform is macOS 14.
+`Package.swift` builds two products and no third-party dependencies. `SquaredAwayCore` is the engine library. `Arbor` is the SwiftUI app and depends only on `SquaredAwayCore`. The engine files import Foundation, Darwin, or the system SQLite library. None of them import SwiftUI. The language mode on both targets is Swift 5. The platform is macOS 14.
 
-A release build always uses `ArborEngine.live(supportDirectory:)`. A DEBUG build does the same unless `ARBOR_MOCK=1`, which builds the in-memory mock. `ARBOR_SUPPORT_DIR` is a DEBUG-only override of the support folder. Neither switch exists in a release build. See `EngineFactory` in `Sources/Arbor/AppInfo.swift`.
+A release build always uses `SquaredAwayEngine.live(supportDirectory:)`. A DEBUG build does the same unless `SQUAREDAWAY_MOCK=1`, which builds the in-memory mock. `SQUAREDAWAY_SUPPORT_DIR` is a DEBUG-only override of the support folder. Neither switch exists in a release build. See `EngineFactory` in `Sources/SquaredAwayFiles/AppInfo.swift`.
 
 ## What each part owns
 
-`Sources/ArborCore/API.swift` is the public contract: the tree, the rule types, the plan, apply and undo, bookmarks, and the `ArborEngine` facade. Changing a signature there is a contract change.
+`Sources/SquaredAwayCore/API.swift` is the public contract: the tree, the rule types, the plan, apply and undo, bookmarks, and the `SquaredAwayEngine` facade. Changing a signature there is a contract change.
 
 | File | Owns |
 |---|---|
-| `ArborEngine.swift` | Wires the live engine: scanner, planner, applier, undoer, bookmarks, and the rule-set store, all under the support directory the app passes in. Creating it turns off dataless iCloud materialization for the process. |
+| `SquaredAwayEngine.swift` | Wires the live engine: scanner, planner, applier, undoer, bookmarks, and the rule-set store, all under the support directory the app passes in. Creating it turns off dataless iCloud materialization for the process. |
 | `FileSystemScanner.swift` | One level of children at a time. Does not follow symlinks, does not enter packages, does not read file contents. Folder summaries walk with `fts` in physical mode. |
 | `ItemInfo.swift` | One item's metadata from `lstat`. Size is set only for a regular file that is not an iCloud stub. |
 | `IgnoreList.swift` | Names left out of the tree and out of plans: `.DS_Store`, `._` files, Time Machine names, and the backup-snapshot pattern. |
@@ -34,20 +34,20 @@ A release build always uses `ArborEngine.live(supportDirectory:)`. A DEBUG build
 | `TagStore.swift` | Finder tags as an extended attribute, without following symlinks. |
 | `ProcessPolicy.swift` | Process-wide: dataless iCloud files are not materialized. Apply and undo refuse if that could not be set. |
 | `SQLiteDatabase.swift` | Bound parameters only. No SQL built by splicing values. |
-| `ArborError.swift` | Errors that stop a call. A problem with one item does not throw. It becomes an issue on that item or a skipped log entry. |
+| `SquaredAwayError.swift` | Errors that stop a call. A problem with one item does not throw. It becomes an issue on that item or a skipped log entry. |
 
 The app target:
 
 | File | Owns |
 |---|---|
-| `ArborApp.swift` | The SwiftUI scene and commands. |
+| `SquaredAwayFilesApp.swift` | The SwiftUI scene and commands. |
 | `AppInfo.swift` | The user-facing name, bundle id, support folder, and `EngineFactory`. |
 | `Model/AppModel.swift` | Holds the engine. Preview, apply, undo, and manual rename, move, and Trash all go through the engine's planner. |
 | `Model/RuleDrafts.swift` | The rule editor's draft and its validation strings. |
 | `Model/Formatting.swift` | Labels for preview rows and outcomes. |
 | `Views/` | The window, sidebar, preview sheet, rule editor, settings, inspector, and undo sheet. |
 | `Tree/` | The outline. A drop it allows is handed to `AppModel.requestMove`, which asks the engine for a manual plan. The outline also refuses a drop onto the current parent, onto itself, or into its own descendant before the engine sees it. That last check uses `hasPrefix`. |
-| `Debug/DemoDriver.swift` | DEBUG only, and only when `ARBOR_DEMO` is set. It can move files in its own snapshot directory. It is not in a release build. |
+| `Debug/DemoDriver.swift` | DEBUG only, and only when `SQUAREDAWAY_DEMO` is set. It can move files in its own snapshot directory. It is not in a release build. |
 | `Mocks/` | DEBUG only. An in-memory engine for UI work. |
 
 `AppModel.presentManual` calls `engine.planner.plan(manual:roots:)` for a direct rename, an accepted drop, and Trash. The comment on that function says the app keeps no safety policy of its own for those operations. The outline's drop filter runs first and can refuse a drag without asking the engine. `FileManager` in the app target is used to test whether a path exists, to find the support directory, and inside the DEBUG demo driver and the mock. The inspector can show a Quick Look of a downloaded file when the user asks. That is not a rule, and the engine still does not read file contents to decide a match.
@@ -60,7 +60,7 @@ The app target:
 
 3. Apply accepts that plan only from the same engine, and only once. It takes the mutation lease. It writes the run to the journal before the first change. Before each step it builds a new `SafetyGate` from the grants at that moment and re-checks the source. `FileOps` does the rename, the copy-verify-then-trash for a cross-volume move, the tag write, or the Trash. A missing folder on the way is created only inside a grant, and the journal records it.
 
-4. Undo loads the stored run, not a list the app assembled, and reverses it. Each entry is matched to the identity recorded when it ran. An occupied destination is left alone. A second apply or undo while one is running gets `ArborError.busy`.
+4. Undo loads the stored run, not a list the app assembled, and reverses it. Each entry is matched to the identity recorded when it ran. An occupied destination is left alone. A second apply or undo while one is running gets `SquaredAwayError.busy`.
 
 ## Where the safety checks sit
 

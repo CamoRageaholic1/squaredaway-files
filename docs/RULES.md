@@ -330,4 +330,4 @@ The editor will not save a rule with no condition. The importer refuses a rule s
 
 ## Where this was read
 
-The token, condition, and folder-creation behavior on this page was read from the engine on 2026-11-28, in `Sources/ArborCore/Template.swift`, `RulePlanner.swift`, `RuleValidator.swift`, `ItemInfo.swift`, `FileOps.swift`, `Glob.swift`, and `RuleSetStore.swift`. It was not re-run as a test in this pass.
+The token, condition, and folder-creation behavior on this page was read from the engine on 2026-11-28, in `Sources/SquaredAwayCore/Template.swift`, `RulePlanner.swift`, `RuleValidator.swift`, `ItemInfo.swift`, `FileOps.swift`, `Glob.swift`, and `RuleSetStore.swift`. It was not re-run as a test in this pass.

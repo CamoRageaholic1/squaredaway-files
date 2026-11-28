@@ -7,7 +7,7 @@ file names. No real folder, file, user name or machine path appears in any of th
 ## How they were made (and what that means)
 
 The Mac they were made on had no screen-recording permission, so the app rendered its own windows to PNG
-(`Sources/Arbor/Debug/DemoDriver.swift`, compiled into DEBUG builds only: the release build contains none of it).
+(`Sources/SquaredAwayFiles/Debug/DemoDriver.swift`, compiled into DEBUG builds only: the release build contains none of it).
 Two consequences:
 
 - Window chrome is not captured: no title bar, traffic lights or window shadow.
@@ -15,7 +15,7 @@ Two consequences:
   rendered separately and placed in its column. The rows are the app's own; the frosted-glass look is not reproduced.
 - Quick Look previews are not rendered (the inspector shows its "Show Preview" button instead, which is the default).
 
-To regenerate them: `./scripts/bundle.sh --debug`, then run the app with the `ARBOR_DEMO` steps described at the top of
+To regenerate them: `./scripts/bundle.sh --debug`, then run the app with the `SQUAREDAWAY_DEMO` steps described at the top of
 `DemoDriver.swift` (for example `demotree Downloads; wait 3; snap 01-tree-and-inspector main`).
 
 ## The images

@@ -1,7 +1,7 @@
 # Security requirements (build to these; Mythos tests to them)
 
 Owner: Mythos. Scope: the applier, journal, undo, single-run gate, bookmarks (RootAccess), rule store and
-rule matching. Each line is checkable: **Check** names the test in `Tests/ArborSecurityTests/` (or Astra's
+rule matching. Each line is checkable: **Check** names the test in `Tests/SquaredAwaySecurityTests/` (or Astra's
 suite) or the inspection that proves it. "MUST" is the bar for closing the matching finding in
 `docs/SECURITY_REVIEW.md`. Every primitive named here was probed on this Mac (macOS 27.2 SDK, SQLite 3.54):
 see `PlatformHazardTests`. Contract text in `API.swift` wins where this is silent; where they conflict, raise it.
@@ -62,8 +62,8 @@ see `PlatformHazardTests`. Contract text in `API.swift` wins where this is silen
   verify (type, size, full bytes, xattrs, per entry for folders and packages); then `renamex_np(partial, dst, EXCL|NOFOLLOW_ANY)`;
   only then trash the source (SR-C4) and record `sourceTrashPath`. A failed or unverified copy is moved to the Trash
   under its partial name, never left under the final name and never deleted. **Check:** cross-volume harness (disk image, pending), `hazardFileManagerCopyItemOverwritesRacingCreate`.
-- **SR-C6** No deletion or truncation API in ArborCore except the rule store's own files (SR-F4), each line marked
-  `// arbor:allow-delete`. **Check:** `engineHasNoDeletionOrTruncation`.
+- **SR-C6** No deletion or truncation API in SquaredAwayCore except the rule store's own files (SR-F4), each line marked
+  `// squaredaway:allow-delete`. **Check:** `engineHasNoDeletionOrTruncation`.
 - **SR-C7** Never `open` a user file for reading or writing except SR-C3 (metadata fd) and SR-C5 (copy). Never open FIFOs,
   devices or sockets: `lstat` type check first, `O_NONBLOCK` always. **Check:** `fifoInTreeIsNeverOpened`.
 
@@ -90,7 +90,7 @@ see `PlatformHazardTests`. Contract text in `API.swift` wins where this is silen
   Rename the damaged file aside (`journal.corrupt-<timestamp>.sqlite`, never delete), start a new journal only after
   the user is told. **Check:** `damagedLogNeverAllowsUnloggedChanges` (header, truncate, pages).
 - **SR-D6** SQL: `sqlite3_prepare_v2` + `sqlite3_bind_*` only; text bound with `SQLITE_TRANSIENT`; no string-built SQL
-  except constant pragmas (mark `// arbor:sql-literal-ok`); no `sqlite3_exec` with data. Store paths as the exact
+  except constant pragmas (mark `// squaredaway:sql-literal-ok`); no `sqlite3_exec` with data. Store paths as the exact
   UTF-8 bytes of the file system representation and compare with byte equality. **Check:** `sqlIsParameterized`,
   `sqlMetacharacterPathsRoundTripExactly`.
 - **SR-D7** Write-ahead order per item: (1) `BEGIN IMMEDIATE` … insert entry `pending` with every recovery fact
@@ -112,7 +112,7 @@ see `PlatformHazardTests`. Contract text in `API.swift` wins where this is silen
   **Check:** `killMidUndoCanBeResumed`, Astra `undoTwiceIsIdempotentEvenWithStaleRunValue`, `undoMustNotMoveReplacementAtOldDestination`.
 - **SR-E2** One mutation run (apply or undo) per support directory: `open(<support>/run.lock, O_CREAT|O_NOFOLLOW|O_CLOEXEC, 0600)`
   + `flock(LOCK_EX | LOCK_NB)`, held for the whole run (the kernel releases it if the process dies). Inside the process,
-  an actor flag held across awaits. Busy => `ArborError` busy, never a queue. **Check:** `twoConcurrentAppliesOfOnePlan`, `twoEnginesShareOneSupportDirectory`.
+  an actor flag held across awaits. Busy => `SquaredAwayError` busy, never a queue. **Check:** `twoConcurrentAppliesOfOnePlan`, `twoEnginesShareOneSupportDirectory`.
 - **SR-E3** The progress callback runs with no engine lock held that it could need, and a re-entrant apply from it gets busy.
   Cancellation is checked before each item; the run is returned with `completion == .cancelled`.
   **Check:** `cancellationMidApplyKeepsLogAndDiskInAgreement`.

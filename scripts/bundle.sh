@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Wraps .build/local/Arbor (the binary scripts/build.sh builds; internal name) into ".build/local/SquaredAway Files.app".
+# Wraps .build/local/SquaredAwayFiles (the binary scripts/build.sh builds; internal name) into ".build/local/SquaredAway Files.app".
 # Usage: ./scripts/bundle.sh [--build] [--debug]
 #   --build  run scripts/build.sh first (release: -O, no DEBUG flag)
 #   --sandbox  release only: sign with Resources/SquaredAwayFiles-sandbox.entitlements (app sandbox, user-selected
@@ -11,20 +11,20 @@
 #            same minimal sandbox entitlements and hardened runtime, so the sandbox itself can be exercised by
 #            scripts/sandbox-test.sh. The plain --sandbox and --debug flags still refuse to combine.
 #   --debug  also recompile the app executable with -DDEBUG -Onone -g. Only DEBUG builds contain the
-#            dev UI driver (ARBOR_DEMO) and honor ARBOR_MOCK. Default is release (C-001).
+#            dev UI driver (SQUAREDAWAY_DEMO) and honor SQUAREDAWAY_MOCK. Default is release (C-001).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # The product name has a space in it: every path below is quoted.
 NAME="SquaredAway Files"         # product name; keep in step with AppInfo.name
 EXEC=SquaredAwayFiles            # the executable inside the bundle (no space: friendlier to ps, pkill, scripts)
-BIN=Arbor                        # the compiled executable from build.sh, still named after the internal module
+BIN=SquaredAwayFiles                        # the compiled executable from build.sh, still named after the internal module
 BUNDLE_ID=dev.camozeroday.squaredawayfiles
-VERSION=${ARBOR_VERSION:-0.1.0}
-BUILD=${ARBOR_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
+VERSION=${SQUAREDAWAY_VERSION:-0.1.0}
+BUILD=${SQUAREDAWAY_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
 # Both are written into Info.plist XML: only plain version numbers are accepted (SEC-037).
-[[ "$VERSION" =~ '^[0-9]+(\.[0-9]+){0,2}$' ]] || { echo "ARBOR_VERSION must look like 1.2.3 (got: $VERSION)" >&2; exit 2; }
-[[ "$BUILD" =~ '^[0-9]+(\.[0-9]+){0,2}$' ]] || { echo "ARBOR_BUILD must be a number like 42 (got: $BUILD)" >&2; exit 2; }
+[[ "$VERSION" =~ '^[0-9]+(\.[0-9]+){0,2}$' ]] || { echo "SQUAREDAWAY_VERSION must look like 1.2.3 (got: $VERSION)" >&2; exit 2; }
+[[ "$BUILD" =~ '^[0-9]+(\.[0-9]+){0,2}$' ]] || { echo "SQUAREDAWAY_BUILD must be a number like 42 (got: $BUILD)" >&2; exit 2; }
 OUT=.build/local
 APP="$OUT/$NAME.app"
 ENTITLEMENTS=Resources/SquaredAwayFiles-sandbox.entitlements
@@ -52,17 +52,17 @@ fi
 [[ -x "$OUT/$BIN" ]] || { echo "missing $OUT/$BIN; run ./scripts/build.sh first" >&2; exit 1; }
 EXE="$OUT/$BIN"
 if (( DEBUG )); then
-  # Same inputs as scripts/build.sh, plus the DEBUG condition. Links against the libArborCore.a it just built.
-  APPSRC=(Sources/Arbor/*.swift(N) Sources/Arbor/**/*.swift(N))
+  # Same inputs as scripts/build.sh, plus the DEBUG condition. Links against the libSquaredAwayCore.a it just built.
+  APPSRC=(Sources/SquaredAwayFiles/*.swift(N) Sources/SquaredAwayFiles/**/*.swift(N))
   swiftc -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 -Onone -g -DDEBUG \
-    -I "$OUT" -L "$OUT" -lArborCore "${(@u)APPSRC}" -o "$OUT/$BIN-debug"
+    -I "$OUT" -L "$OUT" -lSquaredAwayCore "${(@u)APPSRC}" -o "$OUT/$BIN-debug"
   EXE="$OUT/$BIN-debug"
 fi
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$EXE" "$APP/Contents/MacOS/$EXEC"
-cp Sources/Arbor/Resources/CamoZeroDay_Makers_Mark_Transparent.svg "$APP/Contents/Resources/"
+cp Sources/SquaredAwayFiles/Resources/CamoZeroDay_Makers_Mark_Transparent.svg "$APP/Contents/Resources/"
 cp ATTRIBUTION.md "$APP/Contents/Resources/ATTRIBUTION.md"
 # Resources/ also holds the entitlements file: that is a signing input, never shipped inside the app.
 if [[ -d Resources ]]; then

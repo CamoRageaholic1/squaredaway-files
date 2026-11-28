@@ -4,7 +4,7 @@ SquaredAway Files shows folders you choose as a tree. You write rules that move,
 
 This guide describes the app in this repository. It is not a published release, and it is not a download. Open the copy you build locally, as in [First run](#first-run).
 
-A release build uses the on-disk engine. A debug build does the same unless `ARBOR_MOCK=1`, which is an in-memory sample and does not change real folders. That switch is absent from a release build. When it is on, the tree header says "Demo data".
+A release build uses the on-disk engine. A debug build does the same unless `SQUAREDAWAY_MOCK=1`, which is an in-memory sample and does not change real folders. That switch is absent from a release build. When it is on, the tree header says "Demo data".
 
 ## First run
 

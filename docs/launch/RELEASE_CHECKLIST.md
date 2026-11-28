@@ -26,7 +26,7 @@ Open High and Critical safety and security findings are zero, or you have accept
 
 Owner: the written acceptance, if any finding stays open.
 
-The three test suites (`Tests/ArborCoreTests`, `Tests/ArborCoreSafetyTests`, `Tests/ArborSecurityTests`) are green on the commit you are cutting. The safety audit's live run left two cross-volume tests skipped because no second disk was configured. A release cut needs that gap closed or called out in the notes.
+The three test suites (`Tests/SquaredAwayCoreTests`, `Tests/SquaredAwayCoreSafetyTests`, `Tests/SquaredAwaySecurityTests`) are green on the commit you are cutting. The safety audit's live run left two cross-volume tests skipped because no second disk was configured. A release cut needs that gap closed or called out in the notes.
 
 ## 2. Use on real folders
 
@@ -36,9 +36,9 @@ Owner: run the app yourself on folders you care about, for long enough that you 
 
 Owner: pick the version number.
 
-`scripts/bundle.sh` uses `ARBOR_VERSION` and defaults it to `0.1.0`. That default is not a release. Set the version on purpose. Do not tag a commit just because the script contains `0.1.0`.
+`scripts/bundle.sh` uses `SQUAREDAWAY_VERSION` and defaults it to `0.1.0`. That default is not a release. Set the version on purpose. Do not tag a commit just because the script contains `0.1.0`.
 
-The bundle script rejects an `ARBOR_VERSION` or `ARBOR_BUILD` that is not a plain number of the `1.2.3` / `42` shape. The status board records that check. This checklist did not re-run it.
+The bundle script rejects an `SQUAREDAWAY_VERSION` or `SQUAREDAWAY_BUILD` that is not a plain number of the `1.2.3` / `42` shape. The status board records that check. This checklist did not re-run it.
 
 ## 4. Build
 

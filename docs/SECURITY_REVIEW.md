@@ -4,7 +4,7 @@ Reviewer: Mythos. **Pass 2**, 2026-11-28. Written 00:58 local against engine `9e
 `d5bac42` and its fix retested 01:30; the three Lows found in this pass retested 01:50; this verdict rewritten 01:58
 against engine `086c402` (tests `7d008cf`). Pass 1 (00:02) was written before the engine could run; this pass has
 run it. Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
-`Tests/ArborSecurityTests/` (run with `./scripts/test.sh Tests/ArborSecurityTests`, inside the write jail).
+`Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
 **Would I ship today? Not yet, and it is close.** No Critical, High or Medium finding is open, and every engine
 finding in this review is fixed and retested, the last of them (SEC-048, Medium, found and fixed after 02:00)
@@ -95,7 +95,7 @@ High: a file was moved out of the granted folder, and folders were created outsi
 with an unblocked preview. That breaks invariant 8 and the app's basic promise. The rule-set variant needs only an
 imported rule set. Not Critical: one level above the root only, nothing is overwritten (`RENAME_EXCL`) or deleted,
 the move is journaled, and a sandboxed build would be stopped by the kernel sandbox. CWE-22 / CWE-176.
-- **Where:** `Sources/ArborCore/Paths.swift`: `components` (`path.split(separator: "/")`), `parent` and
+- **Where:** `Sources/SquaredAwayCore/Paths.swift`: `components` (`path.split(separator: "/")`), `parent` and
   `lastComponent` (`lastIndex(of: "/")`) work on Characters. In `root/../\u{0301}x` the second slash and the accent
   are one Character, so Swift sees the single component `../́x` and no `..`. `standardized` therefore leaves the
   `..` in place, `parent` returns `root`, `lastComponent` returns `../́x`, and the grant check (a byte prefix test)
@@ -142,7 +142,7 @@ Medium: the single function behind every "is this path inside that folder" decis
 whole class of names an attacker can choose, and that switches off the protected-path guard (invariant 8) for those
 names. Not High because no write into a protected place was demonstrated: the separate, byte-exact grant check still
 contains every change, and no protected tree sits inside a folder that can be granted. CWE-176 / CWE-22.
-- **Where:** `Sources/ArborCore/Paths.swift:61`, `Paths.isInside`: `return p.hasPrefix(f + "/")`. Swift compares
+- **Where:** `Sources/SquaredAwayCore/Paths.swift:61`, `Paths.isInside`: `return p.hasPrefix(f + "/")`. Swift compares
   Strings by extended grapheme cluster. A name that STARTS with a combining character (U+0301 accent, U+1A18
   Buginese vowel sign, U+20DD enclosing circle, U+FE0F variation selector, U+200D zero-width joiner) fuses with the
   `/` before it into one Character, so `"/a/b/\u{0301}x".hasPrefix("/a/b/")` is false. APFS accepts such names
@@ -183,7 +183,7 @@ marked `needsRecovery` and a run with an unsettled entry stay, no orphaned entri
 small, the files those old runs moved are untouched, and a kept run can still be undone. The policy (90 days, at
 least 200 runs) is the chief's; it means undo history older than that is forgotten, which the owner should know.
 As found:
-Nothing in `Sources/ArborCore` deletes old runs, checkpoints the WAL on purpose or caps its size (no `DELETE FROM`,
+Nothing in `Sources/SquaredAwayCore` deletes old runs, checkpoints the WAL on purpose or caps its size (no `DELETE FROM`,
 `VACUUM`, `wal_checkpoint` or `journal_size_limit` anywhere). Measured in the soak: 25 MB in the support folder after
 two runs of 20,000 items each, and 51 MB after four (about 640 bytes per item per run, WAL included): growth is
 linear and never reclaimed. It does not slow the engine down at this size: in the four-cycle soak the fourth undo
@@ -205,7 +205,7 @@ click Undo, but then the app moves a file it was never allowed to touch, includi
 which invariant 8 forbids. With the broad access this kind of app is usually given (Full Disk Access, or a folder
 permission), that makes it a confused deputy for a process that has no such access itself. Nothing is overwritten
 or deleted, and the move is journaled. CWE-441 / CWE-345.
-- **Where:** `Sources/ArborCore/OperationUndoer.swift:90, 99, 122, 132`: every undo move calls
+- **Where:** `Sources/SquaredAwayCore/OperationUndoer.swift:90, 99, 122, 132`: every undo move calls
   `mover.move(from:to:expected:checkSource: false)`. With `checkSource` false the source is checked only against the
   identity stored in the journal, never against the granted roots or the protected paths; only the destination is.
 - **Proof** (`TamperedJournalTests.forgedEntryCannotPullAnOutsideFileIntoARoot`, red at 5cac8ca, all inside the
@@ -278,8 +278,8 @@ All retests ran inside the write jail against committed code (commit in the Stat
   (1,000 names x 3 ms: refused at 2.04 s).
 - **SEC-035** `releaseBuildIsNotTestable`. **SEC-036** `entitlementsAreMinimal` (now reads a real file: exactly the
   three keys), `bundleScriptDeclaresNoRemoteSurface`.
-- **App (Sonnet)**: a release build of HEAD has 0 strings for `ARBOR_DEMO`, `ARBOR_MOCK`, `ARBOR_SNAPSHOT_DIR`,
-  `ARBOR_SUPPORT_DIR`, `DemoDriver`, `MockEngine`, `MockFileSystem`, `StubDraggingInfo`, `URLSession`, `NWConnection`;
+- **App (Sonnet)**: a release build of HEAD has 0 strings for `SQUAREDAWAY_DEMO`, `SQUAREDAWAY_MOCK`, `SQUAREDAWAY_SNAPSHOT_DIR`,
+  `SQUAREDAWAY_SUPPORT_DIR`, `DemoDriver`, `MockEngine`, `MockFileSystem`, `StubDraggingInfo`, `URLSession`, `NWConnection`;
   no network framework linked. The only environment reads left are inside `#if DEBUG`.
 
 ## Checked and found clean
@@ -326,7 +326,7 @@ All retests ran inside the write jail against committed code (commit in the Stat
   sandboxed run: folder grant, apply, relaunch with the bookmark restored, undo, and refusal of a never-granted
   folder. I read the script (see SEC-047) but did not run it or verify its output. The Trash and cross-volume moves
   under the sandbox are still untested. Notarization is out of reach here (no Developer ID).
-- **Soak** (now run, numbers below; it is opt-in with `ARBOR_SEC_SOAK=1` because it takes 25 minutes). At 20,000 files in one flat folder (engine `9e290eb`, before
+- **Soak** (now run, numbers below; it is opt-in with `SQUAREDAWAY_SEC_SOAK=1` because it takes 25 minutes). At 20,000 files in one flat folder (engine `9e290eb`, before
   Opus's performance commit 38cafdc): first level listed in 0.75 s; plan 279 s (the quadratic conflict pass that
   38cafdc replaces); apply 66.7 s (3.3 ms per file, each with fully flushed journal commits); undo 38.4 s; all
   20,000 restored; 7 open descriptors and 189 MB resident after the cycle. Second cycle: plan 284 s, apply 79.5 s,

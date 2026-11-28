@@ -20,7 +20,7 @@ The operation log is a folder named `Journal`. The database inside it is `operat
 
 The review records two measurements this note did not repeat: about 51 MB after four runs of 20,000 items, about 640 bytes per item per run, and 192 MB after three runs of 100,000 items. Mythos's status line marks the prune verified fixed at `9cb5950`: once per process, finished runs older than 90 days beyond the newest 200. A run that is unfinished or needs recovery is not pruned. A pruned run can no longer be undone. The review marks that prune fixed and retested. Its opening now says no Critical, High, or Medium finding is open, and every engine finding is fixed and retested. SEC-048 is marked fixed at `99873c7` and retested on engine `694889c` (116 tests in 25 suites). This note did not repeat that run.
 
-A release build uses the on-disk engine and that directory. A debug build does too, unless `ARBOR_MOCK=1`, which selects the in-memory engine. `ARBOR_SUPPORT_DIR` is a debug-only override of the support directory. Neither variable is read in a release build.
+A release build uses the on-disk engine and that directory. A debug build does too, unless `SQUAREDAWAY_MOCK=1`, which selects the in-memory engine. `SQUAREDAWAY_SUPPORT_DIR` is a debug-only override of the support directory. Neither variable is read in a release build.
 
 Quit SquaredAway Files before you delete the support directory. If you still want a run reversed, undo it in the app first. Undo is what puts items back. Then move the support directory to the Trash.
 

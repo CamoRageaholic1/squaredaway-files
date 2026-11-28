@@ -6,7 +6,7 @@ SquaredAway Files stays on this Mac. It previews every change before applying it
 
 ## In this release
 
-This release is milestones 1 to 3. A release build runs that flow on the on-disk engine: apply is written to change the folders you added, and only after the preview. `docs/SECURITY_REVIEW.md` marks SEC-044 fixed and retested at commit `2377c23`: a name that hid `..` behind a combining character could move an item out of a folder you added, and the path split is now on the slash byte. The same review answers "Would I ship today? Not yet, and it is close." Its opening says no Critical, High, or Medium finding is open, and every engine finding in that review is fixed and retested. The last of them is SEC-048, fixed at `99873c7` and retested on engine `694889c`: 116 tests in 25 suites. The same opening still records an earlier ThreadSanitizer run on engine `086c402`, 114 tests, no race reports. This pass did not repeat those runs. What that file still names as stopping a ship: SEC-042 and SEC-043 wait for written acceptance, the sandboxed build was launched once by a script the reviewer read and did not run, the app's own rename check still looks for a slash the old way, and nobody has used the app on real folders. The status table marks SEC-047 fixed at `5cac8ca` by reading: the sandbox test is its own app. One cleanup check in `scripts/sandbox-test.sh` still compares the container path with the real bundle id, so that test container is not removed. This pass did not run the script. The safety audit header, read after Fable's verification, says no finding in that file is open: AS-001 through AS-023 are fixed and independently verified, with a jailed safety suite of 110/110 and app-model probes 13/13 at engine `99873c7`. That header is not a clearance. The full release check has not been seen green. This pass did not repeat those runs. The app's typed-rename check is assigned to the app pane and is not yet verified. This pass did not repeat the retest. This checkout is not a published release. A debug build does the same unless `ARBOR_MOCK=1`, which uses an in-memory engine and does not write real folders. That switch is absent from a release build.
+This release is milestones 1 to 3. A release build runs that flow on the on-disk engine: apply is written to change the folders you added, and only after the preview. `docs/SECURITY_REVIEW.md` marks SEC-044 fixed and retested at commit `2377c23`: a name that hid `..` behind a combining character could move an item out of a folder you added, and the path split is now on the slash byte. The same review answers "Would I ship today? Not yet, and it is close." Its opening says no Critical, High, or Medium finding is open, and every engine finding in that review is fixed and retested. The last of them is SEC-048, fixed at `99873c7` and retested on engine `694889c`: 116 tests in 25 suites. The same opening still records an earlier ThreadSanitizer run on engine `086c402`, 114 tests, no race reports. This pass did not repeat those runs. What that file still names as stopping a ship: SEC-042 and SEC-043 wait for written acceptance, the sandboxed build was launched once by a script the reviewer read and did not run, the app's own rename check still looks for a slash the old way, and nobody has used the app on real folders. The status table marks SEC-047 fixed at `5cac8ca` by reading: the sandbox test is its own app. One cleanup check in `scripts/sandbox-test.sh` still compares the container path with the real bundle id, so that test container is not removed. This pass did not run the script. The safety audit header, read after Fable's verification, says no finding in that file is open: AS-001 through AS-023 are fixed and independently verified, with a jailed safety suite of 110/110 and app-model probes 13/13 at engine `99873c7`. That header is not a clearance. The full release check has not been seen green. This pass did not repeat those runs. The app's typed-rename check is assigned to the app pane and is not yet verified. This pass did not repeat the retest. This checkout is not a published release. A debug build does the same unless `SQUAREDAWAY_MOCK=1`, which uses an in-memory engine and does not write real folders. That switch is absent from a release build.
 
 - A tree of one or more folders you choose. Each row shows the name, size, item count, and modified date. You can sort by name, size, or date.
 - The tree loads one level at a time. A package (`.app`, `.photoslibrary`, `.xcodeproj`, `.bundle`, and the same kind of bundle) is one item. Symlinks are listed and never followed. An iCloud file that is not downloaded is marked and never read. `.DS_Store`, `._` files, and Time Machine folders are skipped.
@@ -33,7 +33,7 @@ With Xcode, SwiftPM works:
 swift build
 ```
 
-The executable is `.build/debug/Arbor`.
+The executable is `.build/debug/SquaredAwayFiles`.
 
 With only the Command Line Tools, SwiftPM cannot link package manifests on every Mac. Use the local script, which compiles for Apple silicon:
 
@@ -41,7 +41,7 @@ With only the Command Line Tools, SwiftPM cannot link package manifests on every
 ./scripts/build.sh
 ```
 
-The executable is `.build/local/Arbor`.
+The executable is `.build/local/SquaredAwayFiles`.
 
 `Package.swift` is kept for contributors who have Xcode. It lists no third-party dependencies.
 
@@ -55,7 +55,7 @@ With the Command Line Tools:
 open ".build/local/SquaredAway Files.app"
 ```
 
-`./scripts/bundle.sh --build` runs the build first. The bundle identifier is `dev.camozeroday.squaredawayfiles`. The script signs the app ad hoc, with the hardened runtime, so it can launch on this Mac. That signature is not a Developer ID signature. The built executable is still `.build/local/Arbor` (and `.build/debug/Arbor` after `swift build`). Inside the bundle the executable has no space in its name:
+`./scripts/bundle.sh --build` runs the build first. The bundle identifier is `dev.camozeroday.squaredawayfiles`. The script signs the app ad hoc, with the hardened runtime, so it can launch on this Mac. That signature is not a Developer ID signature. The built executable is still `.build/local/SquaredAwayFiles` (and `.build/debug/SquaredAwayFiles` after `swift build`). Inside the bundle the executable has no space in its name:
 
 ```sh
 ".build/local/SquaredAway Files.app/Contents/MacOS/SquaredAwayFiles"

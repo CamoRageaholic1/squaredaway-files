@@ -28,11 +28,11 @@ if SKIP_SOAK:
 if MODE not in ([], ["--preflight"], ["--self-test"], ["--jail-self-test"]):
     sys.exit("usage: scripts/check.sh [--skip-soak|--preflight|--self-test|--jail-self-test]")
 if MODE == ["--jail-self-test"]:
-    os.execv(sys.executable, [sys.executable, str(ROOT / "Tests/ArborCoreSafetyTests/write_jail.py"), "--self-test"])
+    os.execv(sys.executable, [sys.executable, str(ROOT / "Tests/SquaredAwayCoreSafetyTests/write_jail.py"), "--self-test"])
 
 # Debug-only switches that must never be in the release binary. Each must still exist in Sources/
 # (checked below), so renaming a switch cannot leave this tripwire looking for a string that is gone.
-DEBUG_MARKERS = ("ARBOR_DEMO", "ARBOR_MOCK", "ARBOR_SUPPORT_DIR")
+DEBUG_MARKERS = ("SQUAREDAWAY_DEMO", "SQUAREDAWAY_MOCK", "SQUAREDAWAY_SUPPORT_DIR")
 NETWORK_TOKENS = ("URLSession", "NSURLSession", "NSURLConnection", "URLRequest", "NSURLRequest",
                   "NWConnection", "NWListener", "NWBrowser", "CFNetwork", "CFSocket", "CFStreamCreatePairWithSocketToHost",
                   "Sparkle", "MetricKit", "MXMetricManager")
@@ -134,13 +134,13 @@ def self_test():
     assert open_severe_findings("### SEC-1 Escape — High (FIXED abc)\nStatus: open\n") == ["SEC-1"]
     assert open_severe_findings("### SEC-2 Escape — High (open)\n") == ["SEC-2"]
     assert open_severe_findings("### SEC-3 Escape (see note) — High\nfixed elsewhere\n") == ["SEC-3"]
-    assert forbidden_tracked(".swarm/state.db") and forbidden_tracked("out/SquaredAway.app/Contents/MacOS/Arbor")
-    assert not forbidden_tracked("Sources/ArborCore/API.swift")
-    assert binary_hits("ARBOR_DEMO", "                 U _socket\n") == ["ARBOR_DEMO", "_socket"]
+    assert forbidden_tracked(".swarm/state.db") and forbidden_tracked("out/SquaredAway.app/Contents/MacOS/SquaredAwayFiles")
+    assert not forbidden_tracked("Sources/SquaredAwayCore/API.swift")
+    assert binary_hits("SQUAREDAWAY_DEMO", "                 U _socket\n") == ["SQUAREDAWAY_DEMO", "_socket"]
     assert binary_hits("harmless text", " U _malloc\n") == []
     assert unexpected_skips('<testsuite><testcase name="real"><skipped/></testcase></testsuite>') == ["/real"]
     assert unexpected_skips('<testsuite><testcase name="crashChildProbe"><skipped/></testcase></testsuite>') == []
-    assert unexpected_skips('<testsuite><testcase classname="ArborSecurityTests.TortureTreeGenerator" name="makeTortureTree"><skipped/></testcase></testsuite>') == []
+    assert unexpected_skips('<testsuite><testcase classname="SquaredAwaySecurityTests.TortureTreeGenerator" name="makeTortureTree"><skipped/></testcase></testsuite>') == []
     try:
         unexpected_skips('<testsuite/>')
     except ValueError:
@@ -229,7 +229,7 @@ def run(label, command, timeout, extra_env=None):
 # Release build failures never fall back to a previously built binary.
 built = run("release-build", ["/bin/zsh", str(ROOT / "scripts/build.sh")], 300)
 if built:
-    executable = ROOT / ".build/local/Arbor"  # internal executable name retained during product rename
+    executable = ROOT / ".build/local/SquaredAwayFiles"  # internal executable name retained during product rename
     if not executable.is_file():
         fail("release executable missing: " + str(executable))
     else:
@@ -265,16 +265,16 @@ TEST_BUILD = ROOT / ".build/local/check-tests"
 TEST_BUILD.mkdir(parents=True, exist_ok=True)
 runner = TEST_BUILD / "Runner.swift"
 runner.write_text("import Testing\n@main struct CheckTestRunner { static func main() async { await Testing.__swiftPMEntryPoint() as Never } }\n")
-core_sources = sorted(str(p) for p in (ROOT / "Sources/ArborCore").rglob("*.swift"))
+core_sources = sorted(str(p) for p in (ROOT / "Sources/SquaredAwayCore").rglob("*.swift"))
 core_ready = run("test-core-compile", ["/usr/bin/swiftc", "-swift-version", "5", "-parse-as-library",
-    "-target", "arm64-apple-macosx14.0", "-Onone", "-g", "-enable-testing", "-module-name", "ArborCore",
-    "-emit-module", "-emit-module-path", str(TEST_BUILD / "ArborCore.swiftmodule"), "-emit-library", "-static",
-    *core_sources, "-o", str(TEST_BUILD / "libArborCore.a")], 300)
-jail = ROOT / "Tests/ArborCoreSafetyTests/write_jail.py"
+    "-target", "arm64-apple-macosx14.0", "-Onone", "-g", "-enable-testing", "-module-name", "SquaredAwayCore",
+    "-emit-module", "-emit-module-path", str(TEST_BUILD / "SquaredAwayCore.swiftmodule"), "-emit-library", "-static",
+    *core_sources, "-o", str(TEST_BUILD / "libSquaredAwayCore.a")], 300)
+jail = ROOT / "Tests/SquaredAwayCoreSafetyTests/write_jail.py"
 jail_ready = run("write-jail-canaries", [sys.executable, str(jail), "--self-test"], 30)
 
 soak_binary = None
-for suite in ("ArborCoreTests", "ArborCoreSafetyTests", "ArborSecurityTests"):
+for suite in ("SquaredAwayCoreTests", "SquaredAwayCoreSafetyTests", "SquaredAwaySecurityTests"):
     report = LOGS / (suite + ".xml")
     # A unique file prevents a stale report from satisfying this invocation.
     with tempfile.NamedTemporaryFile(dir=LOGS, prefix=suite + "-", suffix=".xml", delete=False) as temporary:
@@ -287,7 +287,7 @@ for suite in ("ArborCoreTests", "ArborCoreSafetyTests", "ArborSecurityTests"):
     compiled = core_ready and run(suite + "-compile", ["/usr/bin/swiftc", "-swift-version", "5", "-parse-as-library",
         "-target", "arm64-apple-macosx14.0", "-Onone", "-g", "-module-name", suite,
         "-plugin-path", str(CLT / "usr/lib/swift/host/plugins/testing"), "-I", str(TEST_BUILD), "-L", str(TEST_BUILD),
-        "-lArborCore", "-F", str(FRAMEWORKS), "-framework", "Testing", "-Xlinker", "-rpath", "-Xlinker", str(FRAMEWORKS),
+        "-lSquaredAwayCore", "-F", str(FRAMEWORKS), "-framework", "Testing", "-Xlinker", "-rpath", "-Xlinker", str(FRAMEWORKS),
         "-Xlinker", "-rpath", "-Xlinker", str(CLT / "Library/Developer/usr/lib"), *sources, str(runner), "-o", str(binary)], 300)
     if not (compiled and jail_ready):
         fail(suite + " not executed: compile or write-jail unavailable (no unjailed fallback)")
@@ -295,7 +295,7 @@ for suite in ("ArborCoreTests", "ArborCoreSafetyTests", "ArborSecurityTests"):
     ok = run(suite, [sys.executable, str(jail), "--", str(binary), "--xunit-output", str(current)], 900)
     try:
         skips = unexpected_skips(current.read_text())
-        # The soak is opt-in (ARBOR_SEC_SOAK=1) and far longer than this step's limit: it gets its own
+        # The soak is opt-in (SQUAREDAWAY_SEC_SOAK=1) and far longer than this step's limit: it gets its own
         # step below. Its skip here is excused ONLY by that step executing and passing.
         if any("SoakTests" in s for s in skips):
             soak_binary = binary
@@ -309,23 +309,23 @@ for suite in ("ArborCoreTests", "ArborCoreSafetyTests", "ArborSecurityTests"):
 
 if soak_binary is not None:
     if SKIP_SOAK:
-        fail("ArborSecurityTests soak not executed (--skip-soak); the release gate needs it")
+        fail("SquaredAwaySecurityTests soak not executed (--skip-soak); the release gate needs it")
     else:
-        soak_report = LOGS / "ArborSecurityTests-soak.xml"
+        soak_report = LOGS / "SquaredAwaySecurityTests-soak.xml"
         soak_report.unlink(missing_ok=True)
         # Mythos's defaults (100,000 files, 3 cycles), inside the same write jail. One hour limit.
-        run("ArborSecurityTests-soak", [sys.executable, str(jail), "--", str(soak_binary), "--filter", "SoakTests",
+        run("SquaredAwaySecurityTests-soak", [sys.executable, str(jail), "--", str(soak_binary), "--filter", "SoakTests",
             "--xunit-output", str(soak_report)], 3600,
             # Pinned: a caller's environment must not be able to shrink the soak the gate relies on.
-            extra_env={"ARBOR_SEC_SOAK": "1", "ARBOR_SEC_SOAK_FILES": "100000", "ARBOR_SEC_SOAK_CYCLES": "3"})
+            extra_env={"SQUAREDAWAY_SEC_SOAK": "1", "SQUAREDAWAY_SEC_SOAK_FILES": "100000", "SQUAREDAWAY_SEC_SOAK_CYCLES": "3"})
         try:
             executed = [c for c in ET.fromstring(soak_report.read_text()).iter("testcase") if c.find("skipped") is None]
             if not executed:
-                fail("ArborSecurityTests soak did not execute (still skipped or filtered out)")
+                fail("SquaredAwaySecurityTests soak did not execute (still skipped or filtered out)")
         except (OSError, ET.ParseError) as error:
-            fail("ArborSecurityTests soak lacks a valid test report: " + str(error))
+            fail("SquaredAwaySecurityTests soak lacks a valid test report: " + str(error))
 
-run("app-model", ["/bin/zsh", str(ROOT / "Tests/ArborCoreSafetyTests/run_app_model.sh")], 120)
+run("app-model", ["/bin/zsh", str(ROOT / "Tests/SquaredAwayCoreSafetyTests/run_app_model.sh")], 120)
 # Other panes may land a finding while the tests run: recheck the live reviews at the end.
 preflight()
 if source_fingerprint() != baseline:

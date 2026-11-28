@@ -5,10 +5,10 @@ Astra (OpenAI) ran out of usage. The owner's order: a Fable pane finishes the wo
 Read, in order: `docs/CONTRACT.md` (ownership, safety invariants, release gate, name), `docs/BACKLOG.md` (the no-idle rule, the test safety rule, Astra's queue A1 to A5), `docs/SAFETY_AUDIT.md`, `docs/SAFETY_COVERAGE.md`, then the last 25 lines of `docs/STATUS.md`. The chief appends a handoff note at the bottom of this file when you are launched: read it for exactly where Astra stopped.
 
 ## What you own now (Astra's paths)
-`Tests/ArborCoreSafetyTests/**`, `docs/SAFETY_AUDIT.md`, `docs/SAFETY_COVERAGE.md`, `scripts/check.sh`. Unlike Astra you can commit: commit your own paths yourself (`git add <paths> && git commit -m "fable: <what>"`). Never push, never touch a remote.
+`Tests/SquaredAwayCoreSafetyTests/**`, `docs/SAFETY_AUDIT.md`, `docs/SAFETY_COVERAGE.md`, `scripts/check.sh`. Unlike Astra you can commit: commit your own paths yourself (`git add <paths> && git commit -m "fable: <what>"`). Never push, never touch a remote.
 
 ## What you never touch
-`Sources/**` (you test and report; Opus fixes the engine, Sonnet the app). `Tests/ArborSecurityTests/**`, `docs/SECURITY_REVIEW.md`, `docs/THREAT_MODEL.md`, `docs/SECURITY_REQUIREMENTS.md` (Mythos owns security; you may read them, unlike Astra). You did not build the engine, so you may audit it.
+`Sources/**` (you test and report; Opus fixes the engine, Sonnet the app). `Tests/SquaredAwaySecurityTests/**`, `docs/SECURITY_REVIEW.md`, `docs/THREAT_MODEL.md`, `docs/SECURITY_REQUIREMENTS.md` (Mythos owns security; you may read them, unlike Astra). You did not build the engine, so you may audit it.
 
 ## The job: is it safe to point at someone's real files?
 1. Pick up Astra's uncommitted work first: look at `git status` in your paths, make sure it compiles and its tests run, commit it as `astra (via fable): ...`.
@@ -20,7 +20,7 @@ Read, in order: `docs/CONTRACT.md` (ownership, safety invariants, release gate, 
 
 ## Test rules (non-negotiable)
 - Swift Testing only (`import Testing`); there is no XCTest on this Mac and SwiftPM does not work here: use `scripts/test.sh` and `scripts/check.sh`.
-- Tests run inside the write-jail (`Tests/ArborCoreSafetyTests/write_jail.py`). Build fixture roots from `ARBOR_TEST_TEMP_ROOT`. Never widen the jail.
+- Tests run inside the write-jail (`Tests/SquaredAwayCoreSafetyTests/write_jail.py`). Build fixture roots from `SQUAREDAWAY_TEST_TEMP_ROOT`. Never widen the jail.
 - A test that calls `apply` or `undo` never has a link or path to a real user or system folder in its fixture. Real folders are plan-only, and the test says so in a comment.
 - Shell: plain single commands, absolute paths in every `rm`, nothing outside this repo and the test temp root.
 
@@ -34,8 +34,8 @@ Launched 2026-11-28 about 00:50 local. Astra stopped on its OpenAI usage limit (
 Where Astra stopped:
 - Everything through the Phase 2 audit is committed (de93133): AS-001 to AS-011 are marked fixed and independently verified in `docs/SAFETY_AUDIT.md`.
 - **AS-012 (Medium) is still marked OPEN.** Opus reports it fixed (15187bd, and says Astra's suite ran 87/87 jailed). Nobody independent has verified that. First job: rerun `RecoveryReliabilityTests.copyCleanupFailureIsReportedInsteadOfCompletingUndo` and the full suite jailed, then mark AS-012 with evidence.
-- One uncommitted file: `Tests/ArborCoreSafetyTests/PersistenceCorrectnessTests.swift` (new). Astra's last command, `scripts/test.sh Tests/ArborCoreSafetyTests -- --filter 'PersistenceCorrectnessTests|EngineChangeCorrectnessTests'`, exited with status 1 and Astra never read the log (`.build/local/persistence-correctness.log`). Unknown whether it fails to compile, fails a test, or found something real. `EngineChangeCorrectnessTests` may not exist yet. Find out, finish it, commit it.
+- One uncommitted file: `Tests/SquaredAwayCoreSafetyTests/PersistenceCorrectnessTests.swift` (new). Astra's last command, `scripts/test.sh Tests/SquaredAwayCoreSafetyTests -- --filter 'PersistenceCorrectnessTests|EngineChangeCorrectnessTests'`, exited with status 1 and Astra never read the log (`.build/local/persistence-correctness.log`). Unknown whether it fails to compile, fails a test, or found something real. `EngineChangeCorrectnessTests` may not exist yet. Find out, finish it, commit it.
 - Not started (the chief's last note to Astra): correctness review of the newest engine commits for file-integrity regressions: 15187bd (cross-volume copy, flush, verify), 338d0ac (regex time budget: can a slow pattern make a rule silently skip files without telling the user?), af43b63 (no-materialize policy: does anything now fail or skip silently?); correctness review of Sonnet's `RootAccess.swift` and `RuleSetStore.swift` (lost roots, partial writes, a rule set saved half-way); keeping `docs/SAFETY_COVERAGE.md` current.
-- The full all-team release check (`scripts/check.sh`) has never finished green. First run hung on a Mythos fixture (since fixed by a deadline); Mythos is fixing its harness (child logs under `ARBOR_TEST_TEMP_ROOT`). You may read and run the security suite; run the full check once Mythos reports its harness fixed, and report exactly what is red.
-- Astra was restricted from reading `Tests/ArborSecurityTests` by its provider's content filter. That restriction does not apply to you.
+- The full all-team release check (`scripts/check.sh`) has never finished green. First run hung on a Mythos fixture (since fixed by a deadline); Mythos is fixing its harness (child logs under `SQUAREDAWAY_TEST_TEMP_ROOT`). You may read and run the security suite; run the full check once Mythos reports its harness fixed, and report exactly what is red.
+- Astra was restricted from reading `Tests/SquaredAwaySecurityTests` by its provider's content filter. That restriction does not apply to you.
 - If Astra comes back after its reset it does verification runs only and edits nothing; you remain the owner of these paths.

@@ -3,9 +3,9 @@
 This is an evidence map, not a release certificate. Source baseline: approved 2026-11-27 API contract. **GATED means not executed and not passed.** Direct helper/scanner tests run without the live engine. App-model tests compile the real `AppModel.swift` against inert view collaborators and a controllable engine; they do not drive rendered windows or mutate user files.
 
 Paths used below:
-- **S** = `/Users/dosisek/Projects/arbor/Tests/ArborCoreSafetyTests/`
-- **M** = `/Users/dosisek/Projects/arbor/Tests/ArborSecurityTests/` (Mythos owns these; read-only for Astra)
-- **C** = `/Users/dosisek/Projects/arbor/Tests/ArborCoreTests/` (Opus/Sonnet)
+- **S** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwayCoreSafetyTests/`
+- **M** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwaySecurityTests/` (Mythos owns these; read-only for Astra)
+- **C** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwayCoreTests/` (Opus/Sonnet)
 
 Fable, 2026-11-28 02:12 (newest; supersedes everything below where it differs):
 - Engine 99873c7 (opus SEC-048), app 5cac8ca (sonnet): full jailed safety suite **110 tests, 110 PASS** in the gate's parallel mode (3 child entry points skipped, exercised by their parents) and **109/109** in a serial run before two tests were added; app-model probes **13/13 PASS**. AS-020 to AS-023 verified fixed. No red test and no open finding in `docs/SAFETY_AUDIT.md`.
@@ -79,13 +79,13 @@ New Astra coverage: public-manifest/lockfile dependency guard; root restore/remo
 
 Run app model probes:
 ```sh
-/bin/zsh /Users/dosisek/Projects/arbor/Tests/ArborCoreSafetyTests/run_app_model.sh
+/bin/zsh /Users/dosisek/Projects/arbor/Tests/SquaredAwayCoreSafetyTests/run_app_model.sh
 ```
 Run ordinary safety suite once core compiles:
 ```sh
 /Users/dosisek/Projects/arbor/scripts/check.sh
 ```
-`ARBOR_SAFETY_SECOND_VOLUME` must name an existing directory on a different disposable filesystem mounted beneath the checkout `.build` (the jail refuses external writable roots). Each cross-volume test creates and removes only its own unique `ArborSafety-cross-*` child. With that setting absent the tests are explicitly skipped, not silently substituted with same-volume folders. No mounting, formatting, or deletion of an existing volume is performed.
+`SQUAREDAWAY_SAFETY_SECOND_VOLUME` must name an existing directory on a different disposable filesystem mounted beneath the checkout `.build` (the jail refuses external writable roots). Each cross-volume test creates and removes only its own unique `SquaredAwaySafety-cross-*` child. With that setting absent the tests are explicitly skipped, not silently substituted with same-volume folders. No mounting, formatting, or deletion of an existing volume is performed.
 
 ## A3 contract migration
 
@@ -93,7 +93,7 @@ Legitimate manual fixtures now obtain engine-issued previews. `PlanAuthoritySafe
 
 ## Write-jail integration and latest probes
 
-`scripts/check.sh` compiles outside the jail and executes each suite through `S/write_jail.py`. The profile denies file writes except the dedicated test temp root, checkout `.build`, real user Trash and `/dev`; network is also denied. It never falls back to unjailed execution. `--jail-self-test` probes the kernel boundary; `--self-test` validates gate parsing. Neither runs the product tests. The wrapper exports `ARBOR_TEST_TEMP_ROOT`, because Foundation ignores TMPDIR inside this sandbox. Team-runner integration is proposed to Opus in CHANGES.md; never run the raw binary as a workaround.
+`scripts/check.sh` compiles outside the jail and executes each suite through `S/write_jail.py`. The profile denies file writes except the dedicated test temp root, checkout `.build`, real user Trash and `/dev`; network is also denied. It never falls back to unjailed execution. `--jail-self-test` probes the kernel boundary; `--self-test` validates gate parsing. Neither runs the product tests. The wrapper exports `SQUAREDAWAY_TEST_TEMP_ROOT`, because Foundation ignores TMPDIR inside this sandbox. Team-runner integration is proposed to Opus in CHANGES.md; never run the raw binary as a workaround.
 
 Additional live regression: `S/PlanAuthoritySafetyTests.swift :: removingRootDuringRunPreventsTheNextMutation` FAILS (AS-008). Additional app probes: `replacementAtSamePathMakesRevalidatedPreviewStale` now PASSES after Sonnet's signature fix (AS-003); `shutdownWaitsForUndoBeforeRevokingAccess` PASSES. `M/CrossVolumeTests.swift` now covers copy-verify-Trash/undo, disk full, read-only destination and forced unmount; all four passed in the observed jailed run, though the security suite as a whole failed.
 
