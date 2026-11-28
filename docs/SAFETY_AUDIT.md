@@ -2,6 +2,8 @@
 
 ## Current verdict
 
+**STATE AT 2b5b775 (Fable, 2026-11-28 17:18): NO FINDING IS OPEN IN THIS FILE. AS-050 (fable-review's X5, Low) reproduced on 87e69ab and verified fixed at 2b5b775. Safety suite on 2b5b775: 184 tests in 33 suites, PASS, no known issue. NO FULL CHECK HAS RUN ON 2b5b775: the sixth green below is for 87e69ab, which still had AS-050. The seventh full check is to come.**
+
 **SIXTH FULL CHECK GREEN (Fable, 2026-11-28 17:07) on HEAD 5081233, engine 87e69ab: `scripts/check.sh` exit 0; core 142, safety 183, security 155, app model 17, soak 1 (live heap flat at about 1.8 MB over three cycles of 100000 items; peak footprint 501, 396, 226 MB reported, not judged). NO FINDING IS OPEN IN THIS FILE: AS-049 is closed by the decision in 87e69ab and guarded. This green does NOT cover: the AS-049 guard itself (committed after the check; it passed on 87e69ab in a scratch copy of the committed tree at 16:35; a whole-suite run with it at 17:08 also passed, 183 tests, but Opus's X5 edits to two engine files were in the tree by the end of that run, so that run is not evidence about a commit), any sanitizer run or fence by Mythos on 87e69ab, fable-review's X5 (a preview opens each source item), Astra's read of 87e69ab, rendered windows, real privacy prompts, real iCloud placeholders, power loss, a real USB stick, network volumes. It is not a clearance to distribute. The paragraphs below are superseded where they differ.**
 
 **SUPERSEDED (16:08): ONE OPEN FINDING, AS-049, Medium, for a decision: a move OFF an exFAT or FAT32 volume cannot be undone and nothing says so before apply (the undo preview itself is now truthful). AS-048 is closed by the v1 decision: exFAT and FAT destinations are refused before anything is made. AS-046 (AC8) holds as a narrowed claim (proved empty). Safety suite on 53d615f: 183 tests in 32 suites, PASS, no known issue. No full check has run on 53d615f. The paragraphs below are superseded where they differ.**
@@ -654,6 +656,16 @@ All three reproduce on the committed engine 0d432c9 (the commit of the fifth gre
 **Failing test:** `CheckAgainSafetyTests.checkAgainDoesNotSettleAnItemWhoseFolderWasRemovedMeanwhile`: two unproven steps in two added folders; a second connection holds the journal's write lock while Check Again runs; the second folder is removed from the grants during the wait. The call waited 0.68 s, and the second step was recorded done.
 
 **Fix:** read the added folders again and recompute each item after the previous awaited write.
+
+### AS-050 — Low: the preview of a move or a rename opens the item it only plans to act on (fable-review's X5)
+
+**Severity reason:** nothing is moved, changed or lost, and the items it matters for are rare. But the contract says an iCloud placeholder is never read and a pipe, device or socket is never opened, and the open has a visible effect: it released a writer that was waiting on a pipe, so a mere preview changed what another program was waiting on. Whether an open alone fetches an iCloud placeholder I cannot say; no test can hold a real one.
+
+**Status:** VERIFIED FIXED at 2b5b775 (Fable, 2026-11-28 17:18). **Found by:** fable-review, source read of 87e69ab, 16:32; introduced by 87e69ab (the volume question was asked through the source item). **Fix (opus):** the volume is asked through the item's folder, and the helper opens only folders.
+
+**Test:** `PreviewOpensNothingTests.aPreviewDoesNotOpenTheItemItPlans` (move, rename, trash, tag; real planner, preview only). The item is a named pipe with a writer waiting on it; the writer's open returns only when somebody opens the pipe for reading. **On the committed 87e69ab (scratch copy): 2 of 4 FAIL**: the preview of a move and of a rename opened the item; Trash and tag did not, which also shows the witness tells the paths apart. **On committed 2b5b775: all four PASS.**
+
+**Not covered:** undo's preflight and the mover's fallback for a source in the Trash (the two other places Opus changed) have no test of mine; a real iCloud placeholder; a device or a socket.
 
 ### AS-049 — Medium, OPEN for a decision: a move OFF an exFAT or FAT32 volume cannot be undone, and nothing says so before apply
 
