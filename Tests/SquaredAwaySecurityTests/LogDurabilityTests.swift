@@ -651,14 +651,30 @@ struct TamperedJournalTests {
         #expect(f.content(arrived) == "moved" && !f.exists(a), "something was moved although the folder it would go back to is not added")
         #expect(promised == 0, "the undo preview promises to put an item back into a folder that is no longer added")
         #expect((undone?.restored ?? 0) == 0, "undo says it restored an item into a folder that is no longer added")
-        // Checked by what the sheet does and names, not by one exact sentence: it must not offer the step, and it must
-        // name the folder the item came from and say that it has to be added again.
-        withKnownIssue("SEC-055, the other end (Info): the recovery sheet says Undo can put the item back while the folder it came from is no longer added") {
-            #expect(!item.canUndoAfterCheck, "the sheet offers the step for Check Again and Undo although the folder the item came from is no longer added")
-            #expect(item.explanation.contains(f.root.path) && item.explanation.lowercased().contains("again"),
-                    "the sheet does not name the folder the item came from and say it must be added again: \(item.explanation)")
-        }
+        // As found on 8017bf8 the sheet offered the step and said "Check again, then Undo can put it back". Fixed in
+        // 0d432c9. Checked by what the sheet does and names, not by one exact sentence: it must not offer the step, and
+        // it must name the folder the item came from and say that it has to be added again.
+        #expect(!item.canUndoAfterCheck, "the sheet offers the step for Check Again and Undo although the folder the item came from is no longer added")
+        #expect(item.explanation.contains(f.root.path) && item.explanation.lowercased().contains("again"),
+                "the sheet does not name the folder the item came from and say it must be added again: \(item.explanation)")
         await fresh.roots.stopAccessingAll()
+
+        // And the way back: once that folder is added again, the sheet offers the step, Check Again settles it, the
+        // undo preview promises it and undo really puts the item back where it came from.
+        let back = try await f.relaunch()
+        try await back.roots.addRoot(f.root)
+        let again = try await back.undoer.recentRuns(limit: 5)
+        let uncertain = try #require(again.first { $0.id == run.id }, "the run is gone after the folder was added again")
+        let offered = try await back.undoer.recoveryReport(for: uncertain).items.first
+        _ = try? await back.undoer.checkAgain(uncertain)
+        let checked = (try? await back.undoer.recentRuns(limit: 5))?.first { $0.id == run.id } ?? uncertain
+        let promise = (try? await back.undoer.undoPreview(for: checked)).map { p in p.entries.filter { p.blocked[$0.id] == nil }.count } ?? 0
+        let restored = (try? await back.undoer.undo(checked))?.restored ?? 0
+        print("note: the same step once the folder is added again: offered \(offered?.canUndoAfterCheck ?? false); after Check Again \(checked.entries.first.map { "\($0.outcome)" } ?? "?"); the undo preview promises \(promise); undo restored \(restored); the file is back: \(f.content(a) == "moved")")
+        #expect(offered?.canUndoAfterCheck == true, "with the folder added again the sheet still does not offer the step: \(offered?.explanation ?? "")")
+        #expect(promise == 1 && restored == 1 && f.content(a) == "moved" && !f.exists(arrived),
+                "with the folder added again, Check Again and Undo did not put the item back where it came from")
+        await back.roots.stopAccessingAll()
     }
 
     // The one exception undo keeps is the Trash. A forged entry that CLAIMS to be a trash restore must not get

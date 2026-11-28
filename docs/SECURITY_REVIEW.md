@@ -11,11 +11,13 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet.** As of 12:50 one Info is open in this review, and only half of it: SEC-055 (the
-recovery sheet promised an undo for an item outside the added folders) is fixed in `8017bf8` for every place the
-sheet looks at; what is left is the same sentence when the folder the item came from is no longer added. Undo
-refuses in both cases, so nothing on disk changes. Nothing above Info is open here. On `8017bf8`, the engine with
-the recovery of failed steps (AS-038), the suite passes: 146 tests in 31 suites, 1 known issue (that half). The Low found at 11:05 (SEC-054: a folder move killed
+**Would I ship today? Not yet.** As of 13:00 nothing is open in this review. The Info found at 12:30 (SEC-055: the
+recovery sheet promised an undo that undo then refused, for an item or an original folder outside the added
+folders) is fixed in `8017bf8` and `0d432c9` and retested at both ends. On `0d432c9`, the engine with the recovery
+of failed steps (AS-038), the whole suite passes: 146 tests in 31 suites, no known issue. Both sanitizers were
+clean on `8017bf8` (146 tests each); they were not run again on `0d432c9`, which changes one reporting file. What
+"nothing open" is worth: findings were added after each of the four green runs of the release gate so far, the
+last two (SEC-055 here, AS-038 in the safety audit) within half an hour of the fourth. The Low found at 11:05 (SEC-054: a folder move killed
 during its copy left a hidden copy folder for good; the original was intact) is fixed in `6b0791a` and retested.
 On that commit the whole suite passes (144 tests in 31 suites), both sanitizers report nothing, and the fourth full
 run of the release gate was green at 12:14 (Fable). One more engine commit is on its way (a Low from the safety
@@ -63,7 +65,7 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
-| SEC-055 | The recovery report and Check Again take a journal-named place without asking whether it is inside the added folders: for an uncertain step whose item sits outside (forged journal, or a folder since removed from the app) the sheet offers "Check again, then Undo can put it back" and Check Again records the step as done there. Undo then refuses, so nothing on disk changes | Info | opus | **fixed** 8017bf8 for every place the sheet looks at, retested 12:45 (not found, not offered, "not inside the folders you added", nothing recorded). **One end still open**, found by the second reader: the item is found inside but the folder it CAME from is no longer added, and the sheet still says Undo can put it back (`recoverySheetDoesNotPromiseUndoIntoAFolderThatIsNoLongerAdded`, known issue; undo refuses, nothing moves) |
+| SEC-055 | The recovery report and Check Again take a journal-named place without asking whether it is inside the added folders: for an uncertain step whose item sits outside (forged journal, or a folder since removed from the app) the sheet offers "Check again, then Undo can put it back" and Check Again records the step as done there. Undo then refuses, so nothing on disk changes | Info | opus | **fixed** 8017bf8 + 0d432c9, retested 13:00 (a place outside: not found, not offered, "not inside the folders you added", nothing recorded; the folder the item came from no longer added, the end the second reader found: not offered, the sheet names that folder and says it must be added again; once it is added again the step is offered and undo puts the item back) |
 | SEC-054 | A cross-volume move of a FOLDER killed during the copy leaves its hidden copy folder (up to the full size of the folder) in the destination for good: recovery cannot prove what is inside is its own, leaves it, and no later launch looks again. The original is intact and the step names the place | Low | opus | **fixed** 6b0791a, retested 11:40 (found 11:05 at `5f75484`: 5 of 8 kills left 44 to 96 MB; on `6b0791a` 0 of 12 kills leave anything hidden, and in 7 of 8 the copy folder is in the destination volume's Trash with its copy; a failed copy leaves nothing either) |
 | SEC-053 | Recovery sends whatever exists at the journal's `temp_path` to the Trash, with no identity, containment or name check: a forged interrupted entry gets a never-added file or folder trashed when the journal is next read (at launch) | **High** | opus | **fixed** 38bda54, retested 09:45 (the forged entry gets nothing trashed, outside or inside the added folders; found 09:24 in the journal-side sweep, and independently by astra as R5) |
 | SEC-052 | Undo's cross-volume cleanup sends the "verified copy" to the Trash without asking whether it is inside the added folders: a forged journal entry gets a never-added file trashed (the tampered-journal side of AS-028) | Medium | opus | **fixed** a07ce18, retested 09:30 (preview promises 0, undo restores 0 and says why, the never-added file stays) |
@@ -102,7 +104,14 @@ owner's trial would be well spent.
 
 ## Open findings
 
-### SEC-055 The recovery sheet does not ask "inside the added folders?" — Info (fixed 8017bf8 for the places it looks at; one end open)
+### SEC-055 The recovery sheet does not ask "inside the added folders?" — Info (FIXED 8017bf8 + 0d432c9, retested)
+**Both ends closed (13:00 local, engine `0d432c9`).** The second end, described below, is fixed in `0d432c9`: when
+the place an item must go back to is outside the added folders, the step is not offered and the sheet says where
+the item is and that "Undo can put it back only once the folder it came from (<folder>) is added again; add it,
+then Check Again." Retested with the wrapper removed: not offered, the folder named, the undo preview promises 0,
+undo restores 0, nothing moved. And the way back, so the fix is shown not to block too much: with that folder
+added again the step is offered, Check Again settles it, the undo preview promises 1 and undo puts the file back
+where it came from. Whole suite on `0d432c9`: 146 tests in 31 suites, pass, no known issue.
 **Fix and retest (12:45 local, engine `8017bf8`, committed sources, jailed).** The report now asks the containment
 question from the path alone before it looks at any place (old place, new place, temporary name, recorded Trash
 place, the verified-copy note); a place outside is remembered and not looked at; Check Again asks again before it
@@ -111,7 +120,7 @@ does not offer Check Again, says "It may be at <path>, which is not inside the f
 looked at. Add that folder again, then Check Again."; after Check Again the step still needs recovery; the undo
 preview promises 0, undo restores 0, the never-added file is untouched.
 
-**The other end, still open (found by the second reader's read of `8017bf8`, shown by my test at 12:42).** The fix
+**The other end (found by the second reader's read of `8017bf8`, shown by my test at 12:42; fixed in `0d432c9`).** The fix in `8017bf8`
 covers the places the sheet looks AT. It does not cover the place undo would have to put the item back TO. A move
 between two added folders, the step left uncertain, then the folder the item came from removed from the app: the
 sheet finds the item at its destination (inside, so looking is right), offers Check Again and says "the step
