@@ -80,6 +80,10 @@ Import a file the app exported. The file has a format version. A file with no fo
 
 It appears only in a debug build started with `SQUAREDAWAY_MOCK=1`. The tree is sample data in memory. Real folders are not changed. A release build has no such switch.
 
+## Does a large folder use a lot of memory?
+
+While a folder is being listed or planned, the app holds the names it just read. That memory is released when the app is idle between actions. A preview you close without applying no longer keeps the whole file list. The engine keeps a short fingerprint of what it issued, and drops fingerprints older than 24 hours. The recorded 100,000-file soak planned and restored every file. Its live heap after each cycle was 15.5, 24.6, and 33.8 MB. The footprint while a cycle was running still peaked around 381 to 455 MB. This note did not repeat that run. A large folder can still make the Mac busy for a while.
+
 ## Is the app on the App Store, Homebrew, or a public site?
 
 No. This repository is private. The copy you open is the one you built. `0.1.0` in the bundle script is a default version string, not a release. Developer ID signing and notarization have not been done.

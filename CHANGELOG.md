@@ -8,6 +8,14 @@ Watch folders, a duplicate finder, and a disk usage view are not in this release
 
 ### Added
 
-- The user-facing name is SquaredAway Files. The app bundle is `SquaredAway Files.app`, the bundle identifier is `dev.camozeroday.squaredawayfiles`, and the support folder is `SquaredAway Files`. Internal module names still use the working name. The built binaries stay `.build/local/SquaredAwayFiles` and `.build/debug/SquaredAwayFiles`.
+- The user-facing name is SquaredAway Files. The app bundle is `SquaredAway Files.app`, the bundle identifier is `dev.camozeroday.squaredawayfiles`, and the support folder is `SquaredAway Files`. The Swift modules are `SquaredAwayCore` and `SquaredAwayFiles` (`eb01a07`). The built binaries are `.build/local/SquaredAwayFiles` and `.build/debug/SquaredAwayFiles`.
 - Documentation for building, rules, privacy, permissions, keyboard shortcuts, and contributing.
 - GitHub issue forms, a pull request safety checklist, and a security policy.
+
+### Fixed
+
+- SEC-049, Low. A preview that was never applied used to stay in memory with the full list of files, about 1.2 KB per file, until it was applied or until 4,096 newer previews replaced it. The registry now keeps a fingerprint of each issued item, not the items. Apply checks the plan it is handed against that record. Fingerprints older than 24 hours are dropped when the next preview is issued. Waiting fingerprints are capped at 400,000 (about 40 MB), and the newest preview is not dropped for that cap. Mythos retested this on `ebf62ef`: 24 abandoned previews of 2,000 files added 4.8 MB (203 KB each), down from 2.3 MB each. The security suite on that engine was 123 tests in 28 suites, all passing. This changelog did not repeat that run. This is not a published release.
+
+### Changed
+
+- The first full local check, `scripts/check.sh`, passed on commit `7c48584` (tag `release-gate-green-1`): 21 of 21 checks, including core 118/118, safety 110/110, security 123/123, app-model probes 13/13, and a 100,000-file soak that planned and restored every file. Live heap after each cycle was 15.5, 24.6, and 33.8 MB. The check's own last line says a pass is not permission to distribute. The owner has not signed off, and nobody has used the app on real folders. This checkout is still not a published release.
