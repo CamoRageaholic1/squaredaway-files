@@ -14,9 +14,9 @@ public enum RuleValidationLimits {
     public static let maximumDays = 100_000
     /// Inline rename, drag and drop, Move to Trash: items in one manual preview.
     public static let maximumManualOperations = 10_000
-    /// Time budget for one regex match against one name (SR-G1).
+    /// CPU-time budget for one regex match against one name (SR-G1; CPU, not wall clock: SEC-041).
     public static let regexMatchBudget: TimeInterval = 0.01
-    /// Time budget for all regex matching in one plan (SR-G1).
+    /// CPU-time budget for all regex matching in one plan (SR-G1).
     public static let regexPlanBudget: TimeInterval = 2
 }
 
@@ -160,9 +160,9 @@ struct CompiledRule: @unchecked Sendable {   // NSRegularExpression is immutable
         case .glob(let glob):
             return glob.matches(item.name)
         case .regex(let regex):
-            let start = Date()
-            let hit = RegexGuard.firstMatch(regex, in: item.name)
-            budget.spent += Date().timeIntervalSince(start)
+            var used: TimeInterval = 0
+            let hit = RegexGuard.firstMatch(regex, in: item.name, spent: &used)
+            budget.spent += used
             guard let hit else {
                 throw RuleValidator.fail(rule, "the regular expression took too long on \"\(item.name)\"; simplify it")
             }
@@ -189,16 +189,29 @@ enum RegexGuard {
     static let matchBudget = RuleValidationLimits.regexMatchBudget
     static let probeBudget: TimeInterval = 0.01
 
-    /// nil when the match ran out of time.
-    static func firstMatch(_ regex: NSRegularExpression, in text: String, budget: TimeInterval = matchBudget) -> Bool? {
-        let start = Date()
+    /// CPU time this thread has used, in seconds. Budgets count the matcher's own work, not wall-clock
+    /// time, so a busy machine never makes a harmless rule run out of time (SEC-041).
+    static func threadCPUTime() -> TimeInterval {
+        TimeInterval(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000_000
+    }
+
+    /// nil when the match used up its CPU budget. `spent` receives the CPU time the match used.
+    static func firstMatch(_ regex: NSRegularExpression, in text: String, budget: TimeInterval = matchBudget,
+                           spent: inout TimeInterval) -> Bool? {
+        let start = threadCPUTime()
         var found = false
         var timedOut = false
         regex.enumerateMatches(in: text, options: [.reportProgress], range: NSRange(text.startIndex..., in: text)) { match, _, stop in
             if match != nil { found = true; stop.pointee = true; return }
-            if Date().timeIntervalSince(start) > budget { timedOut = true; stop.pointee = true }
+            if threadCPUTime() - start > budget { timedOut = true; stop.pointee = true }
         }
+        spent = threadCPUTime() - start
         return found ? true : (timedOut ? nil : false)
+    }
+
+    static func firstMatch(_ regex: NSRegularExpression, in text: String, budget: TimeInterval = matchBudget) -> Bool? {
+        var ignored: TimeInterval = 0
+        return firstMatch(regex, in: text, budget: budget, spent: &ignored)
     }
 
     /// Runs of each literal character in the pattern (plus a few common ones), ending in a character
