@@ -63,6 +63,25 @@ enum Recovery {
         }
     }
 
+    /// An undo step interrupted mid-way: back at the original location means it finished (undone); still
+    /// where the run left it means it never ran (done, so undo can try again); anything else is unproven.
+    static func settleUndo(_ e: OperationLog.Entry) -> OperationLog.State {
+        func isOurs(_ path: String?) -> Bool {
+            guard let path, let now = FileIdentity.of(Paths.standardized(path)) else { return false }
+            if let r = e.resultIdentity, now.device == r.device, now.inode == r.fileID { return true }
+            if let o = e.original, now.isSameItem(o) { return true }
+            return false
+        }
+        if e.kind == "addTag" {
+            guard isOurs(e.fromPath), let tag = e.tag else { return .needsRecovery }
+            let present = TagStore.names(Paths.standardized(e.fromPath)).contains { $0.caseInsensitiveCompare(tag) == .orderedSame }
+            return present ? .done : .undone
+        }
+        if isOurs(e.fromPath) { return .undone }
+        if isOurs(e.toPath) || isOurs(e.sourceTrashPath) { return .done }
+        return .needsRecovery
+    }
+
     /// The Trash assigns its own name on a collision, so the item is found by identity, not by name.
     static func findInTrash(_ original: FileIdentity, near path: String) -> String? {
         guard let trash = try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask,

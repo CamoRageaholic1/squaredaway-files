@@ -30,6 +30,8 @@ public struct PlanApplier: PlanApplying {
                                toPath: item.op.destination.map { Paths.standardized($0) }, tag: item.op.tag,
                                state: .pending, crossVolume: false)
         }
+        // Anything an earlier, interrupted run left half-done is settled before this run changes anything.
+        try await log.recoverInterrupted()
         // Invariant 7: the whole intent is durable before the first change. If this fails, nothing changed.
         try await log.beginRun(id: runID, date: Date(), ruleSetName: issued.name, entries: entries)
 

@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 
 /// The durable record behind apply and undo (invariant 7). A run and every intended step are written
 /// before the first change; each step is marked started (with the item's identity and any temporary
@@ -8,7 +9,7 @@ import Foundation
 actor OperationLog {
     static let schemaVersion = 1
 
-    enum State: String { case pending, started, done, skipped, failed, undone, needsRecovery }
+    enum State: String { case pending, started, done, skipped, failed, undone, undoing, needsRecovery }
 
     struct Entry: Sendable {
         var id: UUID
@@ -42,7 +43,7 @@ actor OperationLog {
             case .undone: outcome = .undone
             case .failed: outcome = .failed
             case .skipped: outcome = .skipped
-            case .pending, .started: outcome = .pending
+            case .pending, .started, .undoing: outcome = .pending
             case .needsRecovery: outcome = .needsRecovery
             }
             return OperationEntry(id: id, kind: kind, fromPath: fromPath, toPath: toPath, tag: tag, outcome: outcome,
@@ -93,41 +94,17 @@ actor OperationLog {
     private func database() throws -> SQLiteDatabase {
         if let db { return db }
         do {
-            let fm = FileManager.default
-            try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            guard chmod(folder.path, 0o700) == 0 else { throw FileOps.Failure("cannot protect \(folder.path)") }
-            let path = folder.appendingPathComponent("operations.sqlite").path
-            // Create the file 0600 before SQLite does; its -wal and -shm files inherit the mode.
-            let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
-            guard fd >= 0 else { throw FileOps.Failure("cannot open \(path): \(FileOps.errnoText())") }
-            fchmod(fd, 0o600)
-            close(fd)
-            let db = try SQLiteDatabase(path: path)
-            try db.execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
-            let version = Int(try db.rows("PRAGMA user_version").first?.first?.int ?? 0)
-            guard version <= Self.schemaVersion else {
-                throw FileOps.Failure("the operation log was written by a newer version of Arbor (schema \(version))")
-            }
-            if version == 0 {
-                try db.transaction {
-                    try db.execute("""
-                        CREATE TABLE runs (
-                          seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, date REAL NOT NULL,
-                          rule_set_name TEXT NOT NULL, state TEXT NOT NULL, completion TEXT NOT NULL,
-                          owner_pid INTEGER NOT NULL, owner_token TEXT NOT NULL, is_undone INTEGER NOT NULL DEFAULT 0);
-                        CREATE TABLE entries (
-                          id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), position INTEGER NOT NULL,
-                          kind TEXT NOT NULL, from_path TEXT NOT NULL, to_path TEXT, tag TEXT, state TEXT NOT NULL,
-                          message TEXT, device INTEGER, inode INTEGER, result_identity TEXT, temp_path TEXT,
-                          copy_inode INTEGER, source_trash_path TEXT, cross_volume INTEGER NOT NULL DEFAULT 0,
-                          tag_was_present INTEGER);
-                        CREATE INDEX entries_by_run ON entries(run_id, position);
-                        CREATE TABLE created_folders (
-                          run_id TEXT NOT NULL REFERENCES runs(id), position INTEGER NOT NULL, path TEXT NOT NULL,
-                          device INTEGER NOT NULL, inode INTEGER NOT NULL);
-                        PRAGMA user_version=\(Self.schemaVersion);
-                        """)
-                }
+            try Self.ensurePrivateFolder(folder.deletingLastPathComponent().path, mayAlreadyExist: true)
+            try Self.ensurePrivateFolder(folder.path, mayAlreadyExist: true)
+            // SQLITE_OPEN_NOFOLLOW refuses a link anywhere in the path (/var is one), so open the real location.
+            let path = Paths.join(Paths.canonicalFolder(folder.path), "operations.sqlite")
+            try Self.ensurePrivateFile(path)
+            let db: SQLiteDatabase
+            do {
+                db = try SQLiteDatabase(path: path)
+                try Self.configure(db)
+            } catch let e as SQLiteDatabase.Failure where e.isDamaged {
+                throw ArborError.operationLog(reason: Self.setAside(path))
             }
             self.db = db
             return db
@@ -136,6 +113,77 @@ actor OperationLog {
         } catch {
             throw ArborError.operationLog(reason: error.localizedDescription)
         }
+    }
+
+    /// SR-D3..D5: durable on power loss, refuses newer schemas, checks integrity before any use.
+    private static func configure(_ db: SQLiteDatabase) throws {
+        let mode = try db.rows("PRAGMA journal_mode=WAL").first?.first?.text   // arbor:sql-literal-ok
+        guard mode?.lowercased() == "wal" else { throw FileOps.Failure("the log could not switch to WAL (got \(mode ?? "nothing"))") }
+        // On macOS fsync does not flush the drive cache; without fullfsync a power cut can lose a "durable" intent.
+        try db.execute("""
+            PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON;
+            PRAGMA foreign_keys=ON; PRAGMA cell_size_check=ON; PRAGMA trusted_schema=OFF;
+            """)
+        let check = try db.rows("PRAGMA quick_check").first?.first?.text   // arbor:sql-literal-ok
+        guard check == "ok" else { throw SQLiteDatabase.Failure(message: "quick_check: \(check ?? "no answer")", code: SQLITE_CORRUPT) }
+        let version = Int(try db.rows("PRAGMA user_version").first?.first?.int ?? 0)   // arbor:sql-literal-ok
+        guard version <= schemaVersion else {
+            throw ArborError.operationLog(reason: "the operation log was written by a newer version of Arbor (schema \(version)); nothing will be changed until that version is used")
+        }
+        if version == 0 { try db.transaction { try db.execute(schema) } }
+    }
+
+    private static let schema = """
+        CREATE TABLE runs (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, date REAL NOT NULL,
+          rule_set_name TEXT NOT NULL, state TEXT NOT NULL, completion TEXT NOT NULL,
+          owner_pid INTEGER NOT NULL, owner_token TEXT NOT NULL, is_undone INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE entries (
+          id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), position INTEGER NOT NULL,
+          kind TEXT NOT NULL, from_path TEXT NOT NULL, to_path TEXT, tag TEXT, state TEXT NOT NULL,
+          message TEXT, device INTEGER, inode INTEGER, result_identity TEXT, temp_path TEXT,
+          copy_inode INTEGER, source_trash_path TEXT, cross_volume INTEGER NOT NULL DEFAULT 0,
+          tag_was_present INTEGER);
+        CREATE INDEX entries_by_run ON entries(run_id, position);
+        CREATE TABLE created_folders (
+          run_id TEXT NOT NULL REFERENCES runs(id), position INTEGER NOT NULL, path TEXT NOT NULL,
+          device INTEGER NOT NULL, inode INTEGER NOT NULL);
+        PRAGMA user_version=1;
+        """
+
+    /// SR-D1: a real folder (not a link) owned by this user and closed to everyone else.
+    static func ensurePrivateFolder(_ path: String, mayAlreadyExist: Bool) throws {
+        if mkdir(path, 0o700) == 0 { chmod(path, 0o700); return }
+        guard errno == EEXIST, mayAlreadyExist else { throw FileOps.Failure("cannot create \(path): \(FileOps.errnoText())") }
+        var st = stat()
+        guard lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR else { throw FileOps.Failure("\(path) is not a folder") }
+        guard st.st_uid == getuid() else { throw FileOps.Failure("\(path) belongs to another user") }
+        guard st.st_mode & 0o022 == 0 else { throw FileOps.Failure("\(path) can be written by other users") }
+    }
+
+    /// SR-D2: the database file is created 0600 before SQLite opens it; its -wal and -shm inherit that.
+    private static func ensurePrivateFile(_ path: String) throws {
+        var fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        if fd < 0, errno == EEXIST { fd = open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC) }
+        guard fd >= 0 else { throw FileOps.Failure("cannot open \(path): \(FileOps.errnoText())") }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_uid == getuid() else {
+            throw FileOps.Failure("\(path) is not a private regular file")
+        }
+        fchmod(fd, 0o600)
+    }
+
+    /// SR-D5: a damaged journal is moved aside, never deleted. Nothing changes on this call; the next one
+    /// starts a fresh journal, and the message says where the old one went.
+    private static func setAside(_ path: String) -> String {
+        let stamp = Int(Date().timeIntervalSince1970)
+        let aside = (path as NSString).deletingLastPathComponent + "/journal.corrupt-\(stamp).sqlite"
+        let moved = renamex_np(path, aside, UInt32(RENAME_EXCL)) == 0
+        for suffix in ["-wal", "-shm"] { _ = renamex_np(path + suffix, aside + suffix, UInt32(RENAME_EXCL)) }
+        return moved
+            ? "the operation log was damaged; it was kept as \(aside) and a new one starts with the next run. Nothing was changed."
+            : "the operation log is damaged and could not be set aside. Nothing was changed."
     }
 
     private func write(_ body: (SQLiteDatabase) throws -> Void) throws {
@@ -216,7 +264,12 @@ actor OperationLog {
     // MARK: undo
 
     func markUndone(_ id: UUID) throws {
-        try write { db in try db.run("UPDATE entries SET state='undone' WHERE id=? AND state='done'", [.text(id.uuidString)]) }
+        try write { db in try db.run("UPDATE entries SET state='undone' WHERE id=? AND state IN ('done','undoing')", [.text(id.uuidString)]) }
+    }
+
+    /// An undo step that could not run: the entry stays done, so a later undo can try again.
+    func markUndoAbandoned(_ id: UUID) throws {
+        try write { db in try db.run("UPDATE entries SET state='done' WHERE id=? AND state='undoing'", [.text(id.uuidString)]) }
     }
 
     func markRunUndone(_ id: UUID) throws {
@@ -234,12 +287,12 @@ actor OperationLog {
     // MARK: reading
 
     func run(id: UUID) throws -> Run? {
-        try reconcileInterruptedRuns()
+        try recoverIfIdle()
         return try loadRun(id: id)
     }
 
     func recentRuns(limit: Int) throws -> [Run] {
-        try reconcileInterruptedRuns()
+        try recoverIfIdle()
         let ids = try database().rows("SELECT id FROM runs ORDER BY seq DESC LIMIT ?", [.int(Int64(max(0, limit)))])
         return try ids.compactMap { $0[0].text.flatMap(UUID.init(uuidString:)) }.compactMap { try loadRun(id: $0) }
     }
@@ -279,21 +332,22 @@ actor OperationLog {
 
     // MARK: recovery
 
-    /// A run still marked running whose process is gone was interrupted (crash, kill, power loss). Each
-    /// started step is settled by looking at the disk, pending steps become skipped, and the run is closed
-    /// as cancelled, or needsRecovery when a step's state cannot be proven, so undo sees what happened.
-    private func reconcileInterruptedRuns() throws {
+    /// Readers settle interrupted work only when no run is in progress anywhere (the lease is free).
+    private func recoverIfIdle() throws {
+        guard let lease = try MutationLease.tryAcquire(in: folder) else { return }
+        defer { lease.release() }
+        try recoverInterrupted()
+    }
+
+    /// SR-D8 / SEC-021. Call holding the run lease, before any new change. While the lease is held no
+    /// other process or engine is mid-run (the kernel drops a dead process's flock), so every run still
+    /// marked running was interrupted, whatever its PID. Started steps are settled from the disk, pending
+    /// ones become skipped, interrupted undo steps are settled the same way; the run closes as cancelled,
+    /// or needsRecovery when a step's state cannot be proven.
+    func recoverInterrupted() throws {
         let db = try database()
-        let running = try db.rows("SELECT id, owner_pid, owner_token FROM runs WHERE state='running'")
-        for row in running {
-            guard let id = row[0].text.flatMap(UUID.init(uuidString:)) else { continue }
-            let pid = Int32(row[1].int ?? 0), token = row[2].text ?? ""
-            if token == Self.processToken {
-                if Self.isActive(id) { continue }
-            } else if kill(pid, 0) == 0 || errno == EPERM {
-                continue   // another live process (a second app instance) still owns it
-            }
-            guard let run = try loadRun(id: id) else { continue }
+        for row in try db.rows("SELECT id FROM runs WHERE state='running'") {
+            guard let id = row[0].text.flatMap(UUID.init(uuidString:)), !Self.isActive(id), let run = try loadRun(id: id) else { continue }
             var unproven = false
             for entry in run.entries where entry.state == .pending || entry.state == .started {
                 let settled = entry.state == .pending
@@ -305,5 +359,18 @@ actor OperationLog {
             }
             try finishRun(id, completion: unproven ? .needsRecovery : .cancelled)
         }
+        for row in try db.rows("SELECT run_id, id FROM entries WHERE state='undoing'") {
+            guard let runID = row[0].text.flatMap(UUID.init(uuidString:)), let entryID = row[1].text,
+                  let entry = try loadRun(id: runID)?.entries.first(where: { $0.id.uuidString == entryID }) else { continue }
+            let state = Recovery.settleUndo(entry)
+            try write { db in
+                try db.run("UPDATE entries SET state=? WHERE id=?", [.text(state.rawValue), .text(entryID)])
+            }
+        }
+    }
+
+    /// SEC-025: recorded before an undo step touches the disk, so an interrupted undo resumes correctly.
+    func markUndoing(_ id: UUID) throws {
+        try write { db in try db.run("UPDATE entries SET state='undoing' WHERE id=? AND state='done'", [.text(id.uuidString)]) }
     }
 }

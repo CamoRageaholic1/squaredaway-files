@@ -13,8 +13,8 @@ final class MutationLease: @unchecked Sendable {
 
     static func acquire(in folder: URL) throws -> MutationLease {
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
+            try OperationLog.ensurePrivateFolder(folder.deletingLastPathComponent().path, mayAlreadyExist: true)
+            try OperationLog.ensurePrivateFolder(folder.path, mayAlreadyExist: true)
         } catch {
             throw ArborError.operationLog(reason: error.localizedDescription)
         }
@@ -28,6 +28,11 @@ final class MutationLease: @unchecked Sendable {
             throw busy ? ArborError.busy : ArborError.operationLog(reason: "the run lock failed: \(reason)")
         }
         return MutationLease(fd: fd)
+    }
+
+    /// nil when another run holds the lease.
+    static func tryAcquire(in folder: URL) throws -> MutationLease? {
+        do { return try acquire(in: folder) } catch ArborError.busy { return nil }
     }
 
     func release() {

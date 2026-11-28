@@ -29,6 +29,7 @@ public struct OperationUndoer: OperationUndoing {
     public func undo(_ run: OperationRun) async throws -> UndoReport {
         let lease = try MutationLease.acquire(in: log.folder)
         defer { lease.release() }
+        try await log.recoverInterrupted()
         guard let stored = try await log.run(id: run.id) else { throw ArborError.runNotFound(run.id) }
         guard stored.isFinished else { throw ArborError.busy }
 
@@ -38,14 +39,18 @@ public struct OperationUndoer: OperationUndoing {
         for entry in stored.entries.reversed() {
             switch entry.state {
             case .done:
+                // The intent to undo this step is durable before the step touches the disk (SEC-025).
+                try await log.markUndoing(entry.id)
                 do {
                     try await reverse(entry, gate: gate)
                     try await log.markUndone(entry.id)
                     restored += 1
                 } catch let error as ArborError {
                     if case .operationLog = error { throw error }
+                    try await log.markUndoAbandoned(entry.id)
                     skipped.append(Self.skipped(entry, error.localizedDescription))
                 } catch {
+                    try await log.markUndoAbandoned(entry.id)
                     skipped.append(Self.skipped(entry, error.localizedDescription))
                 }
             case .needsRecovery:

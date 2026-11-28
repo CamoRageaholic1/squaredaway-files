@@ -15,31 +15,39 @@ final class SQLiteDatabase {
 
     struct Failure: Error, LocalizedError {
         let message: String
+        var code: Int32 = 0
         var errorDescription: String? { message }
+        /// The file is not a usable database (damaged, or something else entirely).
+        var isDamaged: Bool { code == SQLITE_CORRUPT || code == SQLITE_NOTADB }
     }
 
     private var handle: OpaquePointer?
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     init(path: String) throws {
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
-        guard sqlite3_open_v2(path, &handle, flags, nil) == SQLITE_OK else {
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW | SQLITE_OPEN_FULLMUTEX
+        let rc = sqlite3_open_v2(path, &handle, flags, nil)
+        guard rc == SQLITE_OK else {
             let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "cannot open"
             sqlite3_close(handle)
             handle = nil
-            throw Failure(message: message)
+            throw Failure(message: message, code: rc)
         }
+        sqlite3_extended_result_codes(handle, 0)
+        // Extension loading is compiled out of the system SQLite (no sqlite3_enable_load_extension), so it cannot be turned on.
         sqlite3_busy_timeout(handle, 5_000)
     }
 
     deinit { sqlite3_close(handle) }
 
+    /// Constant SQL only (schema, pragmas, BEGIN/COMMIT). Values always go through `rows` with bindings.
     func execute(_ sql: String) throws {
         var error: UnsafeMutablePointer<CChar>?
-        guard sqlite3_exec(handle, sql, nil, nil, &error) == SQLITE_OK else {
+        let rc = sqlite3_exec(handle, sql, nil, nil, &error) // arbor:sql-literal-ok
+        guard rc == SQLITE_OK else {
             let message = error.map { String(cString: $0) } ?? "unknown error"
             sqlite3_free(error)
-            throw Failure(message: message)
+            throw Failure(message: message, code: rc)
         }
     }
 
@@ -49,7 +57,8 @@ final class SQLiteDatabase {
 
     func rows(_ sql: String, _ args: [Value] = []) throws -> [[Value]] {
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else { throw lastError() }
+        let prepared = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
+        guard prepared == SQLITE_OK else { throw lastError(prepared) }
         defer { sqlite3_finalize(statement) }
         for (i, arg) in args.enumerated() {
             let index = Int32(i + 1)
@@ -60,13 +69,13 @@ final class SQLiteDatabase {
             case .text(let v): rc = sqlite3_bind_text(statement, index, v, -1, SQLiteDatabase.transient)
             case .null: rc = sqlite3_bind_null(statement, index)
             }
-            guard rc == SQLITE_OK else { throw lastError() }
+            guard rc == SQLITE_OK else { throw lastError(rc) }
         }
         var result: [[Value]] = []
         while true {
             let rc = sqlite3_step(statement)
             if rc == SQLITE_DONE { break }
-            guard rc == SQLITE_ROW else { throw lastError() }
+            guard rc == SQLITE_ROW else { throw lastError(rc) }
             var row: [Value] = []
             for column in 0..<sqlite3_column_count(statement) {
                 switch sqlite3_column_type(statement, column) {
@@ -93,8 +102,8 @@ final class SQLiteDatabase {
         }
     }
 
-    private func lastError() -> Failure {
-        Failure(message: handle.map { String(cString: sqlite3_errmsg($0)) } ?? "no database")
+    private func lastError(_ rc: Int32) -> Failure {
+        Failure(message: handle.map { String(cString: sqlite3_errmsg($0)) } ?? "no database", code: rc)
     }
 }
 
