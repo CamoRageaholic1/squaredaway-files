@@ -10,10 +10,13 @@
 # generated @main that calls Swift Testing's own SwiftPM entry point, and the binary runs. The runner
 # accepts the usual `swift test` flags: --filter, --skip, --no-parallel, --verbose, --xunit-output.
 # Must run outside any sandbox that blocks xcrun's cache directory.
+# Each run builds into its own folder, so several panes can run tests at the same time.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-OUT=.build/local/test; mkdir -p $OUT
+mkdir -p .build/local/test
+OUT=$(mktemp -d .build/local/test/run.XXXXXX)
+trap 'rm -rf "$OUT"' EXIT
 T=arm64-apple-macosx14.0
 CLT=/Library/Developer/CommandLineTools
 FW=$CLT/Library/Developer/Frameworks
