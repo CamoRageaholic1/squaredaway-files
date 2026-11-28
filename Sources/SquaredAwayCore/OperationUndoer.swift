@@ -98,17 +98,22 @@ public struct OperationUndoer: OperationUndoing {
     /// sentence the user sees when the entry cannot be put back right now.
     static func reversal(of entry: OperationLog.Entry, gate: SafetyGate) throws -> Reversal {
         let mover = Mover(gate: gate)
+        // SEC-050: every recorded path is asked "inside the added folders?" before anything looks at the
+        // item there, so a tampered journal gets the same answer whether or not something exists outside.
+        try requireInside(entry.fromPath, gate: gate, destination: entry.kind != "addTag")
         switch entry.kind {
         case "move", "rename":
-            if entry.crossVolume { return try crossVolumeReversal(entry, mover: mover) }
+            if entry.crossVolume { return try crossVolumeReversal(entry, mover: mover, gate: gate) }
             guard let toPath = entry.toPath else { throw Skip("The record has no destination.") }
+            try requireInside(toPath, gate: gate, destination: false)
             let current = try located(toPath, as: entry.resultIdentity, or: entry.original, what: "moved there")
             try mover.preflight(from: toPath, to: entry.fromPath, expected: current, source: .granted)
             return .move(from: toPath, to: entry.fromPath, expected: current, source: .granted, thenTrashCopy: false)
 
         case "trash":
             guard let original = entry.original else { throw Skip("The record has no identity for this item.") }
-            let location = entry.toPath.flatMap { FileIdentity.of(Paths.standardized($0))?.isSameItem(original) == true ? $0 : nil }
+            // The recorded Trash place is looked at only if it is directly in a Trash folder.
+            let location = entry.toPath.flatMap { isInTrash($0) && FileIdentity.of(Paths.standardized($0))?.isSameItem(original) == true ? $0 : nil }
                 ?? Recovery.findInTrash(original, near: entry.fromPath)
             guard let location, let current = FileIdentity.of(Paths.standardized(location)), current.isSameItem(original) else {
                 throw Skip("It is no longer in the Trash.")
@@ -122,11 +127,7 @@ public struct OperationUndoer: OperationUndoing {
             }
             let path = Paths.standardized(entry.fromPath)
             let current = try located(path, as: entry.resultIdentity, or: entry.original, what: "tagged")
-            let real = Paths.canonicalItem(path)
-            guard gate.isGranted(canonical: real), !ProtectedPaths.isProtectedItem(real) else {
-                throw Skip("It is outside the folders you added.")
-            }
-            return .removeTag(tag, real: real, expected: current)
+            return .removeTag(tag, real: Paths.canonicalItem(path), expected: current)
 
         default:
             throw Skip("A \"\(entry.kind)\" record cannot be undone by this version.")
@@ -134,9 +135,10 @@ public struct OperationUndoer: OperationUndoing {
     }
 
     /// Cross-volume: the verified copy is at `toPath`, the original was sent to the Trash on its own volume.
-    private static func crossVolumeReversal(_ entry: OperationLog.Entry, mover: Mover) throws -> Reversal {
+    private static func crossVolumeReversal(_ entry: OperationLog.Entry, mover: Mover, gate: SafetyGate) throws -> Reversal {
         guard let original = entry.original else { throw Skip("The record has no identity for the original.") }
-        if let trashed = entry.sourceTrashPath, let t = FileIdentity.of(Paths.standardized(trashed)), t.isSameItem(original) {
+        if let trashed = entry.sourceTrashPath, isInTrash(trashed),
+           let t = FileIdentity.of(Paths.standardized(trashed)), t.isSameItem(original) {
             try mover.preflight(from: trashed, to: entry.fromPath, expected: t, source: .trash)
             return .move(from: trashed, to: entry.fromPath, expected: t, source: .trash, thenTrashCopy: true)
         }
@@ -144,9 +146,24 @@ public struct OperationUndoer: OperationUndoing {
             return .trashCopy
         }
         guard let toPath = entry.toPath else { throw Skip("The record has no destination.") }
+        try requireInside(toPath, gate: gate, destination: false)
         let copy = try located(toPath, as: entry.resultIdentity, or: nil, what: "copied there")
         try mover.preflight(from: toPath, to: entry.fromPath, expected: copy, source: .granted)
         return .move(from: toPath, to: entry.fromPath, expected: copy, source: .granted, thenTrashCopy: false)
+    }
+
+    /// Containment of a recorded path, decided from the path alone: its canonical parent (resolved the way
+    /// the kernel would) and its last name, byte-wise, against the added folders and the protected places.
+    /// Nothing at the path itself is looked at, so the answer does not depend on whether anything is there.
+    private static func requireInside(_ path: String, gate: SafetyGate, destination: Bool) throws {
+        let real = Paths.canonicalItem(Paths.standardized(path))
+        let protected = destination ? ProtectedPaths.isProtectedDestination(real) : ProtectedPaths.isProtectedItem(real)
+        guard gate.isGranted(canonical: real), !protected else { throw Skip("It is outside the folders you added.") }
+    }
+
+    /// The Trash exception, also from the path alone: directly inside the Trash folder of its own volume.
+    private static func isInTrash(_ path: String) -> Bool {
+        Mover.isDirectlyInTrash(Paths.canonicalItem(Paths.standardized(path)))
     }
 
     /// Carries out a checked reversal. The mover checks again right before each syscall.

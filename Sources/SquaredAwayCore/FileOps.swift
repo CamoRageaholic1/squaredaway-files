@@ -265,10 +265,11 @@ struct Mover {
     /// `expected` is the identity the caller verified; `source` says where the source may be (undo's
     /// source may sit in the Trash and is vouched for by its recorded identity instead.
     /// The item sits at the top level of the Trash folder of its own volume (canonical, byte-wise).
+    /// The volume is taken from the parent folder, so the item itself is never looked at (SEC-050).
     static func isDirectlyInTrash(_ canonicalPath: String) -> Bool {
         autoreleasepool {
             guard let trash = try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask,
-                                                           appropriateFor: URL(fileURLWithPath: canonicalPath), create: false)
+                                                           appropriateFor: URL(fileURLWithPath: Paths.parent(canonicalPath)), create: false)
             else { return false }
             return Paths.sameKey(Paths.parent(canonicalPath), Paths.canonicalFolder(trash.path))
         }
