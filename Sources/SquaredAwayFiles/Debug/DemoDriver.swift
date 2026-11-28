@@ -120,6 +120,9 @@ enum DemoDriver {
                     snapView(view, size: size, to: dir.appendingPathComponent(arg == "about" ? "about.png" : "view-\(arg).png"))
                 case "maketree": smokeRoot = await makeSmokeTree(model: model)
                 case "smokerules": await saveSmokeRules(model: model)
+                case "trashrules":   // one rule: a file whose name contains the argument goes to the Trash (sandbox Trash undo check)
+                    model.saveRuleSet(RuleSet(name: "Trash probe", rules: [Rule(name: "Trash it", conditions: [.nameContains(arg)], action: .moveToTrash)]))
+                    try? await Task.sleep(nanoseconds: 500_000_000)
                 case "mutate":      // change the temp tree behind an open preview (never outside it)
                     if let r = smokeRoot {
                         try? FileManager.default.moveItem(at: r.appendingPathComponent("a.pdf"), to: r.appendingPathComponent("a-moved.pdf"))

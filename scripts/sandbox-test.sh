@@ -80,6 +80,21 @@ grep -q "addroot $OUTSIDE refused" "$WORK/l3.out" && ok "adding a never-granted 
 [[ "$(cat "$OUTSIDE/private.txt")" == secret ]] && ok "the ungranted folder was not touched" || bad "ungranted file changed"
 grep -q "scan /private/etc refused" "$WORK/l3.out" && ok "a system folder is refused" || bad "the sandbox let the app read /private/etc"
 
+print -r -- "--- launch 4 and 5: a Move to Trash step, applied and then undone in the sandboxed app (its Trash is the real one)"
+# ONE tiny file with an unmistakable name passes through the user's real Trash. If undo does not bring it back it is
+# LEFT in the Trash and named here; this script never deletes anything from the Trash.
+TNAME="SquaredAwaySandboxTrashProbe-$(date +%Y-%m-%d).txt"
+TTREE="$WORK/trashtree"; mkdir -p "$TTREE"
+print -n "probe" > "$TTREE/$TNAME"; print -n "keep" > "$TTREE/keep.txt"
+launch l4 "wait 4; trashrules $TNAME; preview; wait 4; apply; wait 5; quit" "$TTREE"
+[[ ! -e "$TTREE/$TNAME" && -e "$TTREE/keep.txt" && -e "$HOME/.Trash/$TNAME" ]] \
+  && ok "apply moved the probe file to the Trash and left the other file" || bad "Move to Trash did not behave in the sandbox"
+launch l5 "wait 4; roots; undo; wait 3; undorows; confirm; wait 4; quit"
+grep -E "demo: undo confirmation" "$WORK/l5.out" | cut -c1-200
+grep -q "can be put back 1 of 1, blocked 0" "$WORK/l5.out" && ok "the undo preview in the sandbox says the trashed file can be put back" || bad "the undo preview in the sandbox did not clear the Trash step"
+if [[ -e "$TTREE/$TNAME" && ! -e "$HOME/.Trash/$TNAME" ]]; then ok "undo brought the file back out of the Trash"
+else bad "undo did NOT bring $TNAME back; it is left in ~/.Trash (do not delete it from a script)"; fi
+
 print -r -- "--- what the sandbox logged for the app"
 log show --last 10m --predicate 'process == "SquaredAwayFilesSandboxTest" AND eventMessage CONTAINS[c] "deny"' --style compact 2>/dev/null | grep -v "^Timestamp" | sed -E 's/^[0-9-]+ [0-9:.+-]+ +//' | sort | uniq -c | sort -rn | head -12
 
