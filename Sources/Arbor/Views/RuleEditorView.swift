@@ -37,7 +37,11 @@ struct RuleEditorView: View {
                     .font(.title3)
                     .accessibilityLabel("Rule set name")
                 Spacer()
-                Text("First matching rule wins for each item.").foregroundStyle(.secondary).font(.callout)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("First matching rule wins for each item.")
+                    Text("Rules act on items directly inside a folder; subfolders are not searched.")
+                }
+                .foregroundStyle(.secondary).font(.callout)
             }
             .padding()
             Divider()

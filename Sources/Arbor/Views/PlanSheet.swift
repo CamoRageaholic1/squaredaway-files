@@ -66,6 +66,7 @@ private struct PreviewContent: View {
                 Text("Preview: \(session.title)").font(.title2.weight(.semibold))
                 HStack(spacing: 14) {
                     Text("in \(session.scope)").foregroundStyle(.secondary)
+                        .help("Rules act on items directly inside this folder. Subfolders are not searched.")
                     Label("\(session.applicableCount) will change", systemImage: "checkmark.circle")
                     if session.warningCount > 0 {
                         Label("\(session.warningCount) with warnings", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -78,7 +79,14 @@ private struct PreviewContent: View {
                 .accessibilityElement(children: .combine)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
+            .padding([.horizontal, .top])
+            .padding(.bottom, session.isRuleBased ? 2 : 12)
+            if session.isRuleBased {
+                Text("Rules act on items directly inside \(session.scope). Subfolders are not searched.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal).padding(.bottom, 10)
+            }
             if let reason = session.stale {
                 HStack(spacing: 10) {
                     Label("Out of date: \(reason) Make a fresh preview before applying.", systemImage: "exclamationmark.triangle.fill")

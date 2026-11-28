@@ -15,6 +15,9 @@ struct ContentView: View {
             InspectorView(model: model)
                 .navigationSplitViewColumnWidth(min: 240, ideal: 300)
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !model.restoreIssues.isEmpty { RestoreIssuesBanner(model: model) }
+        }
         .navigationTitle(model.selectedRoot?.lastPathComponent ?? AppInfo.name)
         .toolbar { toolbar }
         .sheet(item: $model.planSession) { _ in PlanSheet(model: model) }
@@ -58,6 +61,32 @@ struct ContentView: View {
                 .help("Reverse the last applied run")
                 .disabled(model.isBusy)
         }
+    }
+}
+
+/// Folders that were saved but could not be brought back at launch. Dismissible; nothing else changes.
+struct RestoreIssuesBanner: View {
+    let model: AppModel
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.restoreIssues.count == 1 ? "A saved folder could not be restored"
+                                                    : "\(model.restoreIssues.count) saved folders could not be restored")
+                    .font(.headline)
+                ForEach(model.restoreIssues, id: \.self) { issue in
+                    Text("\(issue.path.abbreviatedPath): \(issue.reason)").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Button("Dismiss") { model.dismissRestoreIssues() }
+                .accessibilityHint("Hides this message")
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.12))
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .contain)
     }
 }
 

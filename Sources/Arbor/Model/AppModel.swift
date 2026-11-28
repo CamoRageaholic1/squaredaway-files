@@ -41,6 +41,7 @@ struct PlanSession: Identifiable {
     var warningCount: Int { plan.items.filter { !$0.isBlocked && !$0.issues.isEmpty }.count }
     var isPreview: Bool { if case .preview = phase { return true } else { return false } }
     var isStale: Bool { stale != nil }
+    var isRuleBased: Bool { if case .rules = source { return true } else { return false } }
 
     /// What the preview promises, independent of ids: the operation, its issues, and the identity of the file it
     /// was planned against (so a different file at the same path counts as a change). Used to compare two
@@ -74,6 +75,8 @@ final class AppModel {
     let isDemoData: Bool
 
     var roots: [URL] = []
+    /// Saved folders the last launch could not bring back, with the reason. Shown in a dismissible banner.
+    var restoreIssues: [RootRestoreIssue] = []
     var selectedRoot: URL?
     var sidebarSelection: SidebarItem?
     var ruleSets: [RuleSet] = []
@@ -162,6 +165,7 @@ final class AppModel {
         started = true
         do {
             roots = try await engine.roots.restoreRoots()
+            restoreIssues = await engine.roots.lastRestoreIssues()
             ruleSets = try await engine.ruleSets.loadAll()
         } catch {
             alert = AlertInfo(title: "Could not restore folders", message: error.localizedDescription)
@@ -173,6 +177,8 @@ final class AppModel {
     /// Quit: stop new work, ask a running apply to stop, WAIT for apply and undo to reach a safe point, and only
     /// then give up folder access. Cancellation is cooperative, so this can take a moment; the app stays alive
     /// ("finishing") rather than pretending it has stopped.
+    func dismissRestoreIssues() { restoreIssues = [] }
+
     func shutdown() async {
         isShuttingDown = true
         cancelPendingRequest()
