@@ -40,7 +40,9 @@ struct UndoPreviewSafetyTests {
     private func previewThenUndo(_ f: SafetyFixture, _ e: SquaredAwayEngine, _ run: OperationRun,
                                  handing handed: OperationRun? = nil) async throws -> (UndoPreview, UndoReport) {
         let before = try await stored(e, run)
-        let undoable = before.entries.filter { $0.outcome == .done }.map(\.id)
+        // What undo reports on: done steps (it tries to put them back) and needs-recovery steps (it
+        // lists them as skipped with a reason). The preview must cover both, so the two always agree.
+        let undoable = before.entries.filter { $0.outcome == .done || $0.outcome == .needsRecovery }.map(\.id)
         let diskBefore = try observable(f)
 
         let preview = try await e.undoer.undoPreview(for: handed ?? run)
@@ -143,6 +145,39 @@ struct UndoPreviewSafetyTests {
             #expect(preview.entries.allSatisfy { entry in run.entries.contains { $0.id == entry.id } })
         }
         try await previewThenUndo(f, e, run, handing: invented)
+        await e.roots.stopAccessingAll()
+    }
+
+    /// A step the engine could not prove (needs recovery) is one undo leaves alone and reports. The
+    /// preview must say so before the user confirms, not leave it out. The journal state is seeded
+    /// with the engine's own log calls, as in RecoveryReliabilityTests; only fixture files are used.
+    @Test func aNeedsRecoveryStepIsPreviewedAsBlockedWithAReason() async throws {
+        let f = try SafetyFixture()
+        let a = try f.file("a.txt", "A"); let b = try f.file("b.txt", "B")
+        let a2 = f.root.appendingPathComponent("a-moved.txt"), b2 = f.root.appendingPathComponent("b-moved.txt")
+        let originalA = try #require(FileIdentity.of(a.path)), originalB = try #require(FileIdentity.of(b.path))
+        let log = OperationLog(supportDirectory: f.support)
+        let runID = UUID(), idA = UUID(), idB = UUID()
+        try await log.beginRun(id: runID, date: Date(), ruleSetName: "Preview with an uncertain step", entries: [
+            OperationLog.Entry(id: idA, position: 0, kind: "rename", fromPath: a.path, toPath: a2.path, state: .pending, crossVolume: false),
+            OperationLog.Entry(id: idB, position: 1, kind: "rename", fromPath: b.path, toPath: b2.path, state: .pending, crossVolume: false),
+        ])
+        try await log.markStarted(idA, original: originalA)
+        try f.fm.moveItem(at: a, to: a2)     // the first step really happened
+        try await log.finish(idA, .done, result: FileSnapshot.of(a2.path))
+        try await log.markStarted(idB, original: originalB)
+        try await log.finish(idB, .needsRecovery, message: "The engine could not confirm this step.")
+        try await log.finishRun(runID, completion: .needsRecovery)
+
+        let e = try await f.live()
+        let run = try #require(try await e.undoer.recentRuns(limit: 5).first { $0.id == runID })
+        try #require(run.entries.contains { $0.id == idB && $0.outcome == .needsRecovery },
+                     "precondition: the second step is still needs-recovery when the engine reads the run")
+        let (preview, report) = try await previewThenUndo(f, e, run)
+        #expect(preview.entries.map(\.id) == [idB, idA])
+        #expect(Set(preview.blocked.keys) == [idB])
+        #expect(report.restored == 1)
+        #expect(try f.content(a) == "A" && f.content(b) == "B")
         await e.roots.stopAccessingAll()
     }
 
