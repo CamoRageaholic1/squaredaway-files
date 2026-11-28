@@ -198,15 +198,16 @@ final class SafetyDiskImage: @unchecked Sendable {
     let image: URL, mount: URL
     private var attached = false
 
-    init(megabytes: Int) throws {
-        (image, mount) = try Self.makeAttachedImage(megabytes: megabytes)
+    /// `caseSensitive`: format as "Case-sensitive APFS", where `Report.txt` and `report.txt` are two files.
+    init(megabytes: Int, caseSensitive: Bool = false) throws {
+        (image, mount) = try Self.makeAttachedImage(megabytes: megabytes, caseSensitive: caseSensitive)
         attached = true
     }
 
     /// Creates and mounts one image, trying up to three times with a fresh folder each time. On this
     /// Mac `hdiutil create` has hung for good inside newfs_apfs (seen 2026-11-28, twice), so every call
     /// has a time limit and a stuck one is stopped with everything it started.
-    private static func makeAttachedImage(megabytes: Int) throws -> (URL, URL) {
+    private static func makeAttachedImage(megabytes: Int, caseSensitive: Bool) throws -> (URL, URL) {
         guard let temp = ProcessInfo.processInfo.environment["SQUAREDAWAY_TEST_TEMP_ROOT"] else {
             throw FixtureError.missingWriteJail
         }
@@ -218,7 +219,8 @@ final class SafetyDiskImage: @unchecked Sendable {
             let mount = home.appendingPathComponent("mnt")
             do {
                 try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
-                try hdiutil(["create", "-quiet", "-size", "\(megabytes)m", "-fs", "APFS", "-volname", "SquaredAwaySafety",
+                try hdiutil(["create", "-quiet", "-size", "\(megabytes)m", "-fs", caseSensitive ? "Case-sensitive APFS" : "APFS",
+                             "-volname", "SquaredAwaySafety",
                              "-type", "SPARSE", image.path])
                 try hdiutil(["attach", "-quiet", "-nobrowse", "-noverify", "-noautoopen", "-mountpoint", mount.path, image.path])
                 return (image, mount)
