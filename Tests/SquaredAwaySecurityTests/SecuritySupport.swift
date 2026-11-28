@@ -320,6 +320,75 @@ func residentBytes() -> UInt64 {
     return kr == KERN_SUCCESS ? info.resident_size : 0
 }
 
+/// What macOS charges this process (phys_footprint: dirty and compressed pages, minus pages malloc marked reusable).
+/// It is the number Activity Monitor shows. Unlike resident size it does not fall when pages are compressed.
+func footprintBytes() -> UInt64 {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+    let kr = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+    }
+    return kr == KERN_SUCCESS ? info.phys_footprint : 0
+}
+
+/// Bytes allocated and not yet freed, summed over every malloc zone: the direct count of what the process still
+/// holds. Blind to free pages malloc keeps for reuse and to page compression.
+func liveHeapBytes() -> UInt64 {
+    var stats = malloc_statistics_t()
+    malloc_zone_statistics(nil, &stats)
+    return UInt64(stats.size_in_use)
+}
+
+/// Bytes malloc has taken from the system across all zones: what is in use plus free space it is keeping.
+func heapReservedBytes() -> UInt64 {
+    var stats = malloc_statistics_t()
+    malloc_zone_statistics(nil, &stats)
+    return UInt64(stats.size_allocated)
+}
+
+/// One entry per malloc zone: name, MB in use / MB reserved. Shows that the totals above cover every zone.
+func heapZones() -> String {
+    var addresses: UnsafeMutablePointer<vm_address_t>? = nil
+    var count: UInt32 = 0
+    guard malloc_get_all_zones(mach_task_self_, nil, &addresses, &count) == KERN_SUCCESS, let addresses else { return "zones unavailable" }
+    return (0..<Int(count)).compactMap { index -> String? in
+        guard let zone = UnsafeMutablePointer<malloc_zone_t>(bitPattern: addresses[index]) else { return nil }
+        var stats = malloc_statistics_t()
+        malloc_zone_statistics(zone, &stats)
+        let name = malloc_get_zone_name(zone).map { String(cString: $0) } ?? "unnamed"
+        return "\(name) \(stats.size_in_use >> 20)/\(stats.size_allocated >> 20)"
+    }.joined(separator: ", ")
+}
+
+/// Samples phys_footprint every 20 ms on its own thread; `take()` returns the highest value since the last take.
+final class FootprintPeak: @unchecked Sendable {
+    private let lock = NSLock()
+    private var peak: UInt64 = 0
+    private var running = true
+    private let finished = DispatchSemaphore(value: 0)
+
+    init() {
+        Thread { [self] in
+            while true {
+                let now = footprintBytes()
+                lock.lock(); if now > peak { peak = now }; let go = running; lock.unlock()
+                if !go { break }
+                usleep(20_000)
+            }
+            finished.signal()
+        }.start()
+    }
+
+    func take() -> UInt64 {
+        let now = footprintBytes()
+        lock.lock(); defer { lock.unlock() }
+        let result = max(peak, now); peak = 0
+        return result
+    }
+
+    func stop() { lock.lock(); running = false; lock.unlock(); finished.wait() }
+}
+
 /// Unbuffered marker line on stderr so a parent can time a kill.
 func childMark(_ text: String) { FileHandle.standardError.write(Data("SQUAREDAWAY_MARK \(text)\n".utf8)) }
 
