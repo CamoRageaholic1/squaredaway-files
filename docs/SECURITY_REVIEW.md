@@ -813,9 +813,25 @@ All retests ran inside the write jail against committed code (commit in the Stat
 - **The app's UI paths** beyond source reading: drag and drop, Quick Look and the preview sheet were not driven by
   me (Astra's app-model probes cover the plan-to-apply path).
 - **Folder contents during a folder move**: by contract only the top-level identity is validated.
+- **Both sanitizers on `6b0791a`**: not run yet. A run I had started was stopped for the fourth full check before
+  any test began. They were clean on `5f75484`, the commit before it.
+- **Check Again with a forged temporary path**: read, not run. Since `6b0791a` a stranded file is listed at its
+  journaled temporary name, and Check Again can record that place as where the item is. By reading, undo then still
+  asks "inside the added folders?" from the path alone before it looks at anything (`OperationUndoer.swift:120`),
+  so a forged temporary path outside the added folders is refused there. Check Again itself looks at the journaled
+  path before any containment question, which is the SEC-050 kind: it changes what is displayed, nothing on disk.
+  No test of mine drives this route yet; it is the next one I write.
+- **A killed copy of a link, and the instant between making a copy's top item and journaling it**: neither was
+  observed (see SEC-054).
+- **Names stored decomposed (HFS+) and attributes kept in `._` files (exFAT)** in the copy folder's contents check:
+  the second reader's remark, on the backlog; not tested by me.
 - Apple's frameworks and Quick Look generators: out of scope (`THREAT_MODEL.md`).
 
 ## Mistakes of mine this pass (so nobody repeats them)
+- At 11:35 I posted "running now" on the status board before reading the chief's newest line, which gave that slot
+  to another pane. Nothing had started and I corrected it within a minute. At 11:57 I started a sanitizer build a
+  minute before the quiet-tree order for the full check; I stopped it at once, before any test ran. With one build
+  or test allowed at a time, the board's last chief line is read immediately before taking the machine, not after.
 - A 10,000-level fixture hung the release check (quadratic `mkdirat`); now 1,500.
 - Two of my runs left fixture data in the owner's real `~/.Trash`: a second 256 MB `large*.bin` (the first came from
   the same test run by Opus), and empty `dest*` folders from the fuzz test. Fixed in a49db3d: any test whose passing
