@@ -108,6 +108,18 @@ import Testing
         #expect(try #require(last?.totalSize) < 1 << 20)
     }
 
+    @Test func hugeSparseFilesSaturateInsteadOfTrapping() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        for i in 0..<600 {
+            let fd = open(d.p("sparse-\(i)"), O_CREAT | O_WRONLY, 0o600)
+            #expect(ftruncate(fd, 16 << 50) == 0)
+            close(fd)
+        }
+        var last: FolderSummary?
+        for try await s in scanner.summarize(d.url) { last = s }
+        #expect(last?.isFinal == true && last?.itemCount == 600 && last?.totalSize == Int64.max)
+    }
+
     /// Independent of the engine: du-style sum of st_blocks.
     private func allocated(under path: String) -> Int64 {
         var total: Int64 = 0

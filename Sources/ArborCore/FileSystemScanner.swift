@@ -86,11 +86,11 @@ enum FolderWalker {
                 let dirPath = String(cString: pathPtr)
                 if ItemReader.isPackageFolder(path: dirPath, name: name) {
                     fts_set(fts, entry, FTS_SKIP)
-                    total += try PackageSize.allocatedBytes(dirPath)
+                    total = total.saturatingAdd(try PackageSize.allocatedBytes(dirPath))
                 }
             case FTS_F, FTS_DEFAULT:
                 count += 1
-                if let st = ent.fts_statp { total += Int64(st.pointee.st_size) }
+                if let st = ent.fts_statp { total = total.saturatingAdd(Int64(st.pointee.st_size)) }
             case FTS_SL, FTS_SLNONE:
                 count += 1
             default:
@@ -116,9 +116,19 @@ enum PackageSize {
         try FTSWalk.run(path) { _, entry, info, _ in
             guard info != FTS_DP, info != FTS_DNR, info != FTS_ERR, info != FTS_NS,
                   let st = entry.pointee.fts_statp else { return }
-            total += Int64(st.pointee.st_blocks) * 512
+            let (bytes, over) = Int64(st.pointee.st_blocks).multipliedReportingOverflow(by: 512)
+            total = total.saturatingAdd(over ? .max : bytes)
         }
         return total
+    }
+}
+
+extension Int64 {
+    /// Sizes are summed without trapping: sparse files can claim 16 PiB each, and a folder of them would
+    /// overflow Int64 and crash the app on every summary (SEC-008). The total pins at Int64.max instead.
+    func saturatingAdd(_ other: Int64) -> Int64 {
+        let (sum, over) = addingReportingOverflow(other)
+        return over ? (other < 0 ? .min : .max) : sum
     }
 }
 
