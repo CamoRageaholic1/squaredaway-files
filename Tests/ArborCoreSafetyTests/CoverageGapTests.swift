@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import ArborCore
@@ -74,6 +75,67 @@ struct CrossVolumeSafetyTests {
         let report = try await e.undoer.undo(run)
         #expect(report.restored == 1)
         #expect(try Data(contentsOf: source) == original)
+        #expect(!f.exists(destination))
+        await e.roots.stopAccessingAll()
+    }
+
+    /// A cross-volume move is a copy, so everything Finder shows must come across: resource fork,
+    /// access-control list, custom xattr, permissions and the modified date (age rules depend on it).
+    @Test func crossVolumeMoveKeepsResourceForkACLAndDates() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume); let e = try await f.live()
+        let (image, destinationRoot) = try destinationVolume()
+        defer { image.detach() }
+        let source = try f.file("legacy-\(UUID().uuidString).dat", "data fork")
+        func setAttribute(_ name: String, _ value: String) throws {
+            let data = Data(value.utf8)
+            try #require(data.withUnsafeBytes { setxattr(source.path, name, $0.baseAddress, $0.count, 0, XATTR_NOFOLLOW) } == 0)
+        }
+        func attribute(_ url: URL, _ name: String) -> String? {
+            let n = getxattr(url.path, name, nil, 0, 0, XATTR_NOFOLLOW)
+            guard n >= 0 else { return nil }
+            var data = Data(count: n)
+            _ = data.withUnsafeMutableBytes { getxattr(url.path, name, $0.baseAddress, n, 0, XATTR_NOFOLLOW) }
+            return String(decoding: data, as: UTF8.self)
+        }
+        func acl(_ url: URL) -> String? {
+            guard let list = acl_get_link_np(url.path, ACL_TYPE_EXTENDED) else { return nil }
+            defer { acl_free(UnsafeMutableRawPointer(list)) }
+            guard let text = acl_to_text(list, nil) else { return nil }
+            defer { acl_free(text) }
+            return String(cString: text)
+        }
+        try setAttribute("com.apple.ResourceFork", "resource fork bytes")
+        try setAttribute("com.arbor.safety-custom", "custom")
+        // An allow entry only: nothing here can stop the engine from trashing the fixture original.
+        let list = try #require(acl_from_text("!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow:read\n"))
+        defer { acl_free(UnsafeMutableRawPointer(list)) }
+        try #require(acl_set_link_np(source.path, ACL_TYPE_EXTENDED, list) == 0)
+        try #require(chmod(source.path, 0o640) == 0)
+        let old = Date(timeIntervalSince1970: 1_500_000_000)
+        try f.fm.setAttributes([.modificationDate: old], ofItemAtPath: source.path)
+        let wantedACL = try #require(acl(source))
+
+        try await e.roots.addRoot(destinationRoot)
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        let preview = try await e.planner.plan(manual: [.move(from: source, to: destination)], roots: [f.root, destinationRoot])
+        try #require(preview.items.first?.issues.contains(.crossVolume) == true)
+        let run = try await e.applier.apply(preview, progress: { _ in })
+        try #require(run.entries.first?.outcome == .done, "\(String(describing: run.entries.first?.message))")
+        if let trash = run.entries.first?.sourceTrashPath { #expect(volume.owns(trash)) }
+
+        #expect(try f.content(destination) == "data fork")
+        #expect(attribute(destination, "com.apple.ResourceFork") == "resource fork bytes")
+        #expect(attribute(destination, "com.arbor.safety-custom") == "custom")
+        #expect(acl(destination) == wantedACL)
+        let attrs = try f.fm.attributesOfItem(atPath: destination.path)
+        #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o640)
+        #expect((attrs[.modificationDate] as? Date) == old)
+
+        let report = try await e.undoer.undo(run)
+        #expect(report.restored == 1)
+        #expect(attribute(source, "com.apple.ResourceFork") == "resource fork bytes")
+        #expect(acl(source) == wantedACL)
         #expect(!f.exists(destination))
         await e.roots.stopAccessingAll()
     }

@@ -1,6 +1,8 @@
 #!/bin/zsh
 # SquaredAway Files local verification gate. Builds only into .build; never bundles, publishes or pushes.
-# Default: release build/bundle smoke, three suites, app-model probes, binary/source-control/audit gates.
+# Default: release build/bundle smoke, three suites, the opt-in security soak as its own long step,
+# app-model probes, binary/source-control/audit gates.
+# --skip-soak: the same without the soak (about half an hour); always ends BLOCKED, for quick iteration only.
 # --preflight: read-only hygiene/audit checks only (not release evidence).
 # --self-test: exercise the gate's parsers and classifiers using synthetic data only.
 # --jail-self-test: execute only the kernel boundary canaries, never product tests.
@@ -19,8 +21,12 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(sys.argv[1])
 MODE = sys.argv[2:]
+# --skip-soak: everything except the long soak. It can never end green: the soak is part of the gate.
+SKIP_SOAK = MODE == ["--skip-soak"]
+if SKIP_SOAK:
+    MODE = []
 if MODE not in ([], ["--preflight"], ["--self-test"], ["--jail-self-test"]):
-    sys.exit("usage: scripts/check.sh [--preflight|--self-test|--jail-self-test]")
+    sys.exit("usage: scripts/check.sh [--skip-soak|--preflight|--self-test|--jail-self-test]")
 if MODE == ["--jail-self-test"]:
     os.execv(sys.executable, [sys.executable, str(ROOT / "Tests/ArborCoreSafetyTests/write_jail.py"), "--self-test"])
 
@@ -178,12 +184,13 @@ def source_fingerprint():
     return digest.hexdigest()
 
 baseline = source_fingerprint()
-def run(label, command, timeout):
+def run(label, command, timeout, extra_env=None):
     logfile = LOGS / (label + ".log")
     print("RUN " + label + " -> " + str(logfile), flush=True)
     try:
         with logfile.open("w") as output:
-            process = subprocess.Popen(command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+            process = subprocess.Popen(command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+                                       env=dict(os.environ, **extra_env) if extra_env else None)
             try:
                 result = process.wait(timeout=timeout)
             except (subprocess.TimeoutExpired, KeyboardInterrupt):
@@ -244,6 +251,7 @@ core_ready = run("test-core-compile", ["/usr/bin/swiftc", "-swift-version", "5",
 jail = ROOT / "Tests/ArborCoreSafetyTests/write_jail.py"
 jail_ready = run("write-jail-canaries", [sys.executable, str(jail), "--self-test"], 30)
 
+soak_binary = None
 for suite in ("ArborCoreTests", "ArborCoreSafetyTests", "ArborSecurityTests"):
     report = LOGS / (suite + ".xml")
     # A unique file prevents a stale report from satisfying this invocation.
@@ -265,12 +273,35 @@ for suite in ("ArborCoreTests", "ArborCoreSafetyTests", "ArborSecurityTests"):
     ok = run(suite, [sys.executable, str(jail), "--", str(binary), "--xunit-output", str(current)], 900)
     try:
         skips = unexpected_skips(current.read_text())
+        # The soak is opt-in (ARBOR_SEC_SOAK=1) and far longer than this step's limit: it gets its own
+        # step below. Its skip here is excused ONLY by that step executing and passing.
+        if any("SoakTests" in s for s in skips):
+            soak_binary = binary
+            skips = [s for s in skips if "SoakTests" not in s]
         if skips:
             fail(suite + " has unexecuted tests (including gated/optional coverage): " + ", ".join(skips[:12])
                  + (" ..." if len(skips) > 12 else ""))
         current.replace(report)
     except (OSError, ET.ParseError, ValueError) as error:
         fail(suite + " lacks a valid current test report: " + str(error))
+
+if soak_binary is not None:
+    if SKIP_SOAK:
+        fail("ArborSecurityTests soak not executed (--skip-soak); the release gate needs it")
+    else:
+        soak_report = LOGS / "ArborSecurityTests-soak.xml"
+        soak_report.unlink(missing_ok=True)
+        # Mythos's defaults (100,000 files, 3 cycles), inside the same write jail. One hour limit.
+        run("ArborSecurityTests-soak", [sys.executable, str(jail), "--", str(soak_binary), "--filter", "SoakTests",
+            "--xunit-output", str(soak_report)], 3600,
+            # Pinned: a caller's environment must not be able to shrink the soak the gate relies on.
+            extra_env={"ARBOR_SEC_SOAK": "1", "ARBOR_SEC_SOAK_FILES": "100000", "ARBOR_SEC_SOAK_CYCLES": "3"})
+        try:
+            executed = [c for c in ET.fromstring(soak_report.read_text()).iter("testcase") if c.find("skipped") is None]
+            if not executed:
+                fail("ArborSecurityTests soak did not execute (still skipped or filtered out)")
+        except (OSError, ET.ParseError) as error:
+            fail("ArborSecurityTests soak lacks a valid test report: " + str(error))
 
 run("app-model", ["/bin/zsh", str(ROOT / "Tests/ArborCoreSafetyTests/run_app_model.sh")], 120)
 # Other panes may land a finding while the tests run: recheck the live reviews at the end.
