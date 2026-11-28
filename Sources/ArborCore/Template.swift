@@ -1,6 +1,7 @@
 import Foundation
 
-/// A move-destination or rename template. Tokens are `{name}` (name without extension), `{ext}`,
+/// A move-destination or rename template. Tokens are `{name}` (name without extension), `{ext}` (always
+/// lowercase),
 /// `{year}` `{month}` `{day}` (the item's modification date, local calendar), `{seq}` (1, 2, 3, ... per
 /// rule and root, in Finder order) and `{parent}` (the folder the item is in now). A rename template is
 /// the whole new name, taken literally: "{name}.{ext}" keeps the extension, "{name}" drops it.
@@ -78,7 +79,8 @@ struct Template: Sendable {
 
         init(item: ItemInfo, seq: Int) {
             let split = item.stemAndExtension
-            stem = split.stem; ext = split.ext
+            // Always lowercase, so "PDF" and "pdf" files never land in two folders (Docs/PDF and Docs/pdf).
+            stem = split.stem; ext = split.ext.lowercased()
             date = item.modified ?? item.created ?? Date()
             self.seq = seq
             parent = Paths.lastComponent(Paths.parent(item.path))
