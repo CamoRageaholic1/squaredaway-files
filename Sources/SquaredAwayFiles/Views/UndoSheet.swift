@@ -46,16 +46,17 @@ struct UndoSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Undo \u{201C}\(s.run.ruleSetName)\u{201D}?").font(.title2.weight(.semibold))
                 if s.blockedEntries.isEmpty {
-                    Text("Applied \(Fmt.date(s.run.date)). These \(Self.changes(s.restorable.count)) will be reversed, last first. Nothing is overwritten: if an original spot is taken, that item is skipped.")
+                    Text("Applied \(Fmt.date(s.run.date)). \(Self.changes(s.restorable.count)) can be put back, last change first. Nothing is overwritten: if an original spot is taken, that item is skipped.")
                         .font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text("Applied \(Fmt.date(s.run.date)). \(s.restorable.count) of \(s.entries.count) changes can be put back; \(s.blockedEntries.count) cannot right now. Nothing is overwritten: if an original spot is taken, that item is skipped.")
                         .font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Label(s.blockedReasons.count == 1
-                          ? "Cannot be put back: \(s.blockedReasons[0])"
-                          : "Cannot be put back, for \(s.blockedReasons.count) reasons. Each is shown under its change.",
+                    let groups = s.blockedGroups
+                    Label(groups.count == 1
+                          ? "Cannot be put back: \(Fmt.homeAbbreviated(groups[0].sentence))" + (groups[0].count > 1 ? " (and \(groups[0].count - 1) more like it)" : "")
+                          : "Cannot be put back, for \(groups.count) reasons. Each is shown under its change.",
                           systemImage: "exclamationmark.triangle.fill")
                         .font(.callout).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
@@ -75,15 +76,19 @@ struct UndoSheet: View {
             .padding()
             Divider()
             List(s.entries) { e in
-                if let why = s.blocked[e.id] {
+                let why = s.blocked[e.id]
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: why == nil ? "arrow.uturn.backward" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(why == nil ? Color.accentColor : Color.orange)
+                        .frame(width: 18)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Label(e.undoSummary, systemImage: "exclamationmark.triangle").lineLimit(2)
-                        Text(why).font(.caption).foregroundStyle(.secondary)
+                        Text(e.undoSummary).lineLimit(2)
+                        if let why { Text(Fmt.homeAbbreviated(why)).font(.caption).foregroundStyle(.secondary) }
                     }
-                    .accessibilityElement(children: .combine)
-                } else {
-                    Label(e.undoSummary, systemImage: "arrow.uturn.backward").lineLimit(2)
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(why.map { "\(e.undoSummary). Cannot be put back: \(Fmt.homeAbbreviated($0))" } ?? e.undoSummary)
             }
             .listStyle(.inset)
             Divider()

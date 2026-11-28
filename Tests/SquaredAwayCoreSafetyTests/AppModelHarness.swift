@@ -360,5 +360,21 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         try await waitFor { if case .failed = model.undoSession?.phase { return true }; return false }
         #expect(model.undoSession?.restorable.isEmpty == true)
     }
+
+    /// The one-reason line shows an engine sentence verbatim (never one with a path replaced by a placeholder), and
+    /// entries whose sentences differ only by their own path count as ONE reason.
+    @Test func blockedReasonsAreGroupedButShownVerbatim() async throws {
+        let r = ModelProbeEngine.root.path
+        let a = OperationEntry(kind: "rename", fromPath: r + "/a", toPath: r + "/a2", outcome: .done)
+        let b = OperationEntry(kind: "rename", fromPath: r + "/b", toPath: r + "/b2", outcome: .done)
+        let c = OperationEntry(kind: "rename", fromPath: r + "/c", toPath: r + "/c2", outcome: .done)
+        var s = UndoSession(run: OperationRun(ruleSetName: "probe", entries: [a, b, c]))
+        s.preview = UndoPreview(runID: s.run.id, entries: [c, b, a], blocked: [
+            a.id: "It is no longer at \(r)/a2.", b.id: "It is no longer at \(r)/b2.", c.id: "\(r)/c already exists, and nothing is ever overwritten."])
+        #expect(s.blockedGroups.count == 2)
+        #expect(s.blockedReasons.first == "It is no longer at \(r)/b2.", "the sentence shown is an engine sentence, first met in undo order")
+        #expect(!s.blockedReasons.contains { $0.contains("This item") })
+        #expect(s.blockedGroups.first?.count == 2)
+    }
 }
 #endif

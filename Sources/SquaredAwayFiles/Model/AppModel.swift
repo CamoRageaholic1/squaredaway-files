@@ -69,17 +69,25 @@ struct UndoSession: Identifiable {
     /// Entries the engine expects to put back.
     var restorable: [OperationEntry] { entries.filter { blocked[$0.id] == nil } }
     var blockedEntries: [OperationEntry] { entries.filter { blocked[$0.id] != nil } }
-    /// The distinct reasons entries cannot be put back, most common first. The engine names the item's own path in its
-    /// sentence, so the path is replaced before counting; otherwise every item would be a reason of its own.
-    var blockedReasons: [String] {
-        var counts: [String: Int] = [:]
+    /// Entries that cannot be put back, grouped by their reason. The engine names the item's own path in many sentences, so
+    /// the path is replaced ONLY to decide which entries share a reason (otherwise every item would be a reason of its own).
+    /// What is shown is always one engine sentence verbatim, the first one met, never the replaced text (which would say
+    /// "It is no longer at This item.").
+    struct BlockedGroup { var sentence: String; var count: Int }
+    var blockedGroups: [BlockedGroup] {
+        var order: [String] = []
+        var groups: [String: BlockedGroup] = [:]
         for e in blockedEntries {
-            guard var r = blocked[e.id] else { continue }
-            for path in [e.fromPath, e.toPath].compactMap({ $0 }) where !path.isEmpty { r = r.replacingOccurrences(of: path, with: "This item") }
-            counts[r, default: 0] += 1
+            guard let sentence = blocked[e.id] else { continue }
+            var key = sentence
+            for path in [e.fromPath, e.toPath].compactMap({ $0 }) where !path.isEmpty { key = key.replacingOccurrences(of: path, with: "\u{0}") }
+            if groups[key] == nil { order.append(key); groups[key] = BlockedGroup(sentence: sentence, count: 0) }
+            groups[key]?.count += 1
         }
-        return counts.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.map(\.key)
+        return order.compactMap { groups[$0] }.sorted { $0.count > $1.count }
     }
+    /// One verbatim sentence per distinct reason, most common first.
+    var blockedReasons: [String] { blockedGroups.map(\.sentence) }
 }
 
 /// Where the engine says the items of a run that ended uncertain are, for the "Where are my files?" sheet.

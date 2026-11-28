@@ -3,6 +3,16 @@ import SquaredAwayCore
 import SwiftUI
 
 enum Fmt {
+    /// Display only: the user's home folder written as "~" inside an engine sentence, so long paths wrap less.
+    /// Only whole path prefixes are replaced (the home path followed by "/"), never part of a longer name.
+    static func homeAbbreviated(_ text: String) -> String {
+        var homes: [String] = [NSHomeDirectory()]
+        if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir { homes.append(String(cString: dir)) }
+        var out = text
+        for home in Set(homes) where home.count > 1 { out = out.replacingOccurrences(of: home + "/", with: "~/") }
+        return out
+    }
+
     static func bytes(_ b: Int64?) -> String {
         guard let b else { return "--" }
         let f = ByteCountFormatter()
