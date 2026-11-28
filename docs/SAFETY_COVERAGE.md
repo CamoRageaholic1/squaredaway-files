@@ -7,7 +7,12 @@ Paths used below:
 - **M** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwaySecurityTests/` (Mythos owns these; read-only for Astra)
 - **C** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwayCoreTests/` (Opus/Sonnet)
 
-Fable, 2026-11-28 12:36 (newest; supersedes everything below where it differs):
+Fable, 2026-11-28 13:30 (newest; supersedes everything below where it differs):
+- **Fifth full green of the release gate:** `scripts/check.sh` with the soak on HEAD 4090508 (engine 0d432c9), 13:01 to 13:30, started with nothing modified in the tree, only docs changed during it. Every check PASS: core 129/129, safety 163/163, security 146/146, app-model 17/17, smoke passed. Soak: every cycle restored 100,000, file descriptors 8/8/8, judged live heap 1800 / 1811 / 1811 KB; peak footprint in a cycle 429 / 375 / 193 MB (reported, not judged).
+- Every safety test listed in the blocks below is now inside a full check run. The "not in a full check run" sentences below are superseded.
+- Unchanged limits: not a clearance to distribute; rendered windows, real privacy prompts, real iCloud placeholders and power loss are not covered by any automated check; the sandboxed app is exercised by `scripts/sandbox-test.sh` (Sonnet), which the gate does not run. Still no test of mine: the AS-038 case where the refusal came after the copy was made; undo's own copy folders after a refusal; a real second disk swapped in at the same place (R13's full form).
+
+Fable, 2026-11-28 12:36 (superseded where the paragraph above differs):
 - **Safety suite on the committed engine 8017bf8, quiet tree: 163 tests in 29 suites PASS, no known issue.** Added: `aCopyFolderLeftAfterARefusalIsRemovedOnlyWhenTheProofsHold` (AS-038): after a refused cross-volume move, the copy folder goes to the Trash once the destination is added again and the proofs hold, and stays when it holds something else or the destination is still not added.
 - NO TEST of mine: the AS-038 case where the refusal came after the copy was made; undo's own copy folders after a refusal; Mythos's SEC-055 (recovery report and Check Again for places outside the added folders) is tested in M, not here.
 - Not in a full `scripts/check.sh` run: everything added after 6235db5 (the fourth green), including engine commit 8017bf8.
