@@ -21,10 +21,11 @@ What I would stand behind: the mutation path and the root boundary. Moves are th
 between verified folder handles, previews are bound to file identity, the journal is written and flushed before
 each change, and killing the process at random points during apply, undo, a case-only rename and a cross-volume
 copy (dozens of SIGKILLs per run) never lost, duplicated or half-copied a file, and undo always put things back.
-A soak of 100,000 files over three cycles restored every file each time with descriptors flat. Memory: nothing
-is lost for good. The 9 MB that stays allocated after each 100,000-file cycle is the name list of the folder
-listings, a temporary object that is freed as soon as the thread goes idle (measured; see the soak notes). My
-earlier "memory flat" rested on a measure that could not tell.
+A soak of 100,000 files over three cycles restored every file each time with descriptors flat. Memory: after the
+engine lead's `19e9e17` it is flat for real, 1.8 MB allocated after each of the three cycles. Before that change
+9 MB more stayed allocated after each cycle: the name lists of the folder listings, temporary objects that were
+only freed when a thread went idle (measured; see the soak notes). My earlier "memory flat" rested on a measure
+that could not tell.
 The root escape found during this pass (SEC-044, High: a `..` hidden behind a combining character moved a file out
 of the granted folder) was fixed at its cause within the hour and retested with its proofs, 3,200 fuzzed plans and
 an apply-side fuzzer that catches it on the old engine and not on the new one; the syscall layer now also refuses
@@ -450,12 +451,19 @@ All retests ran inside the write jail against committed code (commit in the Stat
   inside `autoreleasepool { }` adds 0; with the thread left idle for 100 ms between listings the heap falls back
   (9.9 -> 2.7 MB); `contentsOfDirectory` alone shows the same 622 KB, and 0 inside a pool. The soak does three
   listings per cycle on threads that never idle for 17 minutes; the app idles between user actions, so there the
-  names are freed. Recommended (chief routed it to the engine lead at THAW): wrap the listing in `autoreleasepool`,
-  which should make the soak's live heap flat with no test change. Until then the soak's rule (last cycle within
-  64 MB of cycle 1) holds for three cycles and would not for about eight. (2) **Working set:** a 100,000-file
-  cycle peaks at 400 to 470 MB of footprint. Whether that is higher than before the last engine commits I cannot
-  say: the old numbers were resident size at one instant. The engine has no `autoreleasepool` around its per-file
-  loops, which is the first place I would look.
+  names are freed. Recommended and done: the engine lead wrapped the listing (and the per-item Trash calls) in
+  `autoreleasepool` in `19e9e17`. **Retested 06:40 local, pinned soak, 100,000 files x 3 cycles on `19e9e17`: pass,
+  and live heap is now flat: 1.80 / 1.76 / 1.77 MB after the three cycles (6 KB per cycle; before the change
+  15.4 / 24.6 / 33.7 MB, 9.1 MB per cycle).** All 100,000 planned and restored each cycle; descriptors 7 / 7 / 7;
+  plan 30 / 30 / 27 s; apply 190 / 200 / 186 s; listing 3.5 / 3.0 / 2.3 s; undo 196 / 154 / 122 s. The soak's rule
+  (last cycle within 64 MB of cycle 1) now holds for any number of cycles, with no test change. What the change did
+  NOT do, and I had said it should: lower the peak. Peak footprint during a cycle is 434 / 434 / 497 MB, the same
+  as before (391 / 445 / 474). So the working set is not the listing names. (2) **Working set:** a 100,000-file
+  cycle peaks at 400 to 500 MB of footprint, before and after `19e9e17`. Whether that is higher than it was before
+  the night's last engine commits I cannot say: the old numbers were resident size at one instant. I had pointed at
+  missing autorelease pools as the first place to look; the pools are in now and the peak did not move, so that
+  guess was wrong. The likely bulk is what a cycle has to hold at once (a 100,000-item plan, the run and its journal
+  rows); I have not measured that split. It is a size, not growth, and no file depends on it.
 - **A true mid-copy unmount**: in `destinationUnmountedMidCopyNeverLosesSource` the 256 MB move finished before the
   forced detach took effect on this Mac, so the test verified the completed-move outcome. The SIGKILL test covers an
   interrupted copy; a volume that disappears during the copy itself has not been observed.
