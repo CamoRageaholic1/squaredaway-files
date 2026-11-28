@@ -1,0 +1,34 @@
+{
+  "formatVersion" : 1,
+  "ruleSet" : {
+    "id" : "60000000-0000-4000-8000-000000000006",
+    "name" : "Project archives",
+    "rules" : [
+      {
+        "action" : {
+          "move" : {
+            "toFolder" : "Archives/{year}"
+          }
+        },
+        "conditions" : [
+          {
+            "extensionIn" : {
+              "_0" : [
+                "zip"
+              ]
+            }
+          },
+          {
+            "olderThan" : {
+              "days" : 30
+            }
+          }
+        ],
+        "id" : "60000000-0000-4000-8000-000000000061",
+        "isEnabled" : true,
+        "matchMode" : "all",
+        "name" : "Old zip archives"
+      }
+    ]
+  }
+}

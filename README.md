@@ -10,9 +10,9 @@ This release is milestones 1 to 3. A release build runs that flow on the on-disk
 
 - A tree of one or more folders you choose. Each row shows the name, size, item count, and modified date. You can sort by name, size, or date.
 - The tree loads one level at a time. A package (`.app`, `.photoslibrary`, `.xcodeproj`, `.bundle`, and the same kind of bundle) is one item. Symlinks are listed and never followed. An iCloud file that is not downloaded is marked and never read. `.DS_Store`, `._` files, and Time Machine folders are skipped.
-- Rules match on extension, name, size, age, Finder tag, or kind. A match can move, rename, add a tag, or move the item to the Trash. Rename and move paths can use the template tokens listed in [docs/RULES.md](docs/RULES.md).
+- Rules match items directly inside a folder you added. They do not search subfolders. They match on extension, name, size, age, Finder tag, or kind. A match can move, rename, add a tag, or move the item to the Trash. Rename and move paths can use the template tokens listed in [docs/RULES.md](docs/RULES.md).
 - A dry run lists every planned change. Blocked items are skipped. Nothing is overwritten.
-- Apply writes an operation log of paths, then changes the files. Undo reverses the last run and will not overwrite.
+- Apply writes an operation log before the first change. The log stores paths and the minimum identity, operation, and recovery metadata. It does not store file contents. Undo reverses the last run and will not overwrite.
 - Drag and drop inside the tree uses the same preview and apply path.
 - Rule sets are saved, imported, and exported as JSON.
 - Quick Look, an inspector, and the shortcuts in [docs/KEYBOARD.md](docs/KEYBOARD.md).

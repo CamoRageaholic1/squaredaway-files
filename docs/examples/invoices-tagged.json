@@ -1,0 +1,32 @@
+{
+  "formatVersion" : 1,
+  "ruleSet" : {
+    "id" : "40000000-0000-4000-8000-000000000004",
+    "name" : "Invoices",
+    "rules" : [
+      {
+        "action" : {
+          "addTag" : {
+            "_0" : "Taxes"
+          }
+        },
+        "conditions" : [
+          {
+            "nameContains" : {
+              "_0" : "invoice"
+            }
+          },
+          {
+            "nameContains" : {
+              "_0" : "receipt"
+            }
+          }
+        ],
+        "id" : "40000000-0000-4000-8000-000000000041",
+        "isEnabled" : true,
+        "matchMode" : "any",
+        "name" : "Invoices"
+      }
+    ]
+  }
+}

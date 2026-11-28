@@ -1,0 +1,32 @@
+{
+  "formatVersion" : 1,
+  "ruleSet" : {
+    "id" : "50000000-0000-4000-8000-000000000005",
+    "name" : "Large old files",
+    "rules" : [
+      {
+        "action" : {
+          "addTag" : {
+            "_0" : "Large"
+          }
+        },
+        "conditions" : [
+          {
+            "sizeAtLeast" : {
+              "_0" : 100000000
+            }
+          },
+          {
+            "olderThan" : {
+              "days" : 365
+            }
+          }
+        ],
+        "id" : "50000000-0000-4000-8000-000000000051",
+        "isEnabled" : true,
+        "matchMode" : "all",
+        "name" : "Large and old"
+      }
+    ]
+  }
+}

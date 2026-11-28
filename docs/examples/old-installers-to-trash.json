@@ -1,0 +1,35 @@
+{
+  "formatVersion" : 1,
+  "ruleSet" : {
+    "id" : "20000000-0000-4000-8000-000000000002",
+    "name" : "Old installers",
+    "rules" : [
+      {
+        "action" : {
+          "moveToTrash" : {
+
+          }
+        },
+        "conditions" : [
+          {
+            "extensionIn" : {
+              "_0" : [
+                "dmg",
+                "pkg"
+              ]
+            }
+          },
+          {
+            "olderThan" : {
+              "days" : 90
+            }
+          }
+        ],
+        "id" : "20000000-0000-4000-8000-000000000021",
+        "isEnabled" : true,
+        "matchMode" : "all",
+        "name" : "Old installers"
+      }
+    ]
+  }
+}

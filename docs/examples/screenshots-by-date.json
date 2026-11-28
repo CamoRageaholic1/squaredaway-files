@@ -1,0 +1,45 @@
+{
+  "formatVersion" : 1,
+  "ruleSet" : {
+    "id" : "30000000-0000-4000-8000-000000000003",
+    "name" : "Screenshots by date",
+    "rules" : [
+      {
+        "action" : {
+          "rename" : {
+            "template" : "{year}-{month}-{day}-{seq}.{ext}"
+          }
+        },
+        "conditions" : [
+          {
+            "nameGlob" : {
+              "_0" : "Screen Shot*"
+            }
+          }
+        ],
+        "id" : "30000000-0000-4000-8000-000000000031",
+        "isEnabled" : true,
+        "matchMode" : "all",
+        "name" : "Screen Shot"
+      },
+      {
+        "action" : {
+          "rename" : {
+            "template" : "{year}-{month}-{day}-{seq}.{ext}"
+          }
+        },
+        "conditions" : [
+          {
+            "nameGlob" : {
+              "_0" : "Screenshot*"
+            }
+          }
+        ],
+        "id" : "30000000-0000-4000-8000-000000000032",
+        "isEnabled" : true,
+        "matchMode" : "all",
+        "name" : "Screenshot"
+      }
+    ]
+  }
+}

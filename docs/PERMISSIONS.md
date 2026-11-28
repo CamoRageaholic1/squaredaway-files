@@ -36,7 +36,7 @@ Removing a root releases that permit.
 
 Some iCloud Drive files are placeholders. Finder shows a cloud badge, and the bytes are still in the cloud. Opening one starts a download.
 
-SquaredAway Files does not open those files. The tree can show them with a cloud badge. A plan that would touch one is blocked, and apply skips it. Download the file in Finder first if you want a rule to see its contents or move it.
+SquaredAway Files does not open those files, and a rule never reads the contents of a file. The tree can show a placeholder with a cloud badge. A plan that would touch one is blocked, and apply skips it. Download the file in Finder first if you want a rule to move it.
 
 ## External drives and other disks
 

@@ -4,6 +4,8 @@ A rule describes one change. SquaredAway Files does not run it when you save it.
 
 Rules live in a rule set. The set is an ordered list. For each item, SquaredAway Files walks that list and uses the first enabled rule that matches. Later rules do not see that item.
 
+Rules act on items directly inside a folder you added. They do not search subfolders.
+
 A rule has a match mode:
 
 - `all` means every condition must match.
@@ -13,22 +15,28 @@ Turn a rule off with `isEnabled` set to false. A disabled rule is skipped.
 
 ## Conditions
 
-Extensions in `extensionIn` are lowercase and have no leading dot. `nameContains` and `nameGlob` are case-insensitive. `nameGlob` is an fnmatch pattern: `*` is any run of characters, `?` is one character.
+Extensions in `extensionIn` are lowercase and have no leading dot. `nameContains` and `nameGlob` ignore case. `nameGlob` is an fnmatch pattern: `*` is any run of characters, `?` is one character, a bracket set such as `[a-z]` matches one character from the set, and a backslash escapes the next character.
 
 | Condition | Matches when |
 |---|---|
 | `extensionIn` | The extension is one of the given strings. Example values: `pdf`, `png`. |
 | `nameContains` | The name contains the given text, ignoring case. |
 | `nameGlob` | The name matches the fnmatch pattern, ignoring case. |
-| `nameRegex` | The name matches the regular expression. Case sensitivity, and whether the pattern must cover the whole name, are not fixed in the contract. Use `^` and `$` when you need the whole name. |
+| `nameRegex` | The name matches the regular expression. The match is case-sensitive, and a match anywhere in the name is enough. |
 | `sizeAtLeast` | The size in bytes is at least this number. |
 | `sizeAtMost` | The size in bytes is at most this number. |
-| `olderThan` | The modification date is older than this many days. |
-| `newerThan` | The modification date is newer than this many days. |
-| `hasTag` | The item has this Finder tag. |
+| `olderThan` | The modification time is more than this many days ago. |
+| `newerThan` | The modification time is less than this many days ago. |
+| `hasTag` | The item has this Finder tag, ignoring case. |
 | `isKind` | The item's kind is `file`, `folder`, `package`, or `symlink`. |
 
-A folder's size and item count are filled in when its summary finishes. The contract does not say what a size condition does before that, or when an item has no modification date.
+The extension comparison ignores case. A leading dot on a value is stripped. A folder never matches an extension. A name that is only a dot and an extension, such as `.pdf`, does not match `pdf`.
+
+A size condition uses the size the planner read for that item. Only a regular file that is not an iCloud placeholder has one. A folder, a package, a symlink, a placeholder, or any item with no size does not match `sizeAtLeast` or `sizeAtMost`. A folder summary in the tree is a different number, and rules do not use it.
+
+`olderThan` matches when the modification time is more than `days` times 86400 seconds before the preview. `newerThan` matches when it is less than that. Exactly that many seconds does not match. A missing modification date does not match. The scanner fills the modification time from the file, so a listed item has one.
+
+`nameRegex` uses the system regular-expression engine with its default options. A pattern that does not compile is refused, and so is one that backtracks catastrophically. One match is stopped after 10 milliseconds. All regular-expression matching in one preview is stopped after 2 seconds. Use `^` and `$` when the pattern must cover the whole name.
 
 ## Actions
 
@@ -36,20 +44,28 @@ Each rule has one action.
 
 | Action | Effect |
 |---|---|
-| `move` | Move the item into a folder. An absolute path is used as written. A relative path is resolved from the root that item belongs to. |
-| `rename` | Rename the item in place, using a template. The item stays in the same folder. A template that points somewhere else is blocked. |
-| `addTag` | Add a Finder tag. This does not remove tags the item already has. |
+| `move` | Move the item into a folder. An absolute path is used as written. A relative path is resolved from the root that item belongs to. `~` and a path that starts with `~/` expand from the real home folder. |
+| `rename` | Rename the item in place, using a template. The item stays in the same folder. A template that contains `/` is refused. |
+| `addTag` | Add a Finder tag. This does not remove tags the item already has. The comparison ignores case, so a tag that is already there is left as it is. |
 | `moveToTrash` | Move the item to the Trash. SquaredAway Files has no action that deletes outright. |
 
-The contract does not say whether a missing destination folder is created.
+A missing folder on the way to a move destination is created when you apply, one folder at a time. Each new folder has to sit inside a folder you added. The same step is written to refuse a protected path. The preview does not create those folders. Each one that apply creates is recorded in the operation log. A destination outside the folders you added is blocked by the grant check.
+
+An open medium finding, SEC-040, reported on the status board on 2026-11-28, says a file name that starts with a combining character can get past the protected-path check and past the check that a folder is not moved into itself. `Paths.isInside` still compares with `hasPrefix` on a folded string, which is the comparison that finding names. This pass did not retest it. The same note says the grant check, which compares bytes, still holds.
 
 ## Template tokens
 
-`move` accepts `{year}`, `{month}`, `{day}`, `{ext}`, and `{parent}`.
+`move` accepts `{year}`, `{month}`, `{day}`, `{ext}`, and `{parent}`. `{name}` and `{seq}` in a move destination are refused.
 
-`rename` accepts `{name}`, `{ext}`, `{year}`, `{month}`, `{day}`, `{seq}`, and `{parent}`.
+`rename` accepts `{name}`, `{ext}`, `{year}`, `{month}`, `{day}`, `{seq}`, and `{parent}`. A rename cannot contain `/`.
 
-`{parent}` is the parent folder's name. Any other token is not defined. Which date fills the date tokens, how `{seq}` is numbered, and the exact spelling of `{name}` and `{ext}` are not fixed in the contract. See the last section.
+`{name}` is the file name without its extension. A folder's `{name}` is the whole folder name, and its `{ext}` is empty. `{ext}` is the extension without a dot, and it is always lowercase, so `Report.PDF` and `report.pdf` use `pdf`. In a rename written as `{name}.{ext}`, an empty extension does not leave a trailing dot.
+
+`{year}`, `{month}`, and `{day}` come from the modification date. If that date is missing they come from the creation date, and if that is missing they come from the time of the preview. The calendar is Gregorian, in the Mac's current time zone. The year is four digits. The month and day are two digits, with a leading zero. An unknown component is written as zero.
+
+`{seq}` starts at 1 and is not padded. Each rule counts on its own, and each folder you preview counts on its own. Items are ordered by name with `localizedStandardCompare`. The count advances for every item that matches the rule, including one whose new name cannot be used, so a number in the preview can skip.
+
+`{parent}` is the name of the folder the item is in now. Any other `{token}` is refused when the rule is saved or imported.
 
 ## What the preview will refuse
 
@@ -251,7 +267,7 @@ Unlabeled values are nested under the key `_0`. That includes `extensionIn`, `na
 
 These shorter forms look natural and do not decode: `"extensionIn": ["pdf"]`, `"addTag": "Taxes"`, `"moveToTrash"` as a bare string, `"isKind": "file"`, and `"olderThan": 90`.
 
-`JSONEncoder` writes `/` as `\/` unless told not to. Both forms decode.
+Export pretty-prints the file, sorts the keys, and does not escape slashes, so a path is written with `/`. A file that writes `\/` still decodes. The example below is the inner `ruleSet` object only, in reading order, not the key order export writes. Six importable envelopes are in [docs/examples/](examples/).
 
 ```json
 {
@@ -304,17 +320,10 @@ These shorter forms look natural and do not decode: `"extensionIn": ["pdf"]`, `"
 }
 ```
 
-## Not fixed in the contract yet
+## Empty conditions
 
-The names exist. The contract does not define the details, so this page does not invent them.
+The editor will not save a rule with no condition. The importer refuses a rule set the validator rejects. A rule with no condition matches nothing if one were ever planned.
 
-- Which date `{year}`, `{month}`, and `{day}` use, and whether the month and day are zero-padded.
-- Whether `{name}` includes the extension.
-- Whether `{ext}` includes a dot, and which letter case it uses.
-- How `{seq}` counts, and how it is padded.
-- Whether `nameRegex` is case-sensitive, and whether it searches or must match the whole name.
-- Whether `hasTag` ignores case.
-- What a size condition does when the size is not known yet.
-- What an age condition does when the modification date is missing.
-- Whether a missing destination folder is created.
-- What a rule with an empty condition list does. The editor will not save a rule with no condition. The importer refuses a rule set the validator rejects.
+## Where this was read
+
+The token, condition, and folder-creation behavior on this page was read from the engine on 2026-11-28, in `Sources/ArborCore/Template.swift`, `RulePlanner.swift`, `RuleValidator.swift`, `ItemInfo.swift`, `FileOps.swift`, `Glob.swift`, and `RuleSetStore.swift`. It was not re-run as a test in this pass.

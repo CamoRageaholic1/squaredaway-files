@@ -1,0 +1,94 @@
+{
+  "formatVersion" : 1,
+  "ruleSet" : {
+    "id" : "10000000-0000-4000-8000-000000000001",
+    "name" : "Downloads by type",
+    "rules" : [
+      {
+        "action" : {
+          "move" : {
+            "toFolder" : "PDFs"
+          }
+        },
+        "conditions" : [
+          {
+            "extensionIn" : {
+              "_0" : [
+                "pdf"
+              ]
+            }
+          }
+        ],
+        "id" : "10000000-0000-4000-8000-000000000011",
+        "isEnabled" : true,
+        "matchMode" : "all",
+        "name" : "PDFs"
+      },
+      {
+        "action" : {
+          "move" : {
+            "toFolder" : "Images"
+          }
+        },
+        "conditions" : [
+          {
+            "extensionIn" : {
+              "_0" : [
+                "png",
+                "jpg",
+                "jpeg",
+                "heic",
+                "gif"
+              ]
+            }
+          }
+        ],
+        "id" : "10000000-0000-4000-8000-000000000012",
+        "isEnabled" : true,
+        "matchMode" : "all",
+        "name" : "Images"
+      },
+      {
+        "action" : {
+          "move" : {
+            "toFolder" : "Video"
+          }
+        },
+        "conditions" : [
+          {
+            "extensionIn" : {
+              "_0" : [
+                "mov",
+                "mp4"
+              ]
+            }
+          }
+        ],
+        "id" : "10000000-0000-4000-8000-000000000013",
+        "isEnabled" : true,
+        "matchMode" : "all",
+        "name" : "Video"
+      },
+      {
+        "action" : {
+          "move" : {
+            "toFolder" : "Archives"
+          }
+        },
+        "conditions" : [
+          {
+            "extensionIn" : {
+              "_0" : [
+                "zip"
+              ]
+            }
+          }
+        ],
+        "id" : "10000000-0000-4000-8000-000000000014",
+        "isEnabled" : true,
+        "matchMode" : "all",
+        "name" : "Archives"
+      }
+    ]
+  }
+}
