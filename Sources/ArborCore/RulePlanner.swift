@@ -36,11 +36,13 @@ public struct RulePlanner: RulePlanning {
             for info in entries {
                 guard let rule = try rules.first(where: { try $0.matches(info, now: now, budget: budget) }) else { continue }
                 sequence[rule.rule.id, default: 0] += 1
-                guard let op = operation(rule, for: info, root: rootPath, seq: sequence[rule.rule.id]!) else { continue }
+                // A matched item is never left out: one that cannot be acted on is shown blocked, with why.
+                let (op, impossible) = operation(rule, for: info, root: rootPath, seq: sequence[rule.rule.id]!)
                 let verdict = gate.check(op, expectedSource: info.snapshot, current: info)
-                guard verdict.refusal == nil else { continue }
+                var issues = verdict.issues
+                if let reason = impossible ?? verdict.refusal { issues.append(.cannotApply(reason: reason)) }
                 drafts.append(draft(PlanItem(ruleID: rule.rule.id, ruleName: rule.rule.name, op: op,
-                                             issues: verdict.issues, expectedSource: info.snapshot), gate))
+                                             issues: issues, expectedSource: info.snapshot), gate))
             }
         }
         return issue(drafts, roots: roots, name: ruleSet.name)
@@ -59,9 +61,15 @@ public struct RulePlanner: RulePlanning {
             let name = Self.manualName(op)
             let snapshot = FileSnapshot.of(Paths.standardized(op.source))
             let verdict = gate.check(op, expectedSource: nil)
-            if let refusal = verdict.refusal { throw ArborError.invalidRule(rule: name, reason: refusal) }
+            var issues = verdict.issues
+            if let destination = op.destination, !NameRules.isUsableName(Paths.lastComponent(Paths.standardized(destination)),
+                                                                         original: Paths.lastComponent(Paths.standardized(op.source))) {
+                issues.append(.cannotApply(reason: "The new name cannot be used: it is empty, longer than 255 bytes, looks like \".\" or \"..\", or would hide the file."))
+            } else if let refusal = verdict.refusal {
+                issues.append(.cannotApply(reason: refusal))
+            }
             drafts.append(draft(PlanItem(ruleID: Self.manualRuleID, ruleName: name, op: op,
-                                         issues: verdict.issues, expectedSource: snapshot), gate))
+                                         issues: issues, expectedSource: snapshot), gate))
         }
         let names = Set(drafts.map(\.item.ruleName))
         return issue(drafts, roots: roots, name: names.count == 1 ? names.first! : "Manual changes")
@@ -95,29 +103,38 @@ public struct RulePlanner: RulePlanning {
         return plan
     }
 
-    /// Nil when the template yields no usable name for this item (empty, over 255 bytes, newly hidden).
-    private func operation(_ rule: CompiledRule, for item: ItemInfo, root: String, seq: Int) -> PlanItem.Op? {
+    /// The operation, plus a reason when the template gives this item no usable name (empty, over 255
+    /// bytes, looks like "." or "..", newly hidden). Such an item is still shown, blocked with that reason.
+    private func operation(_ rule: CompiledRule, for item: ItemInfo, root: String, seq: Int) -> (PlanItem.Op, String?) {
         let isDir = item.kind == .folder || item.kind == .package
+        let unchanged = PlanItem.Op.rename(from: item.url, to: item.url)
         switch rule.rule.action {
         case .moveToTrash:
-            return .trash(url: item.url)
+            return (.trash(url: item.url), nil)
         case .addTag(let tag):
-            return .addTag(url: item.url, tag: tag)
+            return (.addTag(url: item.url, tag: tag), nil)
         case .rename:
-            guard let template = rule.template else { return nil }
+            guard let template = rule.template else { return (unchanged, "The rule has no new name.") }
             let expanded = template.expand(Template.Values(item: item, seq: seq))
-            guard let name = NameRules.validNewName(expanded, original: item.name) else { return nil }
-            let to = Paths.join(Paths.parent(item.path), name)
-            return .rename(from: item.url, to: URL(fileURLWithPath: to, isDirectory: isDir))
+            let shown = expanded.isEmpty || expanded.utf8.contains(0x2F) ? item.name : expanded
+            let to = URL(fileURLWithPath: Paths.join(Paths.parent(item.path), shown), isDirectory: isDir)
+            guard let name = NameRules.validNewName(expanded, original: item.name) else {
+                return (.rename(from: item.url, to: to),
+                        "The new name \"\(expanded)\" cannot be used: it is empty, longer than 255 bytes, looks like \".\" or \"..\", or would hide the file.")
+            }
+            return (.rename(from: item.url, to: URL(fileURLWithPath: Paths.join(Paths.parent(item.path), name), isDirectory: isDir)), nil)
         case .move:
-            guard let template = rule.template else { return nil }
+            guard let template = rule.template else { return (unchanged, "The rule has no destination.") }
             var folder = template.expand(Template.Values(item: item, seq: seq))
             // Byte tests: "/" or "~/" followed by a combining mark is still a slash to the kernel (SEC-044).
             if folder == "~" || Paths.hasBytePrefix(folder, "~/") { folder = Paths.realHome + String(decoding: folder.utf8.dropFirst(), as: UTF8.self) }
             else if !Paths.hasBytePrefix(folder, "/") { folder = Paths.join(root, folder) }
             folder = Paths.standardized(folder)
-            guard NameRules.validFolder(folder) else { return nil }
-            return .move(from: item.url, to: URL(fileURLWithPath: Paths.join(folder, item.diskName), isDirectory: isDir))
+            let to = URL(fileURLWithPath: Paths.join(folder, item.diskName), isDirectory: isDir)
+            guard NameRules.validFolder(folder) else {
+                return (.move(from: item.url, to: to), "A folder name in the destination is longer than 255 bytes or looks like \".\" or \"..\".")
+            }
+            return (.move(from: item.url, to: to), nil)
         }
     }
 

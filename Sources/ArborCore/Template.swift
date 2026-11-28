@@ -140,6 +140,11 @@ enum NameRules {
         return name
     }
 
+    /// The last component of a requested destination is a name that can exist (manual plans).
+    static func isUsableName(_ name: String, original: String) -> Bool {
+        validNewName(name, original: original) != nil || Paths.sameBytes(name, original)
+    }
+
     /// Every component of a destination folder fits the 255-byte limit.
     static func validFolder(_ path: String) -> Bool {
         !path.utf8.contains(0) && Paths.components(path).allSatisfy { $0.utf8.count <= 255 && !looksLikeDots($0) }

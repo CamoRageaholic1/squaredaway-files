@@ -226,8 +226,9 @@ private func targets(_ p: Plan) -> [String] { p.items.compactMap { $0.op.destina
         #expect(p.items[3].issues == [.sourceMissing] && p.items[3].expectedSource == nil)
         #expect(p.items[4].issues.contains(.protectedPath))
         #expect(registry.consume(p.id) != nil)
-        await #expect(throws: ArborError.self) {
-            _ = try await planner.plan(manual: [.rename(from: d.at("a"), to: d.at(String(repeating: "n", count: 300)))], roots: [d.url])
-        }
+        // An impossible name is shown blocked with a reason, never thrown or dropped.
+        let long = try await planner.plan(manual: [.rename(from: d.at("a"), to: d.at(String(repeating: "n", count: 300)))], roots: [d.url])
+        #expect(long.items.count == 1 && long.items[0].isBlocked)
+        #expect(long.items[0].issues.contains { if case .cannotApply = $0 { return true } else { return false } })
     }
 }

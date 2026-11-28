@@ -10,12 +10,16 @@ import Testing
         try outside.file("target", "T")
         try d.link("link", to: outside.p("target"))
         #expect(mkfifo(d.p("pipe"), 0o600) == 0)
-        for name in ["link", "pipe"] {
-            await #expect(throws: ArborError.self) { _ = try await r.manual([.addTag(url: d.at(name), tag: "X")]) }
+        func refused(_ item: PlanItem) -> Bool {
+            item.isBlocked && item.issues.contains { if case .cannotApply = $0 { return true } else { return false } }
         }
+        let manual = try await r.manual([.addTag(url: d.at("link"), tag: "X"), .addTag(url: d.at("pipe"), tag: "X")])
+        #expect(manual.items.count == 2 && manual.items.allSatisfy(refused))
         let p = try await r.planner.plan(ruleSet: RuleSet(name: "t", rules: [
             Rule(name: "all", matchMode: .any, conditions: [.isKind(.symlink), .isKind(.file)], action: .addTag("X"))]), roots: [d.url])
-        #expect(p.items.isEmpty)
+        #expect(p.items.count == 2 && p.items.allSatisfy(refused))      // shown, blocked, with the reason
+        let run = try await r.applier.apply(p, progress: { _ in })
+        #expect(run.entries.allSatisfy { $0.outcome == .skipped })
         #expect(outside.tags("target").isEmpty)
     }
 
