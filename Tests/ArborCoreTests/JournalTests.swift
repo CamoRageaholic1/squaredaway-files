@@ -70,4 +70,33 @@ import Testing
         let final = try #require(try await r.undoer.lastRun())
         #expect(final.entries.allSatisfy { $0.outcome == .undone })
     }
+
+    @Test func retentionKeepsRecentNewestAndUncertainRuns() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let support = try TempDir("support"); defer { support.remove() }
+        let log = OperationLog(supportDirectory: support.url)
+        let old = Date().addingTimeInterval(-200 * 86_400)
+        func add(_ date: Date, _ completion: RunCompletion = .completed) async throws -> UUID {
+            let id = UUID()
+            try await log.beginRun(id: id, date: date, ruleSetName: "r", entries: [
+                OperationLog.Entry(id: UUID(), position: 0, kind: "rename", fromPath: d.p("x"), toPath: d.p("y"), state: .skipped, crossVolume: false)])
+            try await log.finishRun(id, completion: completion)
+            return id
+        }
+        let uncertain = try await add(old.addingTimeInterval(-1), .needsRecovery)
+        var oldIDs: [UUID] = []
+        for i in 0..<250 { oldIDs.append(try await add(old.addingTimeInterval(Double(i)))) }
+        var recent: [UUID] = []
+        for _ in 0..<5 { recent.append(try await add(Date())) }
+
+        let fresh = OperationLog(supportDirectory: support.url)   // a new process start prunes once
+        let kept = Set(try await fresh.recentRuns(limit: 10_000).map(\.id))
+        #expect(kept.contains(uncertain))
+        #expect(recent.allSatisfy(kept.contains))
+        #expect(kept.count == 201)   // the newest 200 (the 5 recent among them) plus the uncertain one
+        #expect(!kept.contains(oldIDs[0]) && kept.contains(oldIDs[249]))
+        let wal = Paths.join(Paths.canonicalFolder(support.p("Journal")), "operations.sqlite-wal")
+        let walSize = (try? FileManager.default.attributesOfItem(atPath: wal)[.size] as? Int) ?? 0
+        #expect(walSize <= OperationLog.walSizeLimitBytes)
+    }
 }

@@ -9,6 +9,14 @@ import SQLite3
 actor OperationLog {
     static let schemaVersion = 1
 
+    /// SEC-045 retention (chief's policy, the owner may override): every run from the last 90 days and at
+    /// least the newest 200 are kept; a run that is unfinished or holds an uncertain step is never pruned.
+    /// A pruned run is no longer undoable; `undo` then reports runNotFound.
+    static let retentionDays: Double = 90
+    static let retentionMinimumRuns = 200
+    /// Upper bound for the WAL file after a checkpoint.
+    static let walSizeLimitBytes = 4 << 20
+
     enum State: String { case pending, started, done, skipped, failed, undone, undoing, needsRecovery }
 
     struct Entry: Sendable {
@@ -87,6 +95,7 @@ actor OperationLog {
 
     nonisolated let folder: URL
     private var db: SQLiteDatabase?
+    private var prunedThisProcess = false
 
     /// The journal lives in its own folder inside the support directory.
     init(supportDirectory: URL) { folder = supportDirectory.appendingPathComponent("Journal", isDirectory: true) }
@@ -123,6 +132,7 @@ actor OperationLog {
         try db.execute("""
             PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON;
             PRAGMA foreign_keys=ON; PRAGMA cell_size_check=ON; PRAGMA trusted_schema=OFF;
+            PRAGMA journal_size_limit=\(walSizeLimitBytes);
             """)
         let check = try db.rows("PRAGMA quick_check").first?.first?.text   // arbor:sql-literal-ok
         guard check == "ok" else { throw SQLiteDatabase.Failure(message: "quick_check: \(check ?? "no answer")", code: SQLITE_CORRUPT) }
@@ -379,6 +389,30 @@ actor OperationLog {
                 try db.run("UPDATE entries SET state=? WHERE id=?", [.text(state.rawValue), .text(entryID)])
             }
         }
+        if !prunedThisProcess {
+            prunedThisProcess = true
+            try pruneOldRuns(now: Date())
+        }
+    }
+
+    /// Runs past retention, in one transaction, then the WAL is checkpointed and truncated. Called once per
+    /// process, after recovery and while the run lease is held, so no run is in progress anywhere.
+    func pruneOldRuns(now: Date) throws {
+        let cutoff = now.addingTimeInterval(-Self.retentionDays * 86_400).timeIntervalSince1970
+        let doomed = """
+            SELECT id FROM runs WHERE state='finished' AND completion != 'needsRecovery' AND date < ?
+              AND seq NOT IN (SELECT seq FROM runs ORDER BY seq DESC LIMIT ?)
+              AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.run_id = runs.id
+                              AND e.state IN ('pending','started','undoing','needsRecovery'))
+            """
+        let args: [SQLiteDatabase.Value] = [.double(cutoff), .int(Int64(Self.retentionMinimumRuns))]
+        try write { db in
+            // Journal rows only, never a user file. arbor:allow-delete
+            try db.run("DELETE FROM created_folders WHERE run_id IN (\(doomed))", args)   // arbor:allow-delete
+            try db.run("DELETE FROM entries WHERE run_id IN (\(doomed))", args)           // arbor:allow-delete
+            try db.run("DELETE FROM runs WHERE id IN (\(doomed))", args)                  // arbor:allow-delete
+        }
+        _ = try? database().rows("PRAGMA wal_checkpoint(TRUNCATE)")   // arbor:sql-literal-ok
     }
 
     /// SEC-025: recorded before an undo step touches the disk, so an interrupted undo resumes correctly.
