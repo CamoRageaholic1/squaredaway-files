@@ -39,6 +39,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    /// A folder dropped on the Dock icon or opened with "Open With" becomes a root, like the Add Folder panel.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        model.openFolders(urls)
+    }
+
     /// Release security-scoped access before quitting.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Task {

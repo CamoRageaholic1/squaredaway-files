@@ -61,6 +61,16 @@ enum DemoDriver {
                         Rule(name: "Rename keep", conditions: [.nameContains("Keep")], action: .rename(template: "Kept {name}.{ext}"))]))
                 case "postrefusal":
                     NotificationCenter.default.post(name: .arborDropRefused, object: nil, userInfo: ["message": "\u{201C}a.pdf\u{201D} is already in \u{201C}Docs\u{201D}."])
+                case "roots": print("demo: roots n=\(model.roots.count) \(model.roots.map { $0.path }) selected=\(model.selectedRoot?.path ?? "-") rows=\(model.tree.debugRows().count)")
+                case "lsselected": print("demo: files " + (model.selectedRoot.map { listing($0) } ?? "<no root>"))
+                case "addroot":
+                    do { try await model.engine.roots.addRoot(URL(fileURLWithPath: arg)); print("demo: addroot \(arg) ok") }
+                    catch { print("demo: addroot \(arg) refused: \(error)") }
+                case "scan":
+                    do { let n = try await model.engine.scanner.children(of: URL(fileURLWithPath: arg)); print("demo: scan \(arg) ok \(n.count) items") }
+                    catch { print("demo: scan \(arg) refused: \(error)") }
+                case "where":
+                    print("demo: where sandboxed=\(ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil) support=\(AppInfo.supportDirectory.path) home=\(NSHomeDirectory())")
                 case "lsroot": if let r = smokeRoot { print("demo: files " + listing(r)) }
                 case "key": sendKey(arg)
                 case "ui": print("demo: ui run=\(model.undoSession?.run.ruleSetName ?? "-") alert=\(model.alert?.title ?? "-") plan=\(model.planSession != nil) undo=\(model.undoSession != nil) editor=\(model.editingRuleSet != nil) phase=\(model.planSession.map { "\($0.phase)" }.map { String($0.prefix(14)) } ?? "-")")
@@ -76,7 +86,11 @@ enum DemoDriver {
                        r.path.hasPrefix(URL(fileURLWithPath: NSTemporaryDirectory()).resolvingSymlinksInPath().path) {
                         try? FileManager.default.removeItem(at: r)
                     }
-                    NSApp.terminate(nil)
+                    // Runs the app's own shutdown (waits for apply/undo, then releases folder access), then exits. Not
+                    // NSApp.terminate: that runs a nested run loop, which deadlocks with the main-actor shutdown task
+                    // when called from inside this driver. A real quit (system event) was checked separately.
+                    await model.shutdown()
+                    exit(0)
                 default: print("demo: unknown step \(step)")
                 }
                 try? await Task.sleep(nanoseconds: 700_000_000)

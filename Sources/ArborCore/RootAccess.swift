@@ -65,7 +65,10 @@ public actor RootAccess: RootAccessing {
             stored.roots[existing].bookmark = data
             stored.roots[existing].scoped = scoped
             try save(stored)
-            startIfNeeded(stored.roots[existing])
+            guard startIfNeeded(stored.roots[existing]), Self.canOpen(path) else {
+                stopIfActive(stored.roots[existing].id)
+                throw ArborError.bookmark(reason: "\(Paths.lastComponent(path)) cannot be opened: the app was not given access to it, or you may not read it")
+            }
             return
         }
         guard stored.roots.count < Self.maximumRoots else {
@@ -75,7 +78,15 @@ public actor RootAccess: RootAccessing {
         let root = StoredRoot(id: UUID(), path: path, bookmark: data, scoped: scoped)
         stored.roots.append(root)
         try save(stored)              // durable before access is reported as granted
-        startIfNeeded(root)
+        // A bookmark can be made for a folder the app is not actually allowed to open (a sandboxed app that was never
+        // handed it), or may not resolve at all. Granting it would be a lie: it counts only if access really started
+        // and the folder can really be opened; otherwise it is taken back.
+        guard startIfNeeded(root), Self.canOpen(path) else {
+            stopIfActive(root.id)
+            stored.roots.removeAll { $0.id == root.id }
+            try? save(stored)
+            throw ArborError.bookmark(reason: "\(Paths.lastComponent(path)) cannot be opened: the app was not given access to it, or you may not read it")
+        }
     }
 
     public func removeRoot(_ url: URL) async throws {
@@ -115,7 +126,6 @@ public actor RootAccess: RootAccessing {
                     reason: "It is now a protected place or no longer a folder, so it was removed from your folders."))
                 continue
             }
-            grantedIDs.insert(root.id)
             var entry = root
             // Access must be on before a stale scoped bookmark can be re-made.
             if let current = active[root.id], Paths.sameKey(current.path, path) {
@@ -123,6 +133,14 @@ public actor RootAccess: RootAccessing {
             } else {
                 activate(root.id, path: path, url: resolved.url, scoped: root.scoped)
             }
+            // Access is now on (for a sandboxed app, only now). A root that cannot really be opened is not granted.
+            guard Self.canOpen(path) else {
+                stopIfActive(root.id)
+                restoreIssues.append(RootRestoreIssue(path: root.path,
+                    reason: "The app no longer has access to it. Add the folder again with Add Folder."))
+                continue
+            }
+            grantedIDs.insert(root.id)
             if resolved.stale, let fresh = try? Self.makeBookmark(path) {
                 entry.bookmark = fresh.0
                 entry.scoped = fresh.1
@@ -159,14 +177,15 @@ public actor RootAccess: RootAccessing {
     /// URLs for which `startAccessingSecurityScopedResource` returned true: the ones to balance.
     private var activeURLs: [UUID: URL] = [:]
 
-    private func startIfNeeded(_ root: StoredRoot) {
-        if let current = active[root.id], Paths.sameKey(current.path, root.path) { return }
-        guard let resolved = Self.resolve(root) else {
-            stopIfActive(root.id)
-            active[root.id] = Active(path: root.path, started: false)
-            return
-        }
+    /// True when the root is now active. A bookmark that does not resolve leaves the root INACTIVE (RA-1): the gate
+    /// must never treat a root as granted without access having been started.
+    @discardableResult
+    private func startIfNeeded(_ root: StoredRoot) -> Bool {
+        if let current = active[root.id], Paths.sameKey(current.path, root.path) { return true }
+        stopIfActive(root.id)
+        guard let resolved = Self.resolve(root) else { return false }
         activate(root.id, path: root.path, url: resolved.url, scoped: root.scoped)
+        return true
     }
 
     private func activate(_ id: UUID, path: String, url: URL, scoped: Bool) {
@@ -181,6 +200,14 @@ public actor RootAccess: RootAccessing {
             url.stopAccessingSecurityScopedResource()
         }
         activeURLs.removeValue(forKey: id)
+    }
+
+    /// The folder can be listed right now (read and search permission, through the sandbox as well).
+    static func canOpen(_ path: String) -> Bool {
+        guard access(path, R_OK | X_OK) == 0 else { return false }
+        guard let dir = opendir(path) else { return false }
+        closedir(dir)
+        return true
     }
 
     // MARK: Bookmarks
@@ -277,6 +304,7 @@ enum PrivateFiles {
         case notRegular
         case notOwned
         case notDirectory
+        case tooPermissive
         case exists
         case system(Int32)
     }
@@ -287,6 +315,7 @@ enum PrivateFiles {
         case .notRegular: return "not a regular file"
         case .notOwned: return "not owned by you"
         case .notDirectory: return "not a folder"
+        case .tooPermissive: return "writable by other users"
         case .exists: return "a file is already there"
         case .system(let code): return String(cString: strerror(code))
         case nil: return error.localizedDescription
@@ -300,6 +329,9 @@ enum PrivateFiles {
         if lstat(path, &st) == 0 {
             guard st.st_mode & S_IFMT == S_IFDIR else { throw Failure.notDirectory }
             guard st.st_uid == getuid() else { throw Failure.notOwned }
+            // One policy with the journal (SR-D1): a folder others can WRITE to is refused, not repaired; one that
+            // others can only read is tightened to 0700.
+            guard st.st_mode & 0o022 == 0 else { throw Failure.tooPermissive }
             if st.st_mode & 0o077 != 0, chmod(path, 0o700) != 0 { throw Failure.system(errno) }
             return
         }
@@ -311,6 +343,7 @@ enum PrivateFiles {
         }
         if mkdir(path, 0o700) != 0, errno != EEXIST { throw Failure.system(errno) }
         guard lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR, st.st_uid == getuid() else { throw Failure.notDirectory }
+        guard st.st_mode & 0o022 == 0 else { throw Failure.tooPermissive }
         if st.st_mode & 0o077 != 0, chmod(path, 0o700) != 0 { throw Failure.system(errno) }
     }
 
@@ -350,7 +383,7 @@ enum PrivateFiles {
         let temp = try writeTemp(data, besides: path, mode: 0o600)
         if rename(temp, path) != 0 {
             let code = errno
-            unlink(temp)
+            unlink(temp)   // arbor:allow-delete (this call's own temp file)
             throw Failure.system(code)
         }
         syncDirectory(Paths.parent(path))
@@ -362,14 +395,14 @@ enum PrivateFiles {
         let renameExclusive: UInt32 = 0x0000_0004   // RENAME_EXCL
         if renamex_np(temp, path, renameExclusive) != 0 {
             let code = errno
-            unlink(temp)
+            unlink(temp)   // arbor:allow-delete (this call's own temp file)
             throw code == EEXIST ? Failure.exists : Failure.system(code)
         }
         syncDirectory(Paths.parent(path))
     }
 
     static func removeFile(_ path: String) throws {
-        if unlink(path) != 0, errno != ENOENT { throw Failure.system(errno) }
+        if unlink(path) != 0, errno != ENOENT { throw Failure.system(errno) }   // arbor:allow-delete (the app's own files in its support folder)
     }
 
     private static func writeTemp(_ data: Data, besides path: String, mode: mode_t) throws -> String {
@@ -377,7 +410,7 @@ enum PrivateFiles {
         let fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode)
         guard fd >= 0 else { throw Failure.system(errno) }
         var ok = false
-        defer { close(fd); if !ok { unlink(temp) } }
+        defer { close(fd); if !ok { unlink(temp) } }   // arbor:allow-delete (this call's own temp file)
         var offset = 0
         while offset < data.count {
             let n = data.withUnsafeBytes { write(fd, $0.baseAddress!.advanced(by: offset), data.count - offset) }
@@ -387,13 +420,20 @@ enum PrivateFiles {
             }
             offset += n
         }
-        guard fchmod(fd, mode) == 0, fsync(fd) == 0 else { throw Failure.system(errno) }
+        guard fchmod(fd, mode) == 0, fullSync(fd) else { throw Failure.system(errno) }
         ok = true
         return temp
     }
 
     private static func syncDirectory(_ path: String) {
         let fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        if fd >= 0 { _ = fsync(fd); close(fd) }
+        if fd >= 0 { _ = fullSync(fd); close(fd) }
+    }
+
+    /// `fsync` on macOS can leave data in the drive's cache; `F_FULLFSYNC` asks the drive to flush it, so a saved folder
+    /// list or rule set survives a power cut (RA-3). Falls back to `fsync` where the file system cannot do it.
+    private static func fullSync(_ fd: Int32) -> Bool {
+        if fcntl(fd, F_FULLFSYNC) == 0 { return true }
+        return fsync(fd) == 0
     }
 }

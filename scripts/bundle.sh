@@ -6,6 +6,9 @@
 #            read-write, app-scope bookmarks: exactly the three keys of SR-H2) and hardened runtime, then verify
 #            the signature and that no other entitlement slipped in. Ad-hoc signed: for local testing, not
 #            distribution.
+#   --sandbox-debug  TEST ONLY, never a release artifact: a DEBUG build (so the dev driver exists) signed with the
+#            same minimal sandbox entitlements and hardened runtime, so the sandbox itself can be exercised by
+#            scripts/sandbox-test.sh. The plain --sandbox and --debug flags still refuse to combine.
 #   --debug  also recompile the app executable with -DDEBUG -Onone -g. Only DEBUG builds contain the
 #            dev UI driver (ARBOR_DEMO) and honor ARBOR_MOCK. Default is release (C-001).
 set -euo pipefail
@@ -25,16 +28,17 @@ OUT=.build/local
 APP="$OUT/$NAME.app"
 ENTITLEMENTS=Resources/SquaredAwayFiles-sandbox.entitlements
 
-DO_BUILD=0; DEBUG=0; SANDBOX=0
+DO_BUILD=0; DEBUG=0; SANDBOX=0; SANDBOX_TEST=0
 for arg in "$@"; do
   case $arg in
     --build) DO_BUILD=1 ;;
     --debug) DEBUG=1 ;;
     --sandbox) SANDBOX=1 ;;
+    --sandbox-debug) SANDBOX=1; DEBUG=1; SANDBOX_TEST=1 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
-(( SANDBOX && DEBUG )) && { echo "--sandbox is a release variant; do not combine it with --debug" >&2; exit 2; }
+(( SANDBOX && DEBUG && !SANDBOX_TEST )) && { echo "--sandbox is a release variant; do not combine it with --debug" >&2; exit 2; }
 (( DO_BUILD || DEBUG )) && ./scripts/build.sh
 [[ -x "$OUT/$BIN" ]] || { echo "missing $OUT/$BIN; run ./scripts/build.sh first" >&2; exit 1; }
 EXE="$OUT/$BIN"
@@ -72,6 +76,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Folder</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSItemContentTypes</key><array><string>public.folder</string></array>
+      <key>LSHandlerRank</key><string>Alternate</string>
+    </dict>
+  </array>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticTermination</key><false/>
   <key>NSHumanReadableCopyright</key><string>Engineered by CamoZeroDay.</string>
@@ -101,4 +114,5 @@ else
 fi
 VARIANT=$( (( DEBUG )) && echo debug || echo release )
 (( SANDBOX )) && VARIANT="$VARIANT, sandboxed"
+(( SANDBOX_TEST )) && VARIANT="$VARIANT, TEST ONLY: contains the dev driver, never ship this"
 echo "bundled $APP ($VARIANT)"

@@ -16,7 +16,10 @@ struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 240, ideal: 300)
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if !model.restoreIssues.isEmpty { RestoreIssuesBanner(model: model) }
+            VStack(spacing: 0) {
+                if !model.restoreIssues.isEmpty { RestoreIssuesBanner(model: model) }
+                if !model.ruleSetIssues.isEmpty { RuleSetIssuesBanner(model: model) }
+            }
         }
         .navigationTitle(model.selectedRoot?.lastPathComponent ?? AppInfo.name)
         .toolbar { toolbar }
@@ -81,6 +84,33 @@ struct RestoreIssuesBanner: View {
             }
             Spacer()
             Button("Dismiss") { model.dismissRestoreIssues() }
+                .accessibilityHint("Hides this message")
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.12))
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// Saved rule sets that could not be used. Each is named, with why; the file is left on disk as it was.
+struct RuleSetIssuesBanner: View {
+    let model: AppModel
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.ruleSetIssues.count == 1 ? "A saved rule set needs fixing" : "\(model.ruleSetIssues.count) saved rule sets need fixing")
+                    .font(.headline)
+                ForEach(model.ruleSetIssues, id: \.self) { issue in
+                    Text("\(issue.ruleSetName.map { "\u{201C}\($0)\u{201D}" } ?? issue.fileName): \(issue.reason)")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Text("The files are still on disk and have not been changed.").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Dismiss") { model.dismissRuleSetIssues() }
                 .accessibilityHint("Hides this message")
         }
         .padding(10)

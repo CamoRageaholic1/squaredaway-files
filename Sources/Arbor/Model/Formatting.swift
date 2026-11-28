@@ -84,6 +84,7 @@ extension PlanItem.Issue {
         case .sourceMissing: return "Item no longer exists"
         case .sourceChanged: return "Item changed since the preview; run the preview again"
         case .invalidPlan: return "This preview is no longer valid; run the preview again"
+        case .cannotApply(let reason): return reason
         case .caseOnlyRename: return "Case-only rename, done in two steps because the disk may treat the two names as the same file"
         case .crossVolume: return "Another disk: the file is copied, the copy is checked, then the original goes to the Trash"
         case .noChange: return "Already in place; this will not change"

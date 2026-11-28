@@ -7,7 +7,7 @@ import Foundation
 //
 // - Files: `rulesets/<lowercase rule set id>.json` in the support directory. The file name comes from the UUID and
 //   never from the rule set's name, so no user text becomes a path. Folder 0700, files 0600, every write is
-//   atomic (temp file, fsync, rename).
+//   atomic (temp file, full fsync, rename).
 // - Format: `{"formatVersion": 1, "ruleSet": { ...the RuleSet... }}`. A version this build does not know is
 //   refused (`unsupportedFormatVersion`). A file with no `formatVersion` at all (a bare RuleSet) is refused
 //   with a message saying so (SR-F5): export it again from a current version.
@@ -36,10 +36,16 @@ public actor RuleSetStore: RuleSetStoring {
 
     // MARK: RuleSetStoring
 
+    private var loadIssues: [RuleSetLoadIssue] = []
+
+    /// Saved rule sets the last `loadAll` could not use, each with a reason the app can show. Files stay on disk.
+    public func lastLoadIssues() async -> [RuleSetLoadIssue] { loadIssues }
+
     public func loadAll() async throws -> [RuleSet] {
         // "Nothing saved yet" is ONLY a folder that does not exist. Any other failure (permissions, a damaged
         // volume, something that is not a folder) is reported, so the user is never told "no rules" about rules
         // that are simply unreadable (AS-014).
+        loadIssues = []
         var st = stat()
         if lstat(folder, &st) != 0 {
             if errno == ENOENT { return [] }
@@ -60,14 +66,41 @@ public actor RuleSetStore: RuleSetStoring {
             return name == Self.fileName(for: id)
         }
         var result: [RuleSet] = []
-        for name in names.sorted().prefix(Self.maximumStoredFiles) {
-            guard let id = UUID(uuidString: String(name.dropLast(5))) else { continue }
-            guard let data = try? PrivateFiles.readBounded(Paths.join(folder, name),
-                                                           maxBytes: RuleValidationLimits.maximumImportBytes,
-                                                           followLinks: false),
-                  let set = try? Self.decode(data), set.id == id else { continue }
-            result.append(set)
+        var issues: [RuleSetLoadIssue] = []
+        let sortedNames = names.sorted()
+        if sortedNames.count > Self.maximumStoredFiles {
+            issues.append(RuleSetLoadIssue(fileName: Self.directoryName, ruleSetName: nil,
+                reason: "There are more than \(Self.maximumStoredFiles) saved rule sets; the rest are not shown."))
         }
+        for name in sortedNames.prefix(Self.maximumStoredFiles) {
+            guard let id = UUID(uuidString: String(name.dropLast(5))) else { continue }
+            let data: Data?
+            do {
+                data = try PrivateFiles.readBounded(Paths.join(folder, name), maxBytes: RuleValidationLimits.maximumImportBytes, followLinks: false)
+            } catch {
+                issues.append(RuleSetLoadIssue(fileName: name, reason: "It could not be read (\(PrivateFiles.describe(error)))."))
+                continue
+            }
+            guard let data else { continue }                       // removed while we were listing
+            let set: RuleSet
+            do { set = try Self.parse(data) }
+            catch {
+                issues.append(RuleSetLoadIssue(fileName: name, reason: Self.sentence(error)))
+                continue
+            }
+            guard set.id == id else {
+                issues.append(RuleSetLoadIssue(fileName: name, ruleSetName: set.name,
+                    reason: "The file holds a different rule set than its name says, so it was not loaded."))
+                continue
+            }
+            do { try RuleValidator.validate(set); result.append(set) }
+            catch {
+                // A set that no longer validates (validation can tighten between versions) is reported by name, never dropped
+                // silently. The file stays on disk untouched.
+                issues.append(RuleSetLoadIssue(fileName: name, ruleSetName: set.name, reason: "It needs fixing: \(Self.sentence(error))"))
+            }
+        }
+        loadIssues = issues
         return result.sorted {
             let order = $0.name.localizedStandardCompare($1.name)
             return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
@@ -153,7 +186,7 @@ public actor RuleSetStore: RuleSetStoring {
             var st = stat()
             guard lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFREG,
                   Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec)) < cutoff else { continue }
-            unlink(path)
+            unlink(path)   // arbor:allow-delete (this store's own stale temp file)
         }
     }
 
@@ -180,6 +213,13 @@ public actor RuleSetStore: RuleSetStoring {
 
     /// Bounded, versioned, validated. Throws `ArborError` only.
     static func decode(_ data: Data) throws -> RuleSet {
+        let ruleSet = try parse(data)
+        try RuleValidator.validate(ruleSet)
+        return ruleSet
+    }
+
+    /// Bounded and versioned, NOT yet validated: lets the loader name a set that no longer validates.
+    static func parse(_ data: Data) throws -> RuleSet {
         guard data.count <= RuleValidationLimits.maximumImportBytes else {
             throw ArborError.invalidRuleSet(reason: "the file is larger than \(RuleValidationLimits.maximumImportBytes / 1024) KB")
         }
@@ -194,11 +234,14 @@ public actor RuleSetStore: RuleSetStoring {
             throw ArborError.invalidRuleSet(reason: "the file has no format version, so it cannot be trusted as a rule set; export it again from a current version of the app")
         }
         guard version == formatVersion else { throw ArborError.unsupportedFormatVersion(version) }
-        let ruleSet: RuleSet
-        do { ruleSet = try decoder.decode(Envelope.self, from: data).ruleSet }
+        do { return try decoder.decode(Envelope.self, from: data).ruleSet }
         catch { throw ArborError.invalidRuleSet(reason: "the rule set inside the file is malformed") }
-        try RuleValidator.validate(ruleSet)
-        return ruleSet
+    }
+
+    /// A sentence for the user from an engine error.
+    private static func sentence(_ error: Error) -> String {
+        let text = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        return text.hasSuffix(".") ? text : text + "."
     }
 
     /// Deepest nesting of `[` and `{` outside strings, counted over the raw bytes without recursion. Stops as

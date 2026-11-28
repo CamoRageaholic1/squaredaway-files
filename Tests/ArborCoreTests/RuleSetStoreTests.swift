@@ -154,6 +154,48 @@ struct RuleSetStoreTests {
         #expect(FileManager.default.fileExists(atPath: stranger), "anything not shaped like this store's temp file is left alone")
     }
 
+    @Test func aSavedSetThatNoLongerValidatesIsReportedByNameNotDropped() async throws {      // RS-1
+        let t = try TempDir("rs-issues"); defer { t.remove() }
+        let s = store(t)
+        let good = sample("Good"); try await s.save(good)
+        // A set that was valid when saved and is not any more (validation can tighten): written straight to its file.
+        let broken = RuleSet(name: "Half built", rules: [Rule(name: "r", conditions: [.nameRegex("(")], action: .addTag("t"))])
+        let brokenFile = Paths.join(folder(t), broken.id.uuidString.lowercased() + ".json")
+        try RuleSetStore.encode(broken).write(to: URL(fileURLWithPath: brokenFile))
+        // And a damaged file with a valid name, plus strangers that are not rule set files at all.
+        let damagedName = UUID().uuidString.lowercased() + ".json"
+        try Data("not json".utf8).write(to: URL(fileURLWithPath: Paths.join(folder(t), damagedName)))
+        try Data("x".utf8).write(to: URL(fileURLWithPath: Paths.join(folder(t), ".DS_Store")))
+        try Data("x".utf8).write(to: URL(fileURLWithPath: Paths.join(folder(t), "notes.txt")))
+
+        #expect(try await s.loadAll() == [good], "the usable set is still returned")
+        let issues = await s.lastLoadIssues()
+        #expect(issues.count == 2, "only the two rule set files are reported, not strangers: \(issues)")
+        let namedBroken = issues.first { $0.ruleSetName == "Half built" }
+        #expect(namedBroken?.fileName == broken.id.uuidString.lowercased() + ".json")
+        #expect(namedBroken?.reason.contains("needs fixing") == true)
+        #expect(issues.first { $0.fileName == damagedName }?.ruleSetName == nil)
+        #expect(FileManager.default.fileExists(atPath: brokenFile), "the file stays on disk untouched")
+
+        try FileManager.default.removeItem(atPath: brokenFile)
+        try FileManager.default.removeItem(atPath: Paths.join(folder(t), damagedName))
+        _ = try await s.loadAll()
+        #expect(await s.lastLoadIssues().isEmpty, "the next load starts clean")
+    }
+
+    @Test func aSupportFolderOthersCanWriteToIsRefusedButOneTheyCanOnlyReadIsTightened() async throws {   // RA-2
+        let t = try TempDir("rs-policy"); defer { chmod(Paths.standardized(t.at("support")), 0o700); t.remove() }
+        let support = Paths.standardized(t.at("support"))
+        try FileManager.default.createDirectory(atPath: support, withIntermediateDirectories: true)
+        try #require(chmod(support, 0o775) == 0)
+        await #expect(throws: ArborError.self) { try await store(t).save(sample()) }
+        try #require(chmod(support, 0o777) == 0)
+        await #expect(throws: ArborError.self) { try await store(t).save(sample()) }
+        try #require(chmod(support, 0o755) == 0)
+        try await store(t).save(sample())
+        #expect(mode(support) == 0o700, "readable-by-others is tightened, not refused")
+    }
+
     @Test func atomicWritesLeaveNoTempFiles() async throws {
         let t = try TempDir("rs-atomic"); defer { t.remove() }
         let s = store(t)

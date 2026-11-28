@@ -75,6 +75,16 @@ struct UndoSheet: View {
                 }
                 .font(.callout)
                 .accessibilityElement(children: .combine)
+                if !r.removedFolders.isEmpty {
+                    // Nothing disappears without a word: empty folders the run had created go back to the Trash.
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label(r.removedFolders.count == 1 ? "Also moved one empty folder to the Trash:" : "Also moved \(r.removedFolders.count) empty folders to the Trash:",
+                              systemImage: "trash")
+                        ForEach(r.removedFolders, id: \.self) { Text($0.abbreviatedPath).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                    }
+                    .font(.callout)
+                    .accessibilityElement(children: .combine)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()

@@ -159,6 +159,42 @@ struct RootAccessTests {
         #expect(await a.currentRoots().isEmpty, "a root that cannot be found must not stay granted")
     }
 
+    @Test func aFolderThatCannotBeOpenedIsNotGrantedAndLeavesNothingBehind() async throws {   // found by the sandbox test
+        let t = try TempDir("roots-noaccess"); defer { chmod(t.p("Closed"), 0o700); t.remove() }
+        let closed = try t.folder("Closed")
+        try #require(chmod(closed.path, 0) == 0)
+        let access = RootAccess(supportDirectory: support(t))
+        await #expect(throws: ArborError.self) { try await access.addRoot(closed) }
+        #expect(await access.currentRoots().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: roots(t)), "a refused root is not saved")
+    }
+
+    @Test func restoreReportsAndDropsAGrantThatLostItsAccess() async throws {
+        let t = try TempDir("roots-lostaccess"); defer { chmod(t.p("Shut"), 0o700); t.remove() }
+        let shut = try t.folder("Shut"), fine = try t.folder("Fine")
+        let a = RootAccess(supportDirectory: support(t))
+        try await a.addRoot(shut); try await a.addRoot(fine)
+        await a.stopAccessingAll()
+        try #require(chmod(shut.path, 0) == 0)
+        let b = RootAccess(supportDirectory: support(t))
+        #expect(try await b.restoreRoots().map { Paths.standardized($0) } == [Paths.canonicalFolder(t.p("Fine"))])
+        #expect(await b.lastRestoreIssues().map(\.path) == [Paths.canonicalFolder(t.p("Shut"))])
+        #expect(await b.currentRoots().map { Paths.standardized($0) } == [Paths.canonicalFolder(t.p("Fine"))])
+        try #require(chmod(shut.path, 0o700) == 0)
+        #expect(try await b.restoreRoots().count == 2, "the entry was kept, so it comes back when access does")
+    }
+
+    @Test func aSupportFolderOthersCanWriteToIsRefused() async throws {                     // RA-2
+        let t = try TempDir("roots-policy"); defer { chmod(Paths.standardized(support(t)), 0o700); t.remove() }
+        let dir = Paths.standardized(support(t))
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try #require(chmod(dir, 0o777) == 0)
+        let access = RootAccess(supportDirectory: support(t))
+        await #expect(throws: ArborError.self) { try await access.addRoot(try t.folder("A")) }
+        #expect(!FileManager.default.fileExists(atPath: roots(t)))
+        #expect(await access.currentRoots().isEmpty, "a root whose bookmark could not be saved is not granted")
+    }
+
     @Test func removingARootForgetsItCompletely() async throws {
         let t = try TempDir("roots-remove"); defer { t.remove() }
         let a = try t.folder("A"), b = try t.folder("B")

@@ -79,6 +79,9 @@ final class AppModel {
     var roots: [URL] = []
     /// Saved folders the last launch could not bring back, with the reason. Shown in a dismissible banner.
     var restoreIssues: [RootRestoreIssue] = []
+    /// Saved rule sets that could not be loaded (for example one that no longer passes validation), with the reason.
+    /// They are listed by name; the files stay on disk untouched.
+    var ruleSetIssues: [RuleSetLoadIssue] = []
     var selectedRoot: URL?
     var sidebarSelection: SidebarItem?
     var ruleSets: [RuleSet] = []
@@ -112,6 +115,8 @@ final class AppModel {
     @ObservationIgnored private var activationObserver: NSObjectProtocol?
     @ObservationIgnored private var dropObserver: NSObjectProtocol?
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var didRestore = false
+    @ObservationIgnored private var pendingOpen: [URL] = []
 
     init() {
         let made = EngineFactory.make()
@@ -187,18 +192,55 @@ final class AppModel {
         }
         do {
             ruleSets = try await engine.ruleSets.loadAll()
+            ruleSetIssues = await engine.ruleSets.lastLoadIssues()
         } catch {
             alert = Self.failure("Could not read your rules", error,
                                  next: "They are still on disk and have not been changed. Quit and open \(AppInfo.name) again; if this keeps happening, check the permissions of its folder in Application Support.")
         }
         activeRuleSetID = ruleSets.first?.id
         if let first = roots.first { select(.root(first)) }
+        didRestore = true
+        if !pendingOpen.isEmpty { let urls = pendingOpen; pendingOpen = []; openFolders(urls) }
+    }
+
+    /// Folders handed to the app by the system: dropped on the Dock icon, or opened with "Open With". This is the
+    /// same grant path as the Add Folder panel (the system gives the app access to exactly these folders, and the
+    /// engine turns that into a saved bookmark), so it works in the sandboxed build too.
+    func openFolders(_ urls: [URL]) {
+        guard didRestore else { pendingOpen += urls; return }      // wait until saved folders are back
+        guard !isShuttingDown else { return }
+        Task {
+            var added: URL?
+            for url in urls {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                var isDirectory: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+                    alert = AlertInfo(title: "\(url.lastPathComponent) is not a folder",
+                                      message: "\(AppInfo.name) organizes folders. Drop a folder, not a file.")
+                    continue
+                }
+                do {
+                    try await engine.roots.addRoot(url)
+                    added = url
+                } catch {
+                    alert = Self.failure("Could not add \(url.lastPathComponent)", error, next: "Choose a different folder.")
+                }
+            }
+            guard let added, let granted = try? await engine.roots.restoreRoots() else { return }
+            roots = granted
+            let canonical = added.resolvingSymlinksInPath().standardizedFileURL.path
+            if let match = granted.first(where: { $0.resolvingSymlinksInPath().standardizedFileURL.path == canonical }) {
+                select(.root(match))
+            }
+        }
     }
 
     /// Quit: stop new work, ask a running apply to stop, WAIT for apply and undo to reach a safe point, and only
     /// then give up folder access. Cancellation is cooperative, so this can take a moment; the app stays alive
     /// ("finishing") rather than pretending it has stopped.
     func dismissRestoreIssues() { restoreIssues = [] }
+    func dismissRuleSetIssues() { ruleSetIssues = [] }
 
     func shutdown() async {
         isShuttingDown = true
