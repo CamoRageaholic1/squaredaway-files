@@ -1,0 +1,161 @@
+import Darwin
+import Foundation
+import Testing
+@testable import SquaredAwayCore
+
+/// The undo confirmation must show what undo will really do. `undoPreview(for:)` is the engine's
+/// answer; these tests hold it to three promises, each checked against the undo that follows:
+///   1. `blocked` is exactly the set of entries undo then skips;
+///   2. the entries not blocked are exactly the ones undo then restores, and `entries` is the stored
+///      run's undoable entries in undo order (last change first), never the caller's copy;
+///   3. asking for a preview changes nothing: the fixture tree and the journal read the same after it.
+/// Renames only, inside one folder: nothing is trashed and no folder is created.
+@Suite(.enabled(if: SafetyRuntime.engineAvailable), .serialized)
+struct UndoPreviewSafetyTests {
+    /// Applies `count` renames (item-i.txt -> item-i-moved.txt) and returns the run and the URLs.
+    private func appliedRun(_ f: SafetyFixture, _ e: SquaredAwayEngine, count: Int = 3) async throws
+        -> (OperationRun, sources: [URL], destinations: [URL]) {
+        var sources: [URL] = [], destinations: [URL] = []
+        for i in 0..<count {
+            sources.append(try f.file("item-\(i).txt", "payload-\(i)"))
+            destinations.append(f.root.appendingPathComponent("item-\(i)-moved.txt"))
+        }
+        let run = try await f.apply(e, zip(sources, destinations).map { f.item(.rename(from: $0, to: $1)) })
+        try #require(run.entries.filter { $0.outcome == .done }.count == count)
+        return (run, sources, destinations)
+    }
+
+    private func stored(_ e: SquaredAwayEngine, _ run: OperationRun) async throws -> OperationRun {
+        try #require(try await e.undoer.recentRuns(limit: 10).first { $0.id == run.id })
+    }
+
+    /// Everything on disk that a preview could have changed: the folder tree, and every journal file
+    /// except SQLite's shared-memory index, which the database library may touch when it only reads.
+    private func observable(_ f: SafetyFixture) throws -> [String: SnapshotEntry] {
+        try f.snapshot(f.base).filter { !$0.key.hasSuffix("-shm") }
+    }
+
+    /// Takes a preview, checks promise 3, runs undo, and checks promises 1 and 2. Returns both.
+    @discardableResult
+    private func previewThenUndo(_ f: SafetyFixture, _ e: SquaredAwayEngine, _ run: OperationRun,
+                                 handing handed: OperationRun? = nil) async throws -> (UndoPreview, UndoReport) {
+        let before = try await stored(e, run)
+        let undoable = before.entries.filter { $0.outcome == .done }.map(\.id)
+        let diskBefore = try observable(f)
+
+        let preview = try await e.undoer.undoPreview(for: handed ?? run)
+        #expect(try observable(f) == diskBefore, "asking for a preview changed the folder or the journal")
+        #expect(try await stored(e, run).entries == before.entries, "asking for a preview changed the stored run")
+        #expect(preview.runID == run.id)
+        #expect(preview.entries.map(\.id) == Array(undoable.reversed()),
+                "entries must be the stored run's undoable entries, last change first")
+        #expect(Set(preview.blocked.keys).isSubset(of: Set(preview.entries.map(\.id))))
+        #expect(preview.blocked.values.allSatisfy { !$0.isEmpty }, "every blocked entry needs a reason")
+
+        let report = try await e.undoer.undo(run)
+        let after = try await stored(e, run)
+        let restoredIDs = Set(after.entries.filter { $0.outcome == .undone }.map(\.id))
+            .subtracting(before.entries.filter { $0.outcome == .undone }.map(\.id))
+        #expect(Set(preview.blocked.keys) == Set(report.skipped.map(\.id)),
+                "preview said \(preview.blocked.count) blocked, undo skipped \(report.skipped.count): \(report.skipped.map { $0.message ?? "" })")
+        #expect(Set(preview.entries.map(\.id)).subtracting(preview.blocked.keys) == restoredIDs,
+                "the entries the preview did not block must be exactly the ones undo restored")
+        #expect(report.restored == restoredIDs.count)
+        return (preview, report)
+    }
+
+    @Test func aCleanRunPreviewsEveryChangeAsRestorable() async throws {
+        let f = try SafetyFixture(); let e = try await f.live()
+        let (run, sources, _) = try await appliedRun(f, e)
+        let (preview, report) = try await previewThenUndo(f, e, run)
+        #expect(preview.entries.count == 3 && preview.blocked.isEmpty)
+        #expect(report.restored == 3)
+        for (i, source) in sources.enumerated() { #expect(try f.content(source) == "payload-\(i)") }
+        await e.roots.stopAccessingAll()
+    }
+
+    @Test func aReoccupiedOriginalPlaceIsPreviewedAsBlocked() async throws {
+        let f = try SafetyFixture(); let e = try await f.live()
+        let (run, sources, destinations) = try await appliedRun(f, e)
+        _ = try f.file("item-1.txt", "new occupant")   // the user put something at an original place
+        let (preview, report) = try await previewThenUndo(f, e, run)
+        #expect(preview.blocked.count == 1 && report.restored == 2)
+        #expect(try f.content(sources[1]) == "new occupant")
+        #expect(try f.content(destinations[1]) == "payload-1")
+        await e.roots.stopAccessingAll()
+    }
+
+    @Test func anItemTheUserMovedAgainIsPreviewedAsBlocked() async throws {
+        let f = try SafetyFixture(); let e = try await f.live()
+        let (run, _, destinations) = try await appliedRun(f, e)
+        let elsewhere = f.root.appendingPathComponent("user-moved.txt")
+        try f.fm.moveItem(at: destinations[0], to: elsewhere)
+        let (preview, report) = try await previewThenUndo(f, e, run)
+        #expect(preview.blocked.count == 1 && report.restored == 2)
+        #expect(try f.content(elsewhere) == "payload-0")
+        await e.roots.stopAccessingAll()
+    }
+
+    @Test func aReplacementAtTheDestinationIsPreviewedAsBlocked() async throws {
+        let f = try SafetyFixture(); let e = try await f.live()
+        let (run, sources, destinations) = try await appliedRun(f, e)
+        let elsewhere = f.root.appendingPathComponent("user-moved.txt")
+        try f.fm.moveItem(at: destinations[2], to: elsewhere)
+        _ = try f.file(destinations[2].lastPathComponent, "unrelated replacement")
+        let (preview, report) = try await previewThenUndo(f, e, run)
+        #expect(preview.blocked.count == 1 && report.restored == 2)
+        #expect(try f.content(destinations[2]) == "unrelated replacement")
+        #expect(!f.exists(sources[2]))
+        await e.roots.stopAccessingAll()
+    }
+
+    @Test func aRemovedFolderBlocksEveryChangeInThePreview() async throws {
+        let f = try SafetyFixture(); let e = try await f.live()
+        let (run, _, destinations) = try await appliedRun(f, e)
+        try await e.roots.removeRoot(f.root)
+        let (preview, report) = try await previewThenUndo(f, e, run)
+        #expect(preview.entries.count == 3 && preview.blocked.count == 3 && report.restored == 0)
+        for (i, destination) in destinations.enumerated() { #expect(try f.content(destination) == "payload-\(i)") }
+        await e.roots.stopAccessingAll()
+    }
+
+    @Test func afterAFullUndoThePreviewIsEmpty() async throws {
+        let f = try SafetyFixture(); let e = try await f.live()
+        let (run, _, _) = try await appliedRun(f, e)
+        _ = try await e.undoer.undo(run)
+        let (preview, report) = try await previewThenUndo(f, e, run)
+        #expect(preview.entries.isEmpty && preview.blocked.isEmpty && report.restored == 0)
+        await e.roots.stopAccessingAll()
+    }
+
+    /// AS-024's root: the app once listed changes from its own copy of the run. The preview must
+    /// answer from the stored run by id, whatever entries the caller hands in.
+    @Test func thePreviewIgnoresTheCallersCopyOfTheRun() async throws {
+        let f = try SafetyFixture(); let e = try await f.live()
+        let (run, _, _) = try await appliedRun(f, e)
+        var emptied = run; emptied.entries = []
+        var invented = run
+        invented.entries = [OperationEntry(kind: "rename", fromPath: f.outside.path + "/never-existed",
+                                           toPath: f.outside.path + "/never-existed-2", outcome: .done)]
+        for handed in [emptied, invented] {
+            let preview = try await e.undoer.undoPreview(for: handed)
+            #expect(preview.entries.count == 3, "the preview listed \(preview.entries.count) entries from the caller's copy")
+            #expect(preview.entries.allSatisfy { entry in run.entries.contains { $0.id == entry.id } })
+        }
+        try await previewThenUndo(f, e, run, handing: invented)
+        await e.roots.stopAccessingAll()
+    }
+
+    @Test func stepsThatWereSkippedAtApplyAreNotInThePreview() async throws {
+        let f = try SafetyFixture(); let e = try await f.live()
+        let a = try f.file("a.txt", "A"); let b = try f.file("b.txt", "B")
+        _ = try f.file("taken.txt", "already here")
+        let run = try await f.apply(e, [f.item(.rename(from: a, to: f.root.appendingPathComponent("a-moved.txt"))),
+                                         f.item(.rename(from: b, to: f.root.appendingPathComponent("taken.txt")))])
+        try #require(run.entries.filter { $0.outcome == .done }.count == 1)
+        let (preview, report) = try await previewThenUndo(f, e, run)
+        #expect(preview.entries.count == 1 && preview.blocked.isEmpty && report.restored == 1)
+        #expect(try f.content(b) == "B")
+        await e.roots.stopAccessingAll()
+    }
+}
