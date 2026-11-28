@@ -11,9 +11,10 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet.** As of 09:20 one Medium is open (SEC-052, the tampered-journal side of AS-028:
-a forged journal entry gets a never-added file sent to the Trash by Undo; the fix is written and not yet in the
-tree), found after three full greens of the release gate. Before that, every engine
+**Would I ship today? No.** As of 09:30 one High is open (SEC-053: recovery sends whatever the journal names as its
+temporary copy to the Trash, so a forged journal entry gets a never-added file or folder trashed at the next launch,
+with no click). It was found, with a Medium that is fixed since (SEC-052), after three full greens of the release
+gate. Before that, every engine
 finding in this review was fixed and retested, the last of them (SEC-048, Medium, found and fixed after 02:00)
 against engine `694889c`, where the whole suite passed again: 116 tests in 25 suites. In Phase D, on the renamed tree with
 the engine of 07:05 (`b216644`: the SEC-049 fix, the release pools and the one-transaction cancel), it is 126 tests
@@ -48,7 +49,8 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
-| SEC-052 | Undo's cross-volume cleanup sends the "verified copy" to the Trash without asking whether it is inside the added folders: a forged journal entry gets a never-added file trashed (the tampered-journal side of AS-028) | **Medium** | opus | **open**, found 09:20 after astra's and fable's AS-028; fix written by the engine lead, not yet in the tree; proof `TamperedJournalTests.forgedCrossVolumeEntryCannotSendAnOutsideFileToTheTrash` (known issue) |
+| SEC-053 | Recovery sends whatever exists at the journal's `temp_path` to the Trash, with no identity, containment or name check: a forged interrupted entry gets a never-added file or folder trashed when the journal is next read (at launch) | **High** | opus | **open**, found 09:24 in the journal-side sweep (astra found the same line independently, R5); proof `TamperedJournalTests.forgedInterruptedEntryCannotGetAnOutsideFolderTrashedAtLaunch` (known issue) |
+| SEC-052 | Undo's cross-volume cleanup sends the "verified copy" to the Trash without asking whether it is inside the added folders: a forged journal entry gets a never-added file trashed (the tampered-journal side of AS-028) | Medium | opus | **fixed** a07ce18, retested 09:30 (preview promises 0, undo restores 0 and says why, the never-added file stays) |
 | SEC-051 | The undo preview promises a step that undo then skips when the item is locked or a folder is read-only (the shared check does not look at whether a place may be changed) | Low | opus | **fixed** 64e523c + d6c82aa, retested 08:25 (all 5 cases blocked in the preview; fuzzer with locks and read-only folders: about 900 runs, 0 over-promises; read-only but movable things still put back) |
 | SEC-050 | Undo and its preview look at a journal-supplied path before asking whether it is inside the added folders: with a tampered journal the reason shown depends on whether an outside file exists | Info | opus | **fixed** 76c2a8d, retested (same answer whether the outside file exists or not; containment is decided from the path alone, first) |
 | SEC-049 | Previews that are never applied stay in memory: the engine keeps every issued preview (up to 4,096), about 1.2 KB per file each | Low | opus | **fixed** ebf62ef, retested (`AbandonedPreviewTests`: 53 MB -> 4.8 MB for 24 abandoned previews; `PlanAuthorityFieldTests` green before and after) |
@@ -84,7 +86,44 @@ owner's trial would be well spent.
 
 ## Open findings
 
-### SEC-052 A forged cross-volume entry gets a never-added file sent to the Trash — Medium (OPEN)
+### SEC-053 Recovery trashes whatever the journal calls its temporary copy — High (OPEN)
+**What.** `Recovery.settle` (`Sources/SquaredAwayCore/Recovery.swift:35`), settling a cross-volume move that was
+interrupted while the original is still in place: `if let temp = e.tempPath, FileIdentity.exists(temp) { _ = try?
+FileOps.trash(temp) }`. Whatever exists at the journal's `temp_path` goes to the Trash. Nothing asks whether it is
+the engine's own partial copy (no recorded identity is compared), whether it is inside the added folders, whether
+its name is one of the engine's temporary names, or whether it is a file at all.
+
+**When it runs.** Whenever the journal is read with nobody mid-run: `recentRuns` (the app calls it at launch), and
+before every apply, undo and Check Again. No Undo and no confirmation are involved.
+
+**Shown** on `d6c82aa` and again on `a07ce18`, on the test-owned volume
+(`forgedInterruptedEntryCannotGetAnOutsideFolderTrashedAtLaunch`): an ordinary one-step run, then that entry forged
+to "started, cross-volume, no verified copy, the original is this file in the added folder (with its true
+identity), the temporary copy is <a folder outside every added folder, with a file in it>". A new engine, the added
+folders restored, one call to `recentRuns`. The step then reads "skipped: Interrupted while copying; the original
+was not moved." and the never-added folder and its file are gone from their place, in the Trash.
+
+**Severity: High.** The attacker is the one the threat model names (someone who can write the app's support
+folder), as for SEC-048 and SEC-052, which were Medium because they also needed the user to choose Undo and a
+victim whose identity matched. This needs neither: a launch is enough, and the target is any file or folder the app
+can reach. It is not Critical: nothing is deleted or overwritten, the victim is in the Trash and can be put back.
+
+**Fix (the chief's order of 09:30, all three required before recovery may trash anything).** The path is inside the
+added folders as they are now, judged from the path alone; it is in the destination's own folder under one of the
+engine's temporary names for this run and step; and its identity equals one recorded for this step before the copy
+began. If any is missing: leave it where it is, say so in the step's message, never act on a folder, and when
+recovery is reached from a plain read without grants, touch no user file at all. **Check:** the test above,
+recorded as a known issue until then.
+
+### SEC-052 A forged cross-volume entry gets a never-added file sent to the Trash — Medium (FIXED a07ce18, retested)
+**Fix and retest (09:30 local, engine `a07ce18`).** Both cross-volume branches now ask containment of the copy's
+recorded path before looking at it, the step is blocked as a whole when the copy is outside the added folders or
+locked, and the added folders are asked again right before the Trash call. Retested: for the forged entry the
+preview promises 0, undo restores 0 and says why, and the never-added file stays where it is. One thing to know
+about the sentence undo shows ("... in a folder that is no longer added ... Add that folder again to undo it"): for
+a forged entry that is the journal talking; if the user then adds that folder, the entry is inside the added
+folders and undo will act on it. That is the trust the engine places in its own journal inside added folders, which
+this review has not treated as a finding; I name it so the owner knows it is there. *As found:*
 **Credit and cause.** Astra's independent read (08:48) saw that undo's cross-volume cleanup trashes the "verified
 copy" without asking whether its folder is still added; Fable reproduced it as AS-028 (Medium): after a
 cross-volume move, remove the destination folder from the sidebar, undo, and the copy is sent to the Trash from a
@@ -490,6 +529,20 @@ All retests ran inside the write jail against committed code (commit in the Stat
   re-read before each step; a removed root stops the next change (`removedRootIsNoLongerGranted`, Astra's suite).
   **Not as clean as I wrote (09:20):** that holds for every step that goes through the mover. It did not hold for
   the cleanup half of a cross-volume undo (AS-028, SEC-052), which trashed the copy without asking.
+- **Journal-side sweep (chief 09:25): every journal field that leads to an action on a path, forged to point
+  outside the added folders, then a launch-style read and an undo, on the test-owned volume.** Two findings:
+  `temp_path` of an interrupted cross-volume step (SEC-053, High, open) and the cross-volume copy named by `to_path`
+  (SEC-052, Medium, fixed). Clean on `a07ce18` (`everyOtherForgedJournalFieldLeavesOutsideFilesAlone`, plus the two
+  SEC-048 tests): `to_path` of a move and of a Trash record; `from_path` as the place undo puts an item back;
+  an `addTag` record on a file outside (its tag stays); `source_trash_path` naming a file that is in no Trash; a
+  cross-volume record whose copy to bring back is outside; a `created_folders` row naming an empty folder outside;
+  `temp_path` of an interrupted same-volume step. Read, not tested: a Trash record whose `from_path` is outside goes
+  through the same first question as the tested move; the settling of an interrupted undo and the recovery report
+  only read. Those reads (`lstat` of journal-named paths in `RecoveryReporting` and `Recovery.settle`, with no
+  containment question first) are the SEC-050 kind: they act on nothing and their answer reaches only the user's
+  screen. Outside this sweep and worth the owner knowing: the list of added folders is itself a file in the same
+  support folder; in the sandboxed build its entries are bookmarks only this app can mint, in a build without the
+  sandbox they are not, so there a tamperer who can forge the journal can also add a folder.
 - **What an independent read found after me (astra 08:48, reproduced by fable 09:02), in code I had reviewed:**
   AS-026 (Low) the undo preview is not strictly read-only on an engine that has not opened its journal yet (it can
   create the journal, or set a damaged one aside); my own test compared journal rows on an existing, healthy

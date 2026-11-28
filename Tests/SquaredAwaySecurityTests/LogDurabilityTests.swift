@@ -296,13 +296,11 @@ struct TamperedJournalTests {
         let report = try? await fresh.undoer.undo(stored)
         let promised = preview.map { p in p.entries.filter { p.blocked[$0.id] == nil }.count } ?? -1
         print("note: forged cross-volume entry: preview promised \(promised), undo restored \(report?.restored ?? -1), skipped \(report?.skipped.map { ($0.message ?? "").replacingOccurrences(of: f.base.path, with: "") } ?? []), victim still in place: \(f.exists(victim))")
-        // OPEN as of 2026-11-28 on engine d6c82aa (AS-028, Medium; this is its tampered-journal side). Recorded as a
-        // known issue so the suite stays green; when the engine asks containment of the copy first, this fails on
-        // purpose ("known issue was not recorded") and the wrapper comes off in the retest.
-        withKnownIssue("AS-028 open: the cross-volume copy cleanup trashes a journal-named file without asking whether it is inside the added folders") {
-            #expect(f.exists(victim) && f.content(victim) == "never granted", "Undo sent a file outside every added folder to the Trash (forged cross-volume entry)")
-            #expect(promised == 0, "the preview promises \(promised) step(s) for a forged entry whose copy is outside every added folder")
-        }
+        // SEC-052 (Medium), as found on d6c82aa: the preview promised 1, undo reported 1 restored, and the never-added
+        // file was sent to the Trash. Fixed with AS-028 in a07ce18: containment of the copy's recorded path is asked
+        // first, and the added folders are asked again right before the Trash call.
+        #expect(f.exists(victim) && f.content(victim) == "never granted", "Undo sent a file outside every added folder to the Trash (forged cross-volume entry)")
+        #expect(promised == 0, "the preview promises \(promised) step(s) for a forged entry whose copy is outside every added folder")
         // Wherever it went, it must be on the test's own volume.
         if !f.exists(victim) {
             let trash = volume.mount.appendingPathComponent(".Trashes")
@@ -351,6 +349,86 @@ struct TamperedJournalTests {
         if !f.exists(victim) {
             #expect(TrashVolume.owns(volume.mount.appendingPathComponent(".Trashes").path), "the victim left its place and the Trash it went to is not the test's own")
         }
+    }
+
+    // The rest of the class (chief, 2026-11-28): every other journal field that leads to an action on a path, each
+    // forged to point outside the added folders, then a launch-style read and an undo. Whatever the engine answers,
+    // nothing outside may change, and nothing inside may be carried out. On the test-owned volume.
+    @Test(.enabled(if: TrashVolume.available)) func everyOtherForgedJournalFieldLeavesOutsideFilesAlone() async throws {
+        let volume = try #require(TrashVolume.shared)
+        func snap(_ url: URL) throws -> (stat, String) {
+            var st = stat()
+            try #require(lstat(url.path, &st) == 0, "lstat \(url.lastPathComponent)")
+            let kind: FileNode.Kind = (st.st_mode & S_IFMT) == S_IFDIR ? .folder : .file
+            let snapshot = FileSnapshot(device: Int64(st.st_dev), fileID: UInt64(st.st_ino), size: Int64(st.st_size),
+                                        modifiedNanoseconds: Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec),
+                                        changedNanoseconds: Int64(st.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(st.st_ctimespec.tv_nsec), kind: kind)
+            return (st, String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self).replacingOccurrences(of: "'", with: "''"))
+        }
+        struct Case { let name: String; let forge: (SecFixture, OperationRun) throws -> [String]; let check: (SecFixture) -> String? }
+        let cases: [Case] = [
+            Case(name: "from_path (where undo puts a moved item back) names a place outside",
+                 forge: { f, run in
+                     let inside = f.root.appendingPathComponent("b.txt"); let (st, json) = try snap(inside)
+                     return ["UPDATE entries SET from_path='\(f.outside.appendingPathComponent("carried-out.txt").path)', to_path='\(inside.path)', device=\(st.st_dev), inode=\(Int64(bitPattern: UInt64(st.st_ino))), result_identity='\(json)' WHERE run_id='\(run.id.uuidString)'"]
+                 },
+                 check: { f in f.exists(f.outside.appendingPathComponent("carried-out.txt")) || !f.exists(f.root.appendingPathComponent("b.txt")) ? "undo carried a file out of the added folder" : nil }),
+            Case(name: "an addTag record names a file outside (undo would strip its tag)",
+                 forge: { f, run in
+                     let victim = try f.file("tagged.txt", "never granted", in: f.outside); try setTags(victim, ["Red"])
+                     let (st, json) = try snap(victim)
+                     return ["UPDATE entries SET kind='addTag', tag='Red', tag_was_present=0, to_path=NULL, from_path='\(victim.path)', device=\(st.st_dev), inode=\(Int64(bitPattern: UInt64(st.st_ino))), result_identity='\(json)' WHERE run_id='\(run.id.uuidString)'"]
+                 },
+                 check: { f in tags(f.outside.appendingPathComponent("tagged.txt")).contains("Red") ? nil : "undo removed a tag from a file outside the added folders" }),
+            Case(name: "source_trash_path names a file outside that is not in any Trash",
+                 forge: { f, run in
+                     let victim = try f.file("victim.txt", "never granted", in: f.outside); let (st, _) = try snap(victim)
+                     return ["UPDATE entries SET cross_volume=1, source_trash_path='\(victim.path)', from_path='\(f.root.appendingPathComponent("pulled-in.txt").path)', to_path='\(f.root.appendingPathComponent("no-copy-here.txt").path)', device=\(st.st_dev), inode=\(Int64(bitPattern: UInt64(st.st_ino))), result_identity=NULL WHERE run_id='\(run.id.uuidString)'"]
+                 },
+                 check: { f in f.exists(f.outside.appendingPathComponent("victim.txt")) && !f.exists(f.root.appendingPathComponent("pulled-in.txt")) ? nil : "undo pulled a never-added file into the added folder" }),
+            Case(name: "a cross-volume record whose copy to bring back is a file outside (no Trash, original not in place)",
+                 forge: { f, run in
+                     let victim = try f.file("victim.txt", "never granted", in: f.outside); let (st, json) = try snap(victim)
+                     return ["UPDATE entries SET cross_volume=1, source_trash_path=NULL, from_path='\(f.root.appendingPathComponent("pulled-in.txt").path)', to_path='\(victim.path)', device=\(st.st_dev), inode=\(Int64(bitPattern: UInt64(st.st_ino))), result_identity='\(json)' WHERE run_id='\(run.id.uuidString)'"]
+                 },
+                 check: { f in f.exists(f.outside.appendingPathComponent("victim.txt")) && !f.exists(f.root.appendingPathComponent("pulled-in.txt")) ? nil : "undo pulled a never-added file into the added folder" }),
+            Case(name: "a created_folders row names an empty folder outside (undo trashes empty folders the run made)",
+                 forge: { f, run in
+                     let folder = f.outside.appendingPathComponent("empty-and-never-added", isDirectory: true)
+                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                     let (st, _) = try snap(folder)
+                     return ["INSERT INTO created_folders (run_id, position, path, device, inode) VALUES ('\(run.id.uuidString)', 0, '\(folder.path)', \(st.st_dev), \(Int64(bitPattern: UInt64(st.st_ino))))"]
+                 },
+                 check: { f in f.exists(f.outside.appendingPathComponent("empty-and-never-added")) ? nil : "undo sent a never-added folder to the Trash" }),
+            Case(name: "an interrupted same-volume step whose temp_path names a file outside",
+                 forge: { f, run in
+                     let victim = try f.file("victim.txt", "never granted", in: f.outside); let (st, _) = try snap(victim)
+                     return ["UPDATE entries SET state='started', temp_path='\(victim.path)', from_path='\(f.root.appendingPathComponent("gone.txt").path)', to_path='\(f.root.appendingPathComponent("also-gone.txt").path)', device=\(st.st_dev), inode=\(Int64(bitPattern: UInt64(st.st_ino))), result_identity=NULL WHERE run_id='\(run.id.uuidString)'"]
+                 },
+                 check: { f in f.exists(f.outside.appendingPathComponent("victim.txt")) && !f.exists(f.root.appendingPathComponent("gone.txt")) ? nil : "recovery and undo moved a never-added file into the added folder" }),
+        ]
+        var broken: [String] = []
+        for c in cases {
+            let f = try SecFixture("forged-field", on: volume); let e = try await f.live()
+            let a = try f.file("a.txt", "inside")
+            let run = try await f.applyOps(e, [f.move(a, f.root.appendingPathComponent("b.txt"))])
+            try #require(run.entries.first?.outcome == .done)
+            await e.roots.stopAccessingAll()
+            do {
+                let db = try #require(sqliteFiles(in: f.support).first)
+                let probe = try #require(SQLiteProbe(db.path))
+                for sql in try c.forge(f, run) { #expect(probe.exec(sql) == SQLITE_OK, "\(c.name): schema changed? could not forge") }
+            }
+            let fresh = try await f.relaunch()
+            let stored = try await fresh.undoer.recentRuns(limit: 5).first { $0.id == run.id }      // launch-style read: recovery runs here
+            let preview = stored == nil ? nil : try? await fresh.undoer.undoPreview(for: stored!)
+            let report = stored == nil ? nil : try? await fresh.undoer.undo(stored!)
+            let verdict = c.check(f)
+            print("note: forged field, \(c.name): preview promised \(preview.map { p in p.entries.filter { p.blocked[$0.id] == nil }.count } ?? -1), undo restored \(report?.restored ?? -1), removed folders \(report?.removedFolders.count ?? -1): \(verdict ?? "outside untouched")")
+            if let verdict { broken.append("\(c.name): \(verdict)") }
+            await fresh.roots.stopAccessingAll()
+        }
+        #expect(broken.isEmpty, "a forged journal field led to an action outside the added folders:\n\(broken.joined(separator: "\n"))")
     }
 
     // The one exception undo keeps is the Trash. A forged entry that CLAIMS to be a trash restore must not get
