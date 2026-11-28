@@ -1,0 +1,46 @@
+# Team contract
+
+Chief of staff: Friday (the Claude Code session in terminal t16). Four builders, one pane each. Repo: `~/Projects/arbor`, branch `main`, local only.
+
+## Who owns what (stay inside your paths)
+
+| Pane | Agent | Owns | Never touches |
+|---|---|---|---|
+| `opus` | Opus (Anthropic) | `Sources/ArborCore/**` except `API.swift`, `Tests/ArborCoreTests/**`, `scripts/build.sh`, `scripts/test.sh`, `Package.swift` | `Sources/Arbor/**`, `Tests/ArborCoreSafetyTests/**` |
+| `sonnet` | Sonnet (Anthropic) | `Sources/Arbor/**`, `scripts/bundle.sh`, `Resources/` | `Sources/ArborCore/**`, tests |
+| `astra` | Astra (OpenAI) | `Tests/ArborCoreSafetyTests/**`, `docs/SAFETY_AUDIT.md` | all of `Sources/**` |
+| `grok` | Grok (xAI) | `README.md`, `CONTRIBUTING.md`, `docs/*.md` except SPEC/CONTRACT/STATUS/CHANGES/SAFETY_AUDIT, `.github/**` | all code |
+| chief | Friday | `Sources/ArborCore/API.swift`, `docs/SPEC.md`, `docs/CONTRACT.md`, `docs/CHANGES.md`, `ATTRIBUTION.md`, `LICENSE` | |
+
+`Sources/ArborCore/API.swift` is the contract. Do not edit it. If you need a signature changed or added, append a request to `docs/CHANGES.md` (what, why, proposed signature) and keep working against the current one; the chief answers there.
+
+## Status board
+Each builder appends one line to `docs/STATUS.md` when a milestone-sized step lands: `YYYY-MM-DD HH:MM  <pane>  <what landed>  <what is next or blocked>`. Keep it short. The chief reads it.
+
+## Build environment (read this, it is odd)
+SwiftPM does NOT work on this Mac: the Command Line Tools `swift build` fails to link package manifests. There is no Xcode and no XCTest, only Swift Testing (`import Testing`, `@Test`, `#expect`). So:
+- `scripts/build.sh` compiles ArborCore (as a module and static lib) and the Arbor executable with plain `swiftc` into `.build/local/`.
+- Shell commands that call `swiftc` or `xcrun` must run outside any sandbox that blocks `xcrun`'s cache directory.
+- `Package.swift` is kept for contributors who have Xcode. Keep it correct, never rely on it here.
+- Opus owns making tests runnable locally (`scripts/test.sh`): compile ArborCore with `-enable-testing`, compile a test dir against the Testing framework in `/Library/Developer/CommandLineTools/Library/Developer/Frameworks`, run it. Astra and Opus both use that script.
+
+## Safety invariants (the product's promise; tests exist for each)
+1. Nothing changes on disk without a preview that the user applied. The planner never writes.
+2. Never delete. The only removal is moving to the Trash (`FileManager.trashItem`).
+3. Never overwrite. If the destination exists the item is blocked, not replaced.
+4. Moves use `FileManager` move on the same volume; cross-volume is flagged and handled as copy-verify-then-trash-source, never copy-then-delete.
+5. Case-only renames go through a temporary name (two-step).
+6. Packages are single items. Symlinks are never followed. iCloud placeholders are never read.
+7. The intent is written to the operation log before the first change. Undo reverses in reverse order and never overwrites.
+8. Protected paths (`/`, `/System`, `/Library`, `/Applications`, `/usr`, `/bin`, `/private`, the home folder itself, `~/Library`) can never be a source or destination.
+9. Offline, no telemetry, no network code at all. The operation log stores paths only.
+10. No third-party dependencies.
+
+## Git
+Identity is already set in the repo (CamoZeroDay noreply). Commit only your own paths: `git add <your paths> && git commit -m "<pane>: <what>"`. If `.git/index.lock` exists, wait a few seconds and retry. Do not rebase, amend, force anything, add a remote, or push. David decides about publishing.
+
+## Attribution
+`ATTRIBUTION.md` and the About panel in the app carry the CamoZeroDay maker's mark. Sonnet builds the About panel. The asset is `Sources/Arbor/Resources/CamoZeroDay_Makers_Mark_Transparent.svg` (light artwork, transparent: it must sit on a dark surface). `assets/attribution/CamoZeroDay_Makers_Mark_Dark.png` is a pre-rendered 2240 x 1360 version on #151814 for tools that cannot draw SVG. Do not recolor or redraw the mark.
+
+## Working name
+"Arbor". Keep the name in one place (`AppInfo`-style constant) so renaming later is cheap.
