@@ -11,7 +11,19 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet.** **15:30: the class is still NOT closed, by the second vendor's read of `fa75120`.
+**Would I ship today? Not yet.** **16:25: on `53d615f` my suite passes in all three builds (155 tests; plain,
+ThreadSanitizer, AddressSanitizer; no reports). That commit answers the three points of 15:30 below by narrowing
+what is claimed instead of trying to prove it: a new folder is "proved empty", not "made by the engine"; a copy
+folder goes to the Trash only if what it holds is proved, inside the Trash action, to be empty or equal to the
+step's source all the way down; a link's copy is proved equal on two non-blocking descriptors; a pipe at either
+name is refused at once; and destinations on exFAT and FAT disks are refused before anything is made, because
+the engine cannot check them safely yet. Whether that closes the class is for the first reader (reading now) and
+the second vendor (after 18:51, by the owner's decision of 15:40 the tag does not wait for that read). My part is
+three new fences in the source scans (see Checked) and the runs. Not reached by any test of mine, as before: the
+seam cases themselves; they are the data-integrity lead's and the engine lead's tests. Open in the safety audit
+and not mine: a move OFF an exFAT or FAT disk cannot be undone while the preview says it can (AS-049, Medium).**
+What follows is the text of 15:30, 14:30 and 14:05.
+**15:30: the class is still NOT closed, by the second vendor's read of `fa75120`.
 My suite passes on that commit in all three builds (152 tests; plain, ThreadSanitizer, AddressSanitizer; no
 reports), and that says less than it sounds: none of what is open is reached by my tests. Open, all found by the
 two independent readers and none by me: (1) AC8, a folder the engine creates. `fa75120` checks that what it opened
@@ -868,6 +880,28 @@ All retests ran inside the write jail against committed code (commit in the Stat
   issue (13:00). The data-integrity lead's fifth full run of the gate was green on that engine at 13:30, the
   security suite inside it 146 of 146. Sanitizers were last run on `8017bf8` (clean, 146 tests each); `0d432c9`
   differs from it in one reporting file.
+- **`53d615f` (16:25; AC8 narrowed to "proved empty", cleanup accounted for all the way down, AC9 proved equal,
+  pipes refused, exFAT and FAT destinations refused).** Whole suite, engine, tests and scanned sources from one
+  commit, jailed: plain 155 tests in 31 suites, pass, no known issue; ThreadSanitizer 155, pass, no reports;
+  AddressSanitizer 155, pass, no reports. Still true on it: 0 of 4 killed folder copies left hidden (3 in the
+  destination's Trash, 1 killed before a copy folder existed), so the new cleanup rule keeps SEC-054 fixed; a
+  folder moved to another volume arrives with 0 differences; the pipe-in-a-folder move fails cleanly and leaves
+  nothing. Three fences added to the source scans for this commit, each reading 0 unreviewed:
+  - `noOpenInTheEngineCanWaitOnAPipe`: every `open` and `openat` in the engine carries on its own line a flag that
+    cannot wait on a pipe (O_NONBLOCK, O_DIRECTORY, or O_CREAT with O_EXCL), or is one of eight reviewed lines:
+    six pass a `flags` variable, and every assignment of open flags to such a variable must itself carry
+    O_NONBLOCK; two open the app's own lock and journal files. This is the fault the readers found twice (10:53,
+    15:05) and no test of mine reached.
+  - `everyCallIntoTheChokePointIsReviewed`: the fourteen calls into `UserFiles` from the mover, undo, apply and
+    recovery are reviewed lines. The choke point proves what it is handed; AC4, AC5 and S1 to S3 were callers
+    handing it something they had not proved, so a new caller now fails the suite until it has been read.
+  - `cleanupRulesAreBuiltOnlyWhereReviewed`: the two wide contents rules (`.atMost`, `.atMostCopyOf`) are built on
+    four reviewed lines, in the mover and in recovery; `.anything` is never written out; the two proofs behind them
+    are called only from the choke point.
+  Read, not measured: the proof of "equal to the source" reads the leftover copy byte for byte, synchronously,
+  inside the Trash action. After an interrupted copy of a very large folder the next launch pays for that
+  comparison before anything else happens with the journal. Safe; possibly slow; nobody has timed it. And it gives
+  up at 256 levels of nesting or when it runs out of descriptors, leaving the folder and naming it.
 - **`fa75120` (15:20; AC8, AC9, the "copy was checked" mark, the older-record wording).** Whole suite, engine,
   tests and scanned sources from one commit, jailed: plain 152 tests in 31 suites, pass, no known issue;
   ThreadSanitizer 152, pass, no reports; AddressSanitizer 152, pass, no reports. What my suite adds for it:
