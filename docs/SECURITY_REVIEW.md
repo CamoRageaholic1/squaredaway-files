@@ -15,8 +15,8 @@ Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT
 finding in this review is fixed and retested, the last of them (SEC-048, Medium, found and fixed after 02:00)
 against engine `694889c`, where the whole suite passed again: 116 tests in 25 suites. In Phase D, on the renamed tree with
 the engine of 07:05 (`b216644`: the SEC-049 fix, the release pools and the one-transaction cancel), it is 126 tests
-in 29 suites, all passing. With the undo preview and its two follow-ups (`de02c94`, 07:55) it is 133 tests in 31 suites, all
-passing, with the five cases of one open Low recorded as known issues (SEC-051). Both sanitizers were rerun on that engine at 07:05 local, jailed,
+in 29 suites, all passing. With the undo preview and its follow-ups (`d6c82aa`, 08:25) it is 134 tests in 31 suites, all
+passing, with no known issue left: SEC-050 and SEC-051, both found in that review, are fixed and retested. Both sanitizers were rerun on that engine at 07:05 local, jailed,
 whole suite: ThreadSanitizer 126 of 126 with no race reports, AddressSanitizer 126 of 126 with no reports.
 
 What I would stand behind: the mutation path and the root boundary. Moves are the kernel's no-overwrite rename
@@ -45,7 +45,7 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
-| SEC-051 | The undo preview promises a step that undo then skips when the item is locked or a folder is read-only (the shared check does not look at whether a place may be changed) | Low | opus | **open**, found 07:55 while attacking the carry-forward (de02c94); nothing is lost, undo skips and says why; proof `UndoPreviewFuzzTests.lockedOrReadOnlyPlacesAreNotPromised` (known issue, 5 cases) |
+| SEC-051 | The undo preview promises a step that undo then skips when the item is locked or a folder is read-only (the shared check does not look at whether a place may be changed) | Low | opus | **fixed** 64e523c + d6c82aa, retested 08:25 (all 5 cases blocked in the preview; fuzzer with locks and read-only folders: about 900 runs, 0 over-promises; read-only but movable things still put back) |
 | SEC-050 | Undo and its preview look at a journal-supplied path before asking whether it is inside the added folders: with a tampered journal the reason shown depends on whether an outside file exists | Info | opus | **fixed** 76c2a8d, retested (same answer whether the outside file exists or not; containment is decided from the path alone, first) |
 | SEC-049 | Previews that are never applied stay in memory: the engine keeps every issued preview (up to 4,096), about 1.2 KB per file each | Low | opus | **fixed** ebf62ef, retested (`AbandonedPreviewTests`: 53 MB -> 4.8 MB for 24 abandoned previews; `PlanAuthorityFieldTests` green before and after) |
 | SEC-044 | Root escape: a `..` hidden behind a combining mark is honored by the kernel, unseen by the engine | **High** | opus (+ sonnet) | **fixed** 2377c23, retested (proofs, 3,200 fuzzed plans, apply-side fuzzer). App-side rename check: sonnet, not yet verified |
@@ -80,7 +80,26 @@ owner's trial would be well spent.
 
 ## Open findings
 
-### SEC-051 The undo preview promises what a lock or a read-only folder makes undo skip — Low (OPEN)
+### SEC-051 The undo preview promises what a lock or a read-only folder makes undo skip — Low (FIXED 64e523c + d6c82aa, retested)
+**Fix and retest (08:25 local, engine `d6c82aa`).** The shared check now refuses, before promising: a lock or
+append-only flag on the item or on either folder, no write access to either folder (which also covers a read-only
+volume), a sticky folder that is not ours, a folder that changes parent without write access to itself, no read
+access for a copy to another volume, and for a tag change a locked or unwritable file. What those calls cannot
+settle reads as blocked. A step blocked this way is not carried forward, so a step that depends on it is blocked
+too. For a restore out of the Trash the Trash folder itself is not asked (`d6c82aa`): inside the app sandbox it
+might not answer as the system acts, and a refused restore is then skipped by undo with its reason, which is the
+documented limit. Retested: the five cases now read "promised 0", and undo skips the same steps; the fuzzer with
+locked items and read-only folders in its mix, three seeds of 300 cases: about 900 runs, 3,600 steps, 411 blocked,
+0 over-promises, 0 careful-side misses; and the other side, because undo shares the check
+(`whatIsReadOnlyButStillMovableIsPutBack`): a renamed or moved file made read-only, and a folder renamed in place
+and made read-only, are still promised and restored. Whole suite on `d6c82aa`: 134 tests in 31 suites, all pass, no
+known issue. **The chief's closing rule (08:10), which this review now follows:** the preview is a check at one
+moment, not a guarantee (the contract in `API.swift` says so). A refusal the engine cannot see in advance (an access
+list, system protection, a disk that goes away) is a documented limit, not a finding, as long as undo skips the
+step and says why. Not established by me: what a Trash restore does inside the app sandbox (the app lead is
+checking it live; it has been on the Not-checked list since pass 2).
+
+*As found:*
 **What.** The check that undo and its preview share (`OperationUndoer.reversal`, `Mover.preflight`) asks where the
 item is, whether it is the same item, whether the place it goes back to is inside the added folders and free. It
 does not ask whether those places may be changed. So the preview lists a step as able to be put back, and undo,
@@ -436,9 +455,10 @@ All retests ran inside the write jail against committed code (commit in the Stat
   steps, 0 over-promises, 18 careful-side misses (AS-025). After it, three seeds of 300 cases: about 900 runs, 3,600
   steps, 0 over-promises and 0 careful-side misses. Read for it: the carried view compares paths byte for byte and
   treats a place that matches a changed one only under another spelling (case, Unicode form) as unknown, which
-  blocks; a copy across volumes is unknown; a freed place is never promised. What the fuzzer did NOT cover, and
-  where I then found SEC-051: places that may not be changed (locks, read-only folders). Also not covered: runs on
-  two volumes, the Trash, and nested added folders.
+  blocks; a copy across volumes is unknown; a freed place is never promised. What the fuzzer did NOT cover at first, and
+  where I then found SEC-051: places that may not be changed (locks, read-only folders); they are in its mix now.
+  Still not covered by my fuzzer: runs on two volumes, the Trash (the safety suite has tests for both on disk
+  images), and nested added folders.
 - **Plan authority**: forged, edited and replayed plans are refused; grants come from current bookmarks and are
   re-read before each step; a removed root stops the next change (`removedRootIsNoLongerGranted`, Astra's suite).
 - **Fuzzing**: 150 random trees x templates per run: planning never wrote to disk (several runs, seeds printed).
