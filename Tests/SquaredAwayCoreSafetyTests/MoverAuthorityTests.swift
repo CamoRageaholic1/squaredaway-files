@@ -56,10 +56,10 @@ struct MoverAuthorityTests {
         #expect(published != "REPLACEMENT", "a file that was never verified got the destination name")
         #expect(originalStill, "the original went to the Trash although the verified copy was not what got its name")
         // Astra, 09:30: a fix that refuses to publish must not then clean the replacement away either.
-        // Still open after 4af37b7: the cleanup sends the copy folder to the Trash with that file in it.
-        withKnownIssue("AS-030 remainder: the cleanup removes the file someone else put in the copy folder") {
-            #expect(text(URL(fileURLWithPath: replacement)) == "REPLACEMENT", "the file someone else put there was removed by the cleanup")
-        }
+        // Between 4af37b7 and 5f75484 the cleanup sent the copy folder to the Trash with that file in it.
+        #expect(text(URL(fileURLWithPath: replacement)) == "REPLACEMENT", "the file someone else put there was removed by the cleanup")
+        #expect(thrown.map { "\($0)" }?.contains("holds something this step did not put there") == true,
+                "the refusal must say why the copy folder was left")
         #expect(text(held) == "the verified original")
     }
 
