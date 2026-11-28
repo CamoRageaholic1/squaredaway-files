@@ -2,6 +2,8 @@
 
 ## Current verdict
 
+**ONE OPEN FINDING, FOUND AFTER THE SEVENTH GREEN (Fable, 2026-11-28 18:03): AS-051, Medium: after a disk is unplugged and plugged in again under a new volume number, undoing a move onto it leaves the copy on the disk and reports a clean undo. Reproduced on the committed engine 2b5b775, the commit that check ran on; nothing is lost; carried as a known issue. The sentence "NO FINDING IS OPEN IN THIS FILE" in the paragraph below was true when written and is superseded. THE SEVENTH GREEN DOES NOT COVER THIS: no test looked there before.**
+
 **SEVENTH FULL CHECK GREEN (Fable, 2026-11-28 17:58) on HEAD 2034c75, engine and scripts identical to 2b5b775: `scripts/check.sh` exit 0, 21 of 21 steps; core 142, safety 184, security 157, app model 17, soak 1 (live heap 1737 -> 1753 KB over three cycles of 100000 items; peak footprint 433, 343, 215 MB reported, not judged). The AS-049 and AS-050 guards and Mythos's new fences are inside this checked commit. NO FINDING IS OPEN IN THIS FILE. Not covered by any check of mine: sanitizer runs (Mythos's evidence), Astra's read of 87e69ab and 2b5b775, rendered windows, real privacy prompts, real iCloud placeholders, power loss, a real USB stick, network volumes, undo after a volume is taken away and mounted again, the sandboxed app (Sonnet's evidence). It is not a clearance to distribute. The paragraph below is the state just before this check.**
 
 **STATE AT 2b5b775 (Fable, 2026-11-28 17:18): NO FINDING IS OPEN IN THIS FILE. AS-050 (fable-review's X5, Low) reproduced on 87e69ab and verified fixed at 2b5b775. Safety suite on 2b5b775: 184 tests in 33 suites, PASS, no known issue. NO FULL CHECK HAS RUN ON 2b5b775: the sixth green below is for 87e69ab, which still had AS-050. The seventh full check is to come.**
@@ -658,6 +660,18 @@ All three reproduce on the committed engine 0d432c9 (the commit of the fifth gre
 **Failing test:** `CheckAgainSafetyTests.checkAgainDoesNotSettleAnItemWhoseFolderWasRemovedMeanwhile`: two unproven steps in two added folders; a second connection holds the journal's write lock while Check Again runs; the second folder is removed from the grants during the wait. The call waited 0.68 s, and the second step was recorded done.
 
 **Fix:** read the added folders again and recompute each item after the previous awaited write.
+
+### AS-051 — Medium: after a disk is unplugged and plugged in again under a new volume number, undoing a move onto it leaves the copy on the disk and reports a clean undo
+
+**Severity reason:** nothing is lost. But the trigger is ordinary use (move to an external disk, unplug, plug in, undo), and the record says the change was taken back while the file is still on that disk. Someone who undid the move and hands the disk on believes the file is not on it.
+
+**Status:** OPEN, reproduced by Fable 2026-11-28 18:03 on the committed engine 2b5b775, the commit of the seventh green (scratch copy of the committed tree). **Owner:** chief to rank, opus to fix. **Since when:** by reading, since bc8fc33 (the copy is known by volume number and inode); not tested on older commits.
+
+**Failing test:** `RemountedVolumeTests.undoAfterTheDiskWasTakenAwayAndMountedAgain` (APFS and HFS+ images, a move onto the disk and a move off it; real planner, applier, undo preview and undo, with a fresh journal handle and undoer as after a relaunch; another image is mounted between detach and attach so the disk comes back under a new volume number). For a move ONTO the disk, in two runs on both formats: the volume number changed, the undo preview blocked 0, undo reported restored 1 and skipped none, the run is marked undone and the step undone with no message, and the file is at BOTH places. Carried as a known issue. For a move OFF the disk the undo is clean.
+
+**Why, by reading only:** the copy on the disk no longer matches the journaled volume number, so the cleanup treats it as not this run's copy and leaves it. That rule is right (it is the AS-040 fix). What is missing is saying so.
+
+**Fix:** when the copy cannot be proven after the original is back, the step must not be reported cleanly undone, and its message must name the copy left at its path (as AS-028 does for a copy in a folder that is no longer added); the undo preview should say the same before. Knowing a disk by something that survives a re-plug (the volume's UUID) would let the undo finish, and is a bigger change.
 
 ### AS-050 — Low: the preview of a move or a rename opens the item it only plans to act on (fable-review's X5)
 
