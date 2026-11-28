@@ -210,12 +210,17 @@ struct FolderProblemView: View {
     }
 }
 
-/// Opens the macOS privacy pages (a local system link; nothing is sent anywhere).
+/// Opens the macOS privacy pages. Each address is a fixed literal written here: nothing is interpolated or taken from
+/// outside data, and nothing is sent anywhere (a local system link that only opens System Settings).
 enum PrivacySettings {
-    static func openFilesAndFolders() { open("com.apple.preference.security?Privacy_FilesAndFolders") }
-    static func openFullDiskAccess() { open("com.apple.preference.security?Privacy_AllFiles") }
-    private static func open(_ pane: String) {
-        if let url = URL(string: "x-apple.systempreferences:\(pane)") { NSWorkspace.shared.open(url) }
+    private static let filesAndFoldersPane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")
+    private static let fullDiskAccessPane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+
+    static func openFilesAndFolders() { open(filesAndFoldersPane) }
+    static func openFullDiskAccess() { open(fullDiskAccessPane) }
+
+    private static func open(_ pane: URL?) {
+        if let pane { NSWorkspace.shared.open(pane) }
     }
 }
 
