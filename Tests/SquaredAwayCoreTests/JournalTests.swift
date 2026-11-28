@@ -12,7 +12,7 @@ import Testing
         _ = try await r.undoer.recentRuns(limit: 1)
         let db = try SQLiteDatabase(path: journal(r))
         #expect(try db.rows("PRAGMA journal_mode").first?.first?.text == "wal")
-        #expect(try db.rows("PRAGMA user_version").first?.first?.int == 2)
+        #expect(try db.rows("PRAGMA user_version").first?.first?.int == 3)
     }
 
     @Test func damagedJournalIsSetAsideAndNothingChanges() async throws {

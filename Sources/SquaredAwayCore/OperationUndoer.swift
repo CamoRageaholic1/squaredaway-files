@@ -15,13 +15,13 @@ public struct OperationUndoer: OperationUndoing {
     /// The newest run in the journal, whatever its state (see `lastUndoableRun` for the newest one that
     /// still has something to undo). Reading may first settle runs an interrupted process left unfinished.
     public func lastRun() async throws -> OperationRun? {
-        try await log.recoverIdle(grants: await grantedRoots())
+        try await log.recoverIdle(grants: grantedRoots)
         return try await log.recentRuns(limit: 1).first?.publicRun
     }
 
     /// Up to `limit` runs, newest first. Runs older than the retention policy may be gone (OperationLog).
     public func recentRuns(limit: Int) async throws -> [OperationRun] {
-        try await log.recoverIdle(grants: await grantedRoots())
+        try await log.recoverIdle(grants: grantedRoots)
         return try await log.recentRuns(limit: limit).map(\.publicRun)
     }
 
@@ -39,7 +39,7 @@ public struct OperationUndoer: OperationUndoing {
         try ProcessPolicy.requireSafeProcess()
         let lease = try MutationLease.acquire(in: log.folder)
         defer { lease.release() }
-        try await log.recoverInterrupted(grants: await grantedRoots())
+        try await log.recoverInterrupted(grants: grantedRoots)
         guard let stored = try await log.run(id: run.id) else { throw SquaredAwayError.runNotFound(run.id) }
         guard stored.isFinished else { throw SquaredAwayError.busy }
 
@@ -72,7 +72,7 @@ public struct OperationUndoer: OperationUndoing {
                 continue
             }
         }
-        let removedFolders = await trashEmptyCreatedFolders(run: stored.id, gate: SafetyGate(grantedRoots: await grantedRoots()))
+        let removedFolders = await trashEmptyCreatedFolders(run: stored.id)
         try await log.markRunUndoneIfComplete(stored.id)
         return UndoReport(restored: restored, skipped: skipped, removedFolders: removedFolders)
     }
@@ -238,9 +238,9 @@ public struct OperationUndoer: OperationUndoing {
         switch reversal {
         case .move(let from, let to, let expected, let source, let thenTrashCopy, _, _):
             try await mover.move(from: from, to: to, expected: expected, source: source)
-            if thenTrashCopy { try trashCopyIfOurs(entry, gate: SafetyGate(grantedRoots: await grantedRoots())) }
+            if thenTrashCopy { try await trashCopyIfOurs(entry) }
         case .trashCopy:
-            try trashCopyIfOurs(entry, gate: SafetyGate(grantedRoots: await grantedRoots()))   // the original never left; only the copy goes
+            try await trashCopyIfOurs(entry)   // the original never left; only the copy goes
         case .removeTag(let tag, let real, let expected):
             _ = try TagStore.remove(tag, from: real, expected: expected)
         }
@@ -248,17 +248,21 @@ public struct OperationUndoer: OperationUndoing {
 
     /// The verified copy goes to the Trash. If that fails the entry stays undoable (the original is
     /// already back), so the failure is reported and a later undo finishes the cleanup.
-    /// `gate` is read just before: a folder removed meanwhile keeps its copy (AS-028).
-    private func trashCopyIfOurs(_ entry: OperationLog.Entry, gate: SafetyGate) throws {
+    /// Through the choke point, which reads the grants at that moment: a folder removed meanwhile keeps its copy
+    /// (AS-028), and the copy is re-proved by volume and inode through its folder right before the Trash call.
+    private func trashCopyIfOurs(_ entry: OperationLog.Entry) async throws {
         guard let toPath = entry.toPath, let copy = entry.resultIdentity,
               let now = FileSnapshot.of(Paths.standardized(toPath)), now.device == copy.device, now.fileID == copy.fileID
         else { return }
         let real = Paths.canonicalItem(Paths.standardized(toPath))
-        guard gate.isGranted(canonical: real), !ProtectedPaths.isProtectedItem(real) else {
-            throw Skip("The original is back, but the copy at \(toPath) is outside the folders you added, so it was left there.")
+        do {
+            let folder = try FileOps.openFolder(Paths.parent(real))
+            try await UserFiles.trash(.init(in: folder, Paths.lastComponent(real)),
+                                      expected: FileIdentity(device: copy.device, inode: copy.fileID, isDirectory: false, isSymlink: false),
+                                      grants: grantedRoots)
+        } catch {
+            throw Skip("The original is back, but the copy at \(toPath) was left there (\(error.localizedDescription)). Undo again to finish.")
         }
-        do { _ = try FileOps.trash(Paths.canonicalItem(toPath)) }
-        catch { throw Skip("The original is back, but the copy at \(toPath) could not be moved to the Trash (\(error.localizedDescription)). Undo again to finish.") }
     }
 
     /// The object at `path` must be the one the run left there.
@@ -282,16 +286,19 @@ public struct OperationUndoer: OperationUndoing {
 
     /// Folders this run created are sent to the Trash again if they are still empty and still the same
     /// folders. Returns the ones that went, so the app can say so (UndoReport.removedFolders).
-    private func trashEmptyCreatedFolders(run: UUID, gate: SafetyGate) async -> [String] {
+    /// Each through the choke point, with the grants of that moment (R9) and the folder re-proved by volume and
+    /// inode through its parent right before the Trash call.
+    private func trashEmptyCreatedFolders(run: UUID) async -> [String] {
         guard let folders = try? await log.createdFolders(run: run) else { return [] }
         var removed: [String] = []
         for folder in folders.reversed() {
             guard let id = FileIdentity.of(folder.path), id.isDirectory, id.device == folder.device, id.inode == folder.inode,
-                  gate.isGranted(canonical: Paths.canonicalItem(folder.path)), !ProtectedPaths.isProtectedItem(folder.path),
                   let contents = try? FileManager.default.contentsOfDirectory(atPath: folder.path),
-                  contents.allSatisfy({ $0 == ".DS_Store" })
+                  contents.allSatisfy({ $0 == ".DS_Store" }),
+                  let parent = try? FileOps.openFolder(Paths.parent(Paths.canonicalItem(folder.path)))
             else { continue }
-            if (try? FileOps.trash(folder.path)) != nil { removed.append(folder.path) }
+            let place = UserFiles.Place(in: parent, Paths.lastComponent(Paths.canonicalItem(folder.path)))
+            if (try? await UserFiles.trash(place, expected: id, grants: grantedRoots)) != nil { removed.append(folder.path) }
         }
         return removed
     }

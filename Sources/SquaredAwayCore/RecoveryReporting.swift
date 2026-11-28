@@ -15,7 +15,7 @@ extension OperationUndoer {
         try ProcessPolicy.requireSafeProcess()
         let lease = try MutationLease.acquire(in: log.folder)
         defer { lease.release() }
-        try await log.recoverInterrupted(grants: await grantedRoots())
+        try await log.recoverInterrupted(grants: grantedRoots)
         guard let stored = try await log.run(id: run.id) else { throw SquaredAwayError.runNotFound(run.id) }
         for item in Self.report(stored).items where item.canUndoAfterCheck {
             guard let entry = stored.entries.first(where: { $0.id == item.id }), item.places.count == 1 else { continue }

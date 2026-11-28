@@ -37,7 +37,7 @@ public struct PlanApplier: PlanApplying {
                                state: .pending, crossVolume: false)
         }
         // Anything an earlier, interrupted run left half-done is settled before this run changes anything.
-        try await log.recoverInterrupted(grants: await grantedRoots())
+        try await log.recoverInterrupted(grants: grantedRoots)
         // Invariant 7: the whole intent is durable before the first change. If this fails, nothing changed.
         try await log.beginRun(id: runID, date: Date(), ruleSetName: issued.name, entries: entries)
 
@@ -140,7 +140,7 @@ public struct PlanApplier: PlanApplying {
                 mover.onStart = { temp, cross in
                     try await log.markStarted(entry.id, original: source.identity, tempPath: temp, crossVolume: cross)
                 }
-                mover.onTempCreated = { inode in try await log.recordTempIdentity(entry.id, inode: inode) }
+                mover.onTempCreated = { box in try await log.recordTempIdentity(entry.id, device: box.device, inode: box.inode) }
                 mover.onCopied = { inode in try await log.recordCopy(entry.id, copyInode: inode) }
                 mover.onSourceTrashed = { path in try await log.recordSourceTrash(entry.id, path: path) }
                 let note = try await mover.move(from: Paths.standardized(from), to: Paths.standardized(to),
@@ -150,11 +150,11 @@ public struct PlanApplier: PlanApplying {
             case .trash:
                 _ = try verifiedTarget(source, gate: gate)
                 try await log.markStarted(entry.id, original: source.identity)
-                // Checked again after the journal write, right before the Trash call (the write can block),
-                // with grants read afresh: the folder may have been removed meanwhile.
-                let fresh = SafetyGate(grantedRoots: await grantedRoots())   // the last await before the change
-                let target = try verifiedTarget(source, gate: fresh)
-                let trashed = try FileOps.trash(target)
+                // The choke point reads the grants afresh after the journal write (which can block) and re-proves
+                // the item through its folder as its last step before the Trash call.
+                let folder = try FileOps.openFolder(Paths.parent(source.path))
+                let trashed = try await UserFiles.trash(.init(in: folder, source.diskName), expected: source.identity,
+                                                        grants: grantedRoots)
                 // SR-C4: the item the Trash reports must be the item that was trashed, or the record is unproven.
                 guard let trashed, let landed = FileSnapshot.of(trashed),
                       landed.device == source.identity.device, landed.fileID == source.identity.inode else {

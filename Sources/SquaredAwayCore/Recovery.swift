@@ -10,11 +10,22 @@ enum Recovery {
         var message: String?
         var result: FileSnapshot? = nil
         var sourceTrashPath: String? = nil
+        /// The engine's own leftover copy folder, to be removed through the choke point (SEC-053).
+        var cleanup: Cleanup? = nil
     }
 
-    /// `run` and `gate` let it remove the engine's own leftover copy folder (SEC-053); without a gate (a plain
-    /// read) no user file is touched.
-    static func settle(_ e: OperationLog.Entry, run: UUID? = nil, gate: SafetyGate? = nil) -> Settled {
+    /// A leftover that passed the path and identity proofs; containment is proved by the choke point itself,
+    /// with the grants of that moment.
+    struct Cleanup: Sendable {
+        let temp: String              // as the journal names it, for the message
+        let destinationFolder: String // canonical
+        let name: String
+        let identity: FileIdentity    // volume and inode journaled before the copy began
+        var leftHere: String { " Something is left at \(temp); it was not removed because no folders were available to check it against." }
+    }
+
+    /// Read-only: decides the step's state from the disk and names (never removes) a leftover copy folder.
+    static func settle(_ e: OperationLog.Entry, run: UUID? = nil) -> Settled {
         guard let original = e.original else {
             return Settled(state: .skipped, message: "Interrupted before the step touched anything.")
         }
@@ -31,15 +42,18 @@ enum Recovery {
             if e.crossVolume {
                 if holds(e.fromPath) != nil {
                     // Original untouched. A finished, verified copy at the destination is ours; a partial one is not trusted.
+                    let (cleanup, note) = ownCopyFolder(e, run: run)
                     if let copy = e.copyInode, let result = holds(e.toPath, inode: copy) {
-                        return Settled(state: .done, message: "Copied and verified; the original is still at \(e.fromPath)." + removeOwnCopyFolder(e, run: run, gate: gate), result: result)
+                        return Settled(state: .done, message: "Copied and verified; the original is still at \(e.fromPath)." + note,
+                                       result: result, cleanup: cleanup)
                     }
-                    return Settled(state: .skipped, message: "Interrupted while copying; the original was not moved." + removeOwnCopyFolder(e, run: run, gate: gate))
+                    return Settled(state: .skipped, message: "Interrupted while copying; the original was not moved." + note, cleanup: cleanup)
                 }
                 if let copy = e.copyInode, let result = holds(e.toPath, inode: copy) {
                     let trashed = findInTrash(original, near: e.fromPath)
-                    let note = removeOwnCopyFolder(e, run: run, gate: gate)
-                    return Settled(state: .done, message: note.isEmpty ? nil : String(note.dropFirst()), result: result, sourceTrashPath: trashed)
+                    let (cleanup, note) = ownCopyFolder(e, run: run)
+                    return Settled(state: .done, message: note.isEmpty ? nil : String(note.dropFirst()), result: result,
+                                   sourceTrashPath: trashed, cleanup: cleanup)
                 }
                 return unproven
             }
@@ -65,30 +79,36 @@ enum Recovery {
         }
     }
 
-    /// SEC-053: a leftover at the journal's temp path is removed only when all of this holds; otherwise it is
-    /// left exactly where it is and the step's message says so. (1) Inside the folders added right now,
-    /// judged from the path alone (canonical parent, last name byte-wise), and not protected. (2) In the
-    /// destination's own folder, under the engine's temporary name for this run and this step. (3) A folder
-    /// whose identity was journaled for this step before any byte was copied into it. Returns "" when nothing
-    /// is there, else one sentence (with a leading space) saying what happened to it.
-    static func removeOwnCopyFolder(_ e: OperationLog.Entry, run: UUID?, gate: SafetyGate?) -> String {
-        guard let temp = e.tempPath else { return "" }
+    /// SEC-053: a leftover at the journal's temp path may be removed only when all of this holds; otherwise it is
+    /// left exactly where it is and the step's message says so. (1) Inside the folders added at the moment of
+    /// removal and not protected: proved by the choke point. (2) In the destination's own folder, under the
+    /// engine's temporary name for this run and this step. (3) A folder whose volume and inode were journaled for
+    /// this step before any byte was copied into it. Read-only: returns the candidate (or none) and a note.
+    static func ownCopyFolder(_ e: OperationLog.Entry, run: UUID?) -> (Cleanup?, String) {
+        guard let temp = e.tempPath else { return (nil, "") }
         let spelled = Paths.standardized(temp)
         var st = stat()
-        guard lstat(spelled, &st) == 0 else { return "" }
+        guard lstat(spelled, &st) == 0 else { return (nil, "") }
         let left = " Something is left at \(temp); it was not removed because it cannot be proven to be this app's own unfinished copy."
-        guard let gate, let run, let to = e.toPath, let recorded = e.tempInode else { return left }
+        guard let run, let to = e.toPath, let inode = e.tempInode, let device = e.tempDevice else { return (nil, left) }
         let real = Paths.canonicalItem(spelled)
-        guard gate.isGranted(canonical: real), !ProtectedPaths.isProtectedItem(real) else { return left }
         let name = ".squaredaway-partial-\(run.uuidString.prefix(8))-\(e.id.uuidString.prefix(8))"
         let destinationFolder = Paths.canonicalFolder(Paths.parent(Paths.standardized(to)))
-        guard Paths.sameBytes(Paths.lastComponent(real), name), Paths.sameBytes(Paths.parent(real), destinationFolder) else { return left }
-        guard let now = FileIdentity.of(real), now.isDirectory, !now.isSymlink, now.inode == recorded,
-              let folder = FileIdentity.of(destinationFolder), folder.device == now.device else { return left }
-        // Asked again right before the call: the same folder, still ours.
-        guard let still = FileIdentity.of(real), still.isSameItem(now) else { return left }
-        if (try? FileOps.trash(real)) != nil { return " The unfinished copy at \(temp) was moved to the Trash." }
-        return " The unfinished copy at \(temp) could not be moved to the Trash and is still there."
+        guard Paths.sameBytes(Paths.lastComponent(real), name), Paths.sameBytes(Paths.parent(real), destinationFolder) else { return (nil, left) }
+        let expected = FileIdentity(device: device, inode: inode, isDirectory: true, isSymlink: false)
+        guard let now = FileIdentity.of(real), now.isDirectory, !now.isSymlink, now.isSameItem(expected) else { return (nil, left) }
+        return (Cleanup(temp: temp, destinationFolder: destinationFolder, name: name, identity: expected), "")
+    }
+
+    /// Removes a proven leftover copy folder through the choke point; returns the sentence for the step's message.
+    static func removeOwnCopyFolder(_ c: Cleanup, grants: @escaping UserFiles.Grants) async -> String {
+        do {
+            let folder = try FileOps.openFolder(c.destinationFolder)
+            try await UserFiles.trash(.init(in: folder, c.name), expected: c.identity, grants: grants)
+            return " The unfinished copy at \(c.temp) was moved to the Trash."
+        } catch {
+            return " Something is left at \(c.temp); it was not removed (\(error.localizedDescription))."
+        }
     }
 
     /// An undo step interrupted mid-way: back at the original location means it finished (undone); still

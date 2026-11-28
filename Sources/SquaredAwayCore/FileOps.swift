@@ -58,27 +58,8 @@ enum FileOps {
         return try Folder(fd: fd)
     }
 
-    /// Opens `path`, creating missing folders one at a time. Each new folder is checked where it really
-    /// lands before it is made, and opened without following links right after.
-    static func openOrCreateFolder(_ path: String, gate: SafetyGate) throws -> (Folder, created: [(String, FileIdentity)]) {
-        let (existing, missing) = try nearestExistingFolder(path)
-        var folder = existing
-        var created: [(String, FileIdentity)] = []
-        for name in missing {
-            let target = try creatableFolder(name, in: folder.realPath, gate: gate)
-            guard mkdirat(folder.fd, name, 0o777) == 0 else {
-                throw Failure("The folder \(target) could not be created: \(errnoText()).")
-            }
-            let next = openat(folder.fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            guard next >= 0 else { throw Failure("The new folder \(target) could not be opened: \(errnoText()).") }
-            folder = try Folder(fd: next)
-            if let id = identity(in: folder) { created.append((folder.realPath, id)) }
-        }
-        return (folder, created)
-    }
-
     /// The deepest folder of `path` that exists (opened without following links) and the names below it that do not.
-    private static func nearestExistingFolder(_ path: String) throws -> (Folder, missing: [String]) {
+    static func nearestExistingFolder(_ path: String) throws -> (Folder, missing: [String]) {
         var existing = Paths.canonicalFolder(path)
         var missing: [String] = []
         var fd: Int32
@@ -104,7 +85,7 @@ enum FileOps {
         return target
     }
 
-    /// Read-only twin of `openOrCreateFolder`: where `path` is, or would be created, after the same checks.
+    /// Read-only twin of the mover's folder creation: where `path` is, or would be created, after the same checks.
     /// Creates nothing. `folder` is nil when part of the path does not exist yet.
     /// `device` is the volume the folder is or would be on, and `existingReal` the deepest folder of it that
     /// exists now (where a missing folder would be created).
@@ -295,7 +276,7 @@ struct Mover {
     var onStart: (_ tempPath: String?, _ crossVolume: Bool) async throws -> Void = { _, _ in }
     var onCopied: (_ copyInode: UInt64) async throws -> Void = { _ in }
     /// SEC-053: the identity of the engine's own folder for a cross-volume copy, before any byte goes into it.
-    var onTempCreated: (_ folderInode: UInt64) async throws -> Void = { _ in }
+    var onTempCreated: (_ folder: FileIdentity) async throws -> Void = { _ in }
     var onSourceTrashed: (_ trashPath: String) async throws -> Void = { _ in }
     /// Current grants, read again after every journal write (the write can block while a folder is removed).
     var currentGrants: (@Sendable () async -> [URL])?
@@ -423,44 +404,18 @@ struct Mover {
 
     @discardableResult
     func move(from: String, to: String, expected: FileIdentity, source rule: SourceRule) async throws -> String? {
-        let checkSource = rule == .granted
         let from = Paths.standardized(from), to = Paths.standardized(to)
         let source = try checkedSource(from, expected: expected, rule: rule)
         let srcFolder = source.folder, srcName = source.name, srcReal = source.real, current = source.identity
-        /// Re-checked after every journal write, right before the syscall it guards: the journal write can
-        /// block (another connection holds the lock), and meanwhile the source may be swapped or its folder
-        /// removed from the added folders.
-        /// The one rule (chief 09:30): after the last await before an action, the grants are asked again and the
-        /// exact objects are re-proved: the item by identity, and every folder handle the action goes through
-        /// still at its place (R10: a folder moved out of the added folders keeps its handle).
-        func requireStillAllowed(_ dstReal: String, holding folders: [FileOps.Folder?] = []) async throws {
-            // The grant read is the last await; the checks after it have no suspension point
-            // between them and the syscall that follows.
-            if let currentGrants {
-                let fresh = SafetyGate(grantedRoots: await currentGrants())
-                guard (!checkSource || fresh.isGranted(canonical: srcReal)), fresh.isGranted(canonical: dstReal) else {
-                    throw FileOps.Failure("\(from) is no longer inside the folders you added; it was left alone.")
-                }
-            }
-            for folder in ([srcFolder] + folders).compactMap({ $0 }) where !folder.isStillAtItsPlace {
-                throw FileOps.Failure("The folder \(folder.realPath) was moved while the step was waiting; \(from) was left alone.")
-            }
-            let now = srcFolder.map { FileOps.identity(in: $0, srcName) } ?? FileIdentity.of(srcReal)
-            guard let now, now.isSameItem(current) else {
-                throw FileOps.Failure("The item at \(from) changed just before the step; it was left alone.")
-            }
-        }
-        func renameSource(to folder: FileOps.Folder, _ name: String) throws {
-            if let srcFolder { try FileOps.renameExclusive(srcFolder, srcName, folder, name) }
-            else { try FileOps.renameExclusive(path: srcReal, folder, name) }
-        }
+        // Every change below goes through UserFiles, which reads the grants itself at the moment of the change
+        // and re-proves the objects as its last step (chief 09:55). A mover made without a provider (tests)
+        // uses the folders it was made with.
+        let fixed = gate.grants.map { URL(fileURLWithPath: $0) }
+        let grants: UserFiles.Grants = currentGrants ?? { fixed }
+        let containment: UserFiles.Containment = rule == .granted ? .added : .trash
+        let sourcePlace = srcFolder.map { UserFiles.Place(in: $0, srcName) } ?? UserFiles.Place(inTrash: srcReal)
 
-        // Folders are created only under a grant that is current at that moment (R8): when one is missing,
-        // the grants are asked again right before.
-        let mustCreate = (try? FileOps.resolveFolder(Paths.parent(to), gate: gate))?.folder == nil
-        let creationGate = (mustCreate && currentGrants != nil) ? SafetyGate(grantedRoots: await currentGrants!()) : gate
-        let (dstFolder, created) = try FileOps.openOrCreateFolder(Paths.parent(to), gate: creationGate)
-        for (path, id) in created { try await onCreatedFolder(path, id) }
+        let dstFolder = try await openOrCreateFolder(Paths.parent(to), grants: grants)
         let dstName = Paths.lastComponent(to)
         let dstReal = Paths.join(dstFolder.realPath, dstName)
         try checkDestination(to, real: dstReal, source: source)
@@ -472,17 +427,21 @@ struct Mover {
             // Same file under another case or normalization: two steps through a temporary name.
             let temp = ".squaredaway-case-\(tempTag)"
             try await onStart(Paths.join(srcFolder.realPath, temp), false)
-            try await requireStillAllowed(dstReal, holding: [dstFolder])
-            try FileOps.renameExclusive(srcFolder, srcName, srcFolder, temp)
-            do { try FileOps.renameExclusive(srcFolder, temp, dstFolder, dstName) }
-            catch { try? FileOps.renameExclusive(srcFolder, temp, srcFolder, srcName); throw error }
+            try await UserFiles.rename(sourcePlace, expected: current, from: containment, into: srcFolder, name: temp, grants: grants)
+            do {
+                try await UserFiles.rename(.init(in: srcFolder, temp), expected: current, from: containment,
+                                           into: dstFolder, name: dstName, grants: grants)
+            } catch {
+                try? await UserFiles.rename(.init(in: srcFolder, temp), expected: current, from: containment,
+                                            into: srcFolder, name: srcName, grants: grants)
+                throw error
+            }
             return nil
         }
 
         if dstFolder.device == current.device {
             try await onStart(nil, false)
-            try await requireStillAllowed(dstReal, holding: [dstFolder])
-            try renameSource(to: dstFolder, dstName)
+            try await UserFiles.rename(sourcePlace, expected: current, from: containment, into: dstFolder, name: dstName, grants: grants)
             return nil
         }
 
@@ -490,52 +449,44 @@ struct Mover {
         // original. The folder's identity is journaled before any byte is copied into it, so recovery can prove
         // that a leftover is ours (SEC-053).
         let temp = ".squaredaway-partial-\(tempTag)"
-        let tempReal = Paths.join(dstFolder.realPath, temp)
-        try await onStart(tempReal, true)
-        try await requireStillAllowed(dstReal, holding: [dstFolder])
-        guard mkdirat(dstFolder.fd, temp, 0o700) == 0 else {
-            throw FileOps.Failure("The folder for the copy could not be made in \(dstFolder.realPath): \(FileOps.errnoText()).")
+        try await onStart(Paths.join(dstFolder.realPath, temp), true)
+        let (boxFolder, box) = try await UserFiles.makeFolder(temp, in: dstFolder, mode: 0o700, grants: grants)
+        /// Our own folder goes to the Trash only while it is still the folder we made, through the choke point.
+        func discardBox() async { _ = try? await UserFiles.trash(.init(in: dstFolder, temp), expected: box, grants: grants) }
+        do { try await onTempCreated(box) } catch { await discardBox(); throw error }
+        // No await from here to the copy: the source is still the checked item, and both folders are in place.
+        guard srcFolder?.isStillAtItsPlace ?? true, boxFolder.isStillAtItsPlace,
+              let now = srcFolder.map({ FileOps.identity(in: $0, srcName) }) ?? FileIdentity.of(srcReal), now.isSameItem(current) else {
+            await discardBox()
+            throw FileOps.Failure("The item at \(from) changed just before the copy; it was left alone.")
         }
-        guard let box = FileOps.identity(in: dstFolder, temp), box.isDirectory else { throw FileOps.Failure("The folder for the copy disappeared.") }
-        /// Our own folder goes to the Trash only while it is still the folder we made.
-        func discardBox() {
-            if let now = FileOps.identity(in: dstFolder, temp), now.isSameItem(box) { _ = try? FileOps.trash(tempReal) }
-        }
-        let boxFolder: FileOps.Folder
-        do {
-            try await onTempCreated(box.inode)
-            let fd = openat(dstFolder.fd, temp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            guard fd >= 0 else { throw FileOps.Failure("The folder for the copy could not be opened: \(FileOps.errnoText()).") }
-            boxFolder = try FileOps.Folder(fd: fd)
-            guard let opened = FileOps.identity(in: boxFolder), opened.isSameItem(box) else {
-                throw FileOps.Failure("The folder for the copy was replaced; nothing was copied.")
-            }
-            try await requireStillAllowed(dstReal, holding: [dstFolder, boxFolder])
-        } catch { discardBox(); throw error }
-        let copyReal = Paths.join(boxFolder.realPath, dstName)
-        do { try FileOps.copyVerified(from: srcReal, to: copyReal) }
-        catch { discardBox(); throw error }
-        guard let copy = FileOps.identity(in: boxFolder, dstName) else { discardBox(); throw FileOps.Failure("The copy disappeared.") }
+        do { try FileOps.copyVerified(from: srcReal, to: Paths.join(boxFolder.realPath, dstName)) }
+        catch { await discardBox(); throw error }
+        guard let copy = FileOps.identity(in: boxFolder, dstName) else { await discardBox(); throw FileOps.Failure("The copy disappeared.") }
         try await onCopied(copy.inode)
-        // R6/R7: the journal write above was the last await. Ask again, and re-prove the copy and both folders.
+        // The copy gets its name only if it is still the verified copy, inside our folder, in place (AS-030).
         do {
-            try await requireStillAllowed(dstReal, holding: [dstFolder, boxFolder])
-            guard let again = FileOps.identity(in: boxFolder, dstName), again.isSameItem(copy) else {
-                throw FileOps.Failure("The verified copy changed before it got its name; \(from) was left alone.")
-            }
-            try FileOps.renameExclusive(boxFolder, dstName, dstFolder, dstName)
-        } catch { discardBox(); throw error }
-        discardBox()   // now empty; it goes to the Trash like everything else (nothing is ever deleted)
-        guard let still = srcFolder.map({ FileOps.identity(in: $0, srcName) }) ?? FileIdentity.of(srcReal),
-              still.isSameItem(current) else {
-            return "Copied and verified; the original changed during the copy and was left at \(from)."
-        }
+            try await UserFiles.rename(.init(in: boxFolder, dstName), expected: copy, from: .added,
+                                       into: dstFolder, name: dstName, grants: grants)
+        } catch { await discardBox(); throw error }
+        await discardBox()   // now empty; it goes to the Trash like everything else (nothing is ever deleted)
         let trashed: String?
-        do { trashed = try FileOps.trash(srcReal) }
-        catch { return "Copied and verified; the original could not be moved to the Trash and is still at \(from)." }
+        do { trashed = try await UserFiles.trash(sourcePlace, expected: current, from: containment, grants: grants) }
+        catch { return "Copied and verified; the original was left at \(from) (\(error.localizedDescription))." }
         // Not inside the catch above: the original IS in the Trash now. If its location cannot be journaled
         // the error propagates and the run stops as needsRecovery, never "still at" the old place.
         if let trashed { try await onSourceTrashed(trashed) }
         return nil
+    }
+
+    /// Opens `path`, creating each missing folder through the choke point (grants read at that moment).
+    private func openOrCreateFolder(_ path: String, grants: UserFiles.Grants) async throws -> FileOps.Folder {
+        var (folder, missing) = try FileOps.nearestExistingFolder(path)
+        for name in missing {
+            let (made, identity) = try await UserFiles.makeFolder(name, in: folder, grants: grants)
+            try await onCreatedFolder(made.realPath, identity)
+            folder = made
+        }
+        return folder
     }
 }

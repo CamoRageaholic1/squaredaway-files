@@ -7,7 +7,7 @@ import SQLite3
 /// recovery metadata, never file contents (invariant 9). SQLite in WAL mode with synchronous=FULL: a
 /// commit is durable when the call returns. Folder 0700, database 0600, every value bound.
 actor OperationLog {
-    static let schemaVersion = 2
+    static let schemaVersion = 3
 
     /// SEC-045 retention (chief's policy, the owner may override): every run from the last 90 days and at
     /// least the newest 200 are kept; a run that is unfinished or holds an uncertain step is never pruned.
@@ -41,6 +41,7 @@ actor OperationLog {
         /// SEC-053: identity of the engine's own folder for a cross-volume copy, journaled before any byte is
         /// copied into it. Recovery may remove a leftover only when it is that folder.
         var tempInode: UInt64? = nil
+        var tempDevice: Int64? = nil
 
         var original: FileIdentity? {
             guard let device, let inode else { return nil }
@@ -140,13 +141,21 @@ actor OperationLog {
             """)
         let check = try db.rows("PRAGMA quick_check").first?.first?.text   // squaredaway:sql-literal-ok
         guard check == "ok" else { throw SQLiteDatabase.Failure(message: "quick_check: \(check ?? "no answer")", code: SQLITE_CORRUPT) }
-        let version = Int(try db.rows("PRAGMA user_version").first?.first?.int ?? 0)   // squaredaway:sql-literal-ok
-        guard version <= schemaVersion else {
-            throw SquaredAwayError.operationLog(reason: "the operation log was written by a newer version of the app (schema \(version)); nothing will be changed until that version is used")
+        // The version is read and checked inside the same transaction that creates or upgrades the schema, so a
+        // second process cannot upgrade it in between (astra, 38bda54).
+        try db.transaction {
+            let version = Int(try db.rows("PRAGMA user_version").first?.first?.int ?? 0)   // squaredaway:sql-literal-ok
+            guard version <= schemaVersion else {
+                throw SquaredAwayError.operationLog(reason: "the operation log was written by a newer version of the app (schema \(version)); nothing will be changed until that version is used")
+            }
+            switch version {
+            case 0: try db.execute(schema)
+            // Schema 2 and 3 (SEC-053): the identity (inode, then volume) of a cross-volume copy's own folder.
+            case 1: try db.execute("ALTER TABLE entries ADD COLUMN temp_inode INTEGER; ALTER TABLE entries ADD COLUMN temp_device INTEGER; PRAGMA user_version=3;")
+            case 2: try db.execute("ALTER TABLE entries ADD COLUMN temp_device INTEGER; PRAGMA user_version=3;")
+            default: break
+            }
         }
-        if version == 0 { try db.transaction { try db.execute(schema) } }
-        // Schema 2 (SEC-053): the identity of a cross-volume copy's own folder.
-        else if version == 1 { try db.transaction { try db.execute("ALTER TABLE entries ADD COLUMN temp_inode INTEGER; PRAGMA user_version=2;") } }
     }
 
     private static let schema = """
@@ -159,12 +168,12 @@ actor OperationLog {
           kind TEXT NOT NULL, from_path TEXT NOT NULL, to_path TEXT, tag TEXT, state TEXT NOT NULL,
           message TEXT, device INTEGER, inode INTEGER, result_identity TEXT, temp_path TEXT,
           copy_inode INTEGER, source_trash_path TEXT, cross_volume INTEGER NOT NULL DEFAULT 0,
-          tag_was_present INTEGER, temp_inode INTEGER);
+          tag_was_present INTEGER, temp_inode INTEGER, temp_device INTEGER);
         CREATE INDEX entries_by_run ON entries(run_id, position);
         CREATE TABLE created_folders (
           run_id TEXT NOT NULL REFERENCES runs(id), position INTEGER NOT NULL, path TEXT NOT NULL,
           device INTEGER NOT NULL, inode INTEGER NOT NULL);
-        PRAGMA user_version=2;
+        PRAGMA user_version=3;
         """
 
     /// SR-D1: a real folder (not a link) owned by this user and closed to everyone else.
@@ -243,8 +252,10 @@ actor OperationLog {
         try write { db in try db.run("UPDATE entries SET temp_path=? WHERE id=?", [.text(path), .text(id.uuidString)]) }
     }
 
-    func recordTempIdentity(_ id: UUID, inode: UInt64) throws {
-        try write { db in try db.run("UPDATE entries SET temp_inode=? WHERE id=?", [.init(inode), .text(id.uuidString)]) }
+    func recordTempIdentity(_ id: UUID, device: Int64, inode: UInt64) throws {
+        try write { db in
+            try db.run("UPDATE entries SET temp_device=?, temp_inode=? WHERE id=?", [.int(device), .init(inode), .text(id.uuidString)])
+        }
     }
 
     func recordCopy(_ id: UUID, copyInode: UInt64) throws {
@@ -354,7 +365,7 @@ actor OperationLog {
                                     [.text(id.uuidString)]).first else { return nil }
         let entries = try db.rows("""
             SELECT id, position, kind, from_path, to_path, tag, state, message, device, inode, result_identity,
-                   temp_path, copy_inode, source_trash_path, cross_volume, tag_was_present, temp_inode
+                   temp_path, copy_inode, source_trash_path, cross_volume, tag_was_present, temp_inode, temp_device
             FROM entries WHERE run_id=? ORDER BY position
             """, [.text(id.uuidString)]).map { r -> Entry in
             // An unreadable record must never look like something undo may act on.
@@ -365,7 +376,7 @@ actor OperationLog {
                          resultIdentity: r[10].text.flatMap(Self.decode), tempPath: r[11].text,
                          copyInode: r[12].int.map { UInt64(bitPattern: $0) }, sourceTrashPath: r[13].text,
                          crossVolume: (r[14].int ?? 0) != 0, tagWasPresent: r[15].int.map { $0 != 0 },
-                         tempInode: r[16].int.map { UInt64(bitPattern: $0) })
+                         tempInode: r[16].int.map { UInt64(bitPattern: $0) }, tempDevice: r[17].int)
         }
         let finished = row[2].text == "finished"
         return Run(id: id, date: Date(timeIntervalSince1970: row[0].double ?? 0), ruleSetName: row[1].text ?? "",
@@ -387,10 +398,10 @@ actor OperationLog {
     /// Readers settle interrupted work only when no run is in progress anywhere (the lease is free).
     /// Settles interrupted work if no run is in progress, with the folders added right now, so the engine's own
     /// leftover copy folders can be removed (SEC-053). Called by the undoer before it reads the journal.
-    func recoverIdle(grants: [URL]?) throws {
+    func recoverIdle(grants: UserFiles.Grants?) async throws {
         guard let lease = try MutationLease.tryAcquire(in: folder) else { return }
         defer { lease.release() }
-        try recoverInterrupted(grants: grants)
+        try await recoverInterrupted(grants: grants)
     }
 
     /// A plain read has no folder grants, so it settles from the journal and the disk but never acts on a
@@ -398,7 +409,7 @@ actor OperationLog {
     private func recoverIfIdle() throws {
         guard let lease = try MutationLease.tryAcquire(in: folder) else { return }
         defer { lease.release() }
-        try recoverInterrupted(grants: nil)
+        _ = try settleInterrupted(canAct: false)
     }
 
     /// SR-D8 / SEC-021. Call holding the run lease, before any new change. While the lease is held no
@@ -406,9 +417,24 @@ actor OperationLog {
     /// marked running was interrupted, whatever its PID. Started steps are settled from the disk, pending
     /// ones become skipped, interrupted undo steps are settled the same way; the run closes as cancelled,
     /// or needsRecovery when a step's state cannot be proven.
-    /// `grants`: the folders added right now, read by the caller just before; nil means no user file is touched.
-    func recoverInterrupted(grants: [URL]? = nil) throws {
-        let gate = grants.map { SafetyGate(grantedRoots: $0) }
+    /// `grants`: a provider of the folders added right now, read by the choke point at the moment of each
+    /// change (never a list frozen for the whole batch); nil means no user file is touched at all.
+    func recoverInterrupted(grants: UserFiles.Grants?) async throws {
+        let cleanups = try settleInterrupted(canAct: grants != nil)
+        guard let grants else { return }
+        // The engine's own leftover copy folders, each through the choke point; the step's message says what became of it.
+        for (entryID, cleanup) in cleanups {
+            let outcome = await Recovery.removeOwnCopyFolder(cleanup, grants: grants)
+            try write { db in
+                try db.run("UPDATE entries SET message=COALESCE(message, '') || ? WHERE id=?", [.text(outcome), .text(entryID.uuidString)])
+            }
+        }
+    }
+
+    /// The journal half of recovery: settles every interrupted step from the disk and changes no user file.
+    /// Returns the leftover copy folders that may be removed (only when `canAct`; else the message says they stay).
+    private func settleInterrupted(canAct: Bool) throws -> [(UUID, Recovery.Cleanup)] {
+        var cleanups: [(UUID, Recovery.Cleanup)] = []
         let db = try database()
         // Unfinished steps in ANY run, including one already closed as needsRecovery when its last
         // bookkeeping write failed: under the lease nobody is mid-step, so each is settled from the disk.
@@ -420,9 +446,13 @@ actor OperationLog {
             guard let id = row[0].text.flatMap(UUID.init(uuidString:)), !Self.isActive(id), let run = try loadRun(id: id) else { continue }
             var unproven = run.isFinished && run.completion == .needsRecovery
             for entry in run.entries where entry.state == .pending || entry.state == .started {
-                let settled = entry.state == .pending
+                var settled = entry.state == .pending
                     ? Recovery.Settled(state: .skipped, message: "Not run: the app stopped before this step.")
-                    : Recovery.settle(entry, run: id, gate: gate)
+                    : Recovery.settle(entry, run: id)
+                if let cleanup = settled.cleanup {
+                    if canAct { cleanups.append((entry.id, cleanup)) }
+                    else { settled.message = (settled.message ?? "") + cleanup.leftHere }
+                }
                 if settled.state == .needsRecovery { unproven = true }
                 if let trash = settled.sourceTrashPath { try recordSourceTrash(entry.id, path: trash) }
                 try finish(entry.id, settled.state, toPath: settled.toPath, message: settled.message, result: settled.result)
@@ -441,6 +471,7 @@ actor OperationLog {
             prunedThisProcess = true
             try pruneOldRuns(now: Date())
         }
+        return cleanups
     }
 
     /// Runs past retention, in one transaction, then the WAL is checkpointed and truncated. Called once per
