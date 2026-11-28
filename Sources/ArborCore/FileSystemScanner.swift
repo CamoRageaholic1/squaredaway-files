@@ -44,81 +44,100 @@ public struct FileSystemScanner: TreeScanning {
     }
 }
 
-/// Recursive size and count with fts in physical mode (no symlink is ever followed, so loops cannot
-/// form). Packages add their full size but count as one item.
+/// Recursive size and count with fts in physical mode, so no symlink is ever followed and loops cannot
+/// form. The walk never enters a package (FTS_SKIP): a package counts as one item and adds its on-disk
+/// size from `PackageSize`. Ordinary files add their byte size, as the tree shows them.
 enum FolderWalker {
     static let yieldEvery = 2_000
     static let yieldInterval: TimeInterval = 0.1
 
     static func summarize(_ folder: URL, yield: (FolderSummary) -> Void) throws {
-        let url = folder.standardizedFileURL
         let path = Paths.standardized(folder)
         guard let identity = FileIdentity.of(path) else { throw ArborError.notFound(path: path) }
         guard identity.isDirectory else {
-            let size = identity.isSymlink ? 0 : ((try? ItemReader.read(url))?.size ?? 0)
-            yield(FolderSummary(url: url, totalSize: size, itemCount: 1, isFinal: true))
+            let size = identity.isSymlink ? 0 : ((try? ItemReader.read(folder))?.size ?? 0)
+            yield(FolderSummary(url: folder, totalSize: size, itemCount: 1, isFinal: true))
             return
         }
-        let rootIsPackage = ItemReader.isPackageFolder(path: path, name: Paths.lastComponent(path))
+        if ItemReader.isPackageFolder(path: path, name: Paths.lastComponent(path)) {
+            let size = try PackageSize.allocatedBytes(path)
+            yield(FolderSummary(url: folder, totalSize: size, itemCount: 1, isFinal: true))
+            return
+        }
 
         var total: Int64 = 0
         var count = 0
-        var packageDepth: Int? = nil       // fts level of the package being summed, if inside one
         var sinceYield = 0
         var lastYield = Date()
 
+        try FTSWalk.run(path) { fts, entry, info, level in
+            guard level > 0, info != FTS_DP else { return }
+            let ent = entry.pointee
+            guard let pathPtr = ent.fts_path else { return }
+            // The name is the tail of fts_path; FTSENT's own fts_name is a flexible array a copy would cut off.
+            let name = String(cString: pathPtr + (Int(ent.fts_pathlen) - Int(ent.fts_namelen)))
+            if IgnoreList.shouldIgnore(name) {
+                if info == FTS_D { fts_set(fts, entry, FTS_SKIP) }
+                return
+            }
+            switch info {
+            case FTS_D:
+                count += 1
+                let dirPath = String(cString: pathPtr)
+                if ItemReader.isPackageFolder(path: dirPath, name: name) {
+                    fts_set(fts, entry, FTS_SKIP)
+                    total += try PackageSize.allocatedBytes(dirPath)
+                }
+            case FTS_F, FTS_DEFAULT:
+                count += 1
+                if let st = ent.fts_statp { total += Int64(st.pointee.st_size) }
+            case FTS_SL, FTS_SLNONE:
+                count += 1
+            default:
+                break   // unreadable folders and errors are skipped, not fatal
+            }
+            sinceYield += 1
+            if sinceYield >= yieldEvery || Date().timeIntervalSince(lastYield) >= yieldInterval {
+                yield(FolderSummary(url: folder, totalSize: total, itemCount: count, isFinal: false))
+                sinceYield = 0
+                lastYield = Date()
+            }
+        }
+        yield(FolderSummary(url: folder, totalSize: total, itemCount: count, isFinal: true))
+    }
+}
+
+/// On-disk size of a package: allocated blocks of everything inside, from lstat metadata only. Nothing
+/// inside is listed, counted, opened or followed, and sparse holes or compressed data are not inflated
+/// to their logical length (AS-002).
+enum PackageSize {
+    static func allocatedBytes(_ path: String) throws -> Int64 {
+        var total: Int64 = 0
+        try FTSWalk.run(path) { _, entry, info, _ in
+            guard info != FTS_DP, info != FTS_DNR, info != FTS_ERR, info != FTS_NS,
+                  let st = entry.pointee.fts_statp else { return }
+            total += Int64(st.pointee.st_blocks) * 512
+        }
+        return total
+    }
+}
+
+/// Thin fts loop: physical (never follows links), no chdir, cancellable between entries.
+enum FTSWalk {
+    static func run(_ path: String,
+                    _ visit: (UnsafeMutablePointer<FTS>, UnsafeMutablePointer<FTSENT>, Int32, Int) throws -> Void) throws {
         var argv: [UnsafeMutablePointer<CChar>?] = [strdup(path), nil]
         defer { free(argv[0]) }
         guard let fts = fts_open(&argv, FTS_PHYSICAL | FTS_NOCHDIR, nil) else {
             throw ArborError.notFound(path: path)
         }
         defer { fts_close(fts) }
-
+        var seen = 0
         while let entry = fts_read(fts) {
-            if sinceYield & 0xFF == 0, Task.isCancelled { throw CancellationError() }
-            let ent = entry.pointee
-            let level = Int(ent.fts_level)
-            let info = Int32(ent.fts_info)
-
-            if level == 0 {
-                if info == FTS_D && rootIsPackage { packageDepth = 0 }
-                continue
-            }
-            if info == FTS_DP {
-                if packageDepth == level { packageDepth = nil }
-                continue
-            }
-            // The name is the tail of fts_path; FTSENT's own fts_name is a flexible array a copy would cut off.
-            guard let pathPtr = ent.fts_path else { continue }
-            let name = String(cString: pathPtr + (Int(ent.fts_pathlen) - Int(ent.fts_namelen)))
-            if packageDepth == nil, IgnoreList.shouldIgnore(name) {
-                if info == FTS_D { fts_set(fts, entry, FTS_SKIP) }
-                continue
-            }
-
-            switch info {
-            case FTS_D:
-                if packageDepth == nil {
-                    count += 1
-                    if ItemReader.isPackageFolder(path: String(cString: pathPtr), name: name) { packageDepth = level }
-                }
-            case FTS_F, FTS_DEFAULT:
-                if packageDepth == nil { count += 1 }
-                if let st = ent.fts_statp { total += Int64(st.pointee.st_size) }
-            case FTS_SL, FTS_SLNONE:
-                if packageDepth == nil { count += 1 }
-            default:
-                break   // unreadable folders and errors are skipped, not fatal
-            }
-
-            sinceYield += 1
-            if sinceYield >= yieldEvery || Date().timeIntervalSince(lastYield) >= yieldInterval {
-                yield(FolderSummary(url: url, totalSize: total, itemCount: count, isFinal: false))
-                sinceYield = 0
-                lastYield = Date()
-            }
+            seen += 1
+            if seen & 0xFF == 0, Task.isCancelled { throw CancellationError() }
+            try visit(fts, entry, Int32(entry.pointee.fts_info), Int(entry.pointee.fts_level))
         }
         if Task.isCancelled { throw CancellationError() }
-        yield(FolderSummary(url: url, totalSize: total, itemCount: rootIsPackage ? 1 : count, isFinal: true))
     }
 }

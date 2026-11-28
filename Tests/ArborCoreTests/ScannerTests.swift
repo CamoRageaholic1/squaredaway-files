@@ -87,11 +87,37 @@ import Testing
         #expect(last.isFinal && all.dropLast().allSatisfy { !$0.isFinal })
         // a.txt, Sub, b.txt, Deeper, c.txt, App.app
         #expect(last.itemCount == 6)
-        #expect(last.totalSize == 10 + 20 + 30 + 1005)
+        // Files count their bytes; a package counts its allocated blocks (its size on disk).
+        let appOnDisk = allocated(under: d.p("App.app"))
+        #expect(appOnDisk > 0)
+        #expect(last.totalSize == 10 + 20 + 30 + appOnDisk)
 
         var pkg: FolderSummary?
         for try await s in scanner.summarize(d.at("App.app")) { pkg = s }
-        #expect(pkg?.itemCount == 1 && pkg?.totalSize == 1005)
+        #expect(pkg?.itemCount == 1 && pkg?.totalSize == appOnDisk)
+    }
+
+    @Test func sparsePackagePayloadCountsAllocationNotLength() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let file = try d.file("Disk.bundle/Contents/sparse", "")
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.truncate(atOffset: 64 << 20); try handle.close()
+        var last: FolderSummary?
+        for try await s in scanner.summarize(d.url) { last = s }
+        #expect(last?.itemCount == 1)
+        #expect(try #require(last?.totalSize) < 1 << 20)
+    }
+
+    /// Independent of the engine: du-style sum of st_blocks.
+    private func allocated(under path: String) -> Int64 {
+        var total: Int64 = 0
+        var st = stat()
+        if lstat(path, &st) == 0 { total += Int64(st.st_blocks) * 512 }
+        let e = FileManager.default.enumerator(atPath: path)
+        while let rel = e?.nextObject() as? String {
+            if lstat(path + "/" + rel, &st) == 0 { total += Int64(st.st_blocks) * 512 }
+        }
+        return total
     }
 
     @Test func missingFolderThrows() async throws {
