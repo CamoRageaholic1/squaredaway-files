@@ -2,7 +2,9 @@
 
 ## Current verdict
 
-**ONE OPEN FINDING, FOUND AFTER THE SEVENTH GREEN (Fable, 2026-11-28 18:03): AS-051, Medium: after a disk is unplugged and plugged in again under a new volume number, undoing a move onto it leaves the copy on the disk and reports a clean undo. Reproduced on the committed engine 2b5b775, the commit that check ran on; nothing is lost; carried as a known issue. The sentence "NO FINDING IS OPEN IN THIS FILE" in the paragraph below was true when written and is superseded. THE SEVENTH GREEN DOES NOT COVER THIS: no test looked there before.**
+**TWO OPEN FINDINGS ON THE TAGGED ENGINE 2b5b775, BOTH FOUND AFTER THE SEVENTH GREEN (Fable, 2026-11-28 18:42): AS-051 (Medium) and AS-052 (Medium, flagged for a higher ranking). Both come from one root: an item is known by volume number and inode, and neither survives a disk being unplugged. AS-052: with another disk at the same place, undo takes a file with matching numbers for the run's item and sends a file to the Trash that should not go there; nothing is destroyed. Both are carried as known issues; the safety suite is 186 tests with them. The seventh green and the tag `release-gate-green-2` do not cover either.**
+
+**SUPERSEDED IN ITS COUNT (18:03): AS-051, Medium: after a disk is unplugged and plugged in again under a new volume number, undoing a move onto it leaves the copy on the disk and reports a clean undo. Reproduced on the committed engine 2b5b775, the commit that check ran on; nothing is lost; carried as a known issue. The sentence "NO FINDING IS OPEN IN THIS FILE" in the paragraph below was true when written and is superseded. THE SEVENTH GREEN DOES NOT COVER THIS: no test looked there before.**
 
 **SEVENTH FULL CHECK GREEN (Fable, 2026-11-28 17:58) on HEAD 2034c75, engine and scripts identical to 2b5b775: `scripts/check.sh` exit 0, 21 of 21 steps; core 142, safety 184, security 157, app model 17, soak 1 (live heap 1737 -> 1753 KB over three cycles of 100000 items; peak footprint 433, 343, 215 MB reported, not judged). The AS-049 and AS-050 guards and Mythos's new fences are inside this checked commit. NO FINDING IS OPEN IN THIS FILE. Not covered by any check of mine: sanitizer runs (Mythos's evidence), Astra's read of 87e69ab and 2b5b775, rendered windows, real privacy prompts, real iCloud placeholders, power loss, a real USB stick, network volumes, undo after a volume is taken away and mounted again, the sandboxed app (Sonnet's evidence). It is not a clearance to distribute. The paragraph below is the state just before this check.**
 
@@ -660,6 +662,23 @@ All three reproduce on the committed engine 0d432c9 (the commit of the fifth gre
 **Failing test:** `CheckAgainSafetyTests.checkAgainDoesNotSettleAnItemWhoseFolderWasRemovedMeanwhile`: two unproven steps in two added folders; a second connection holds the journal's write lock while Check Again runs; the second folder is removed from the grants during the wait. The call waited 0.68 s, and the second step was recorded done.
 
 **Fix:** read the added folders again and recompute each item after the previous awaited write.
+
+### AS-052 — Medium, flagged for a higher ranking: with ANOTHER disk at the same place, undo takes a file with the same volume and inode numbers for the run's item
+
+**Severity reason:** an item goes to the Trash on the strength of numbers that match on another disk, the class of AS-040. Nothing is destroyed: each file is at its place or in a Trash (seen). I flag it for a higher ranking because in the second case below what goes to the Trash is the user's only copy in view, undo reports a clean undo, and it happened without my arranging anything.
+
+**Status:** OPEN, reproduced by Fable 2026-11-28 18:42 on the committed engine 2b5b775, which carries the tag `release-gate-green-2` (scratch copy of the committed tree; three runs). **Owner:** chief to rank, opus to fix. **Reasoned first by:** Mythos, 18:04. **Since when:** by reading, as long as items are known by volume number and inode; not tested on older commits.
+
+**Failing test:** `SwappedDiskTests.undoWhenAnotherDiskIsAtTheSamePlace` (APFS and HFS+ images; real planner, applier, undo preview and undo with a fresh undoer). A move is made; the disk is unplugged; another disk of the same format, with the same folder and its own file under the same name, is plugged in at the same place. In every run the place came back under the SAME volume number, although it is another disk: the freed number is reused at once.
+
+- **A move ONTO the disk** (the other disk's file was given the inode number of the run's copy, by using up numbers on that disk): undo reports restored 1 and skipped none; the other disk's own file, never part of the run, is in that disk's Trash; the original is back on the Mac.
+- **A move OFF the disk** (nothing arranged: both disks were prepared the same way, one folder then one file, so the other disk's file has the inode number the run's original had): undo reports restored 1 and skipped none, the preview blocked 0; the other disk's file is untouched; the run's file is gone from where the move put it and is in the Trash of the Mac's volume, while the original sits in the unplugged disk's Trash.
+
+**Why, shown by contrast:** undo looks for the run's copy, or for "the original, already back", by volume number and inode. A volume number names a mount, not a disk, and inode numbers repeat on disks prepared alike. In the three runs of this suite alone the place came back under the same volume number every time. In a fourth run, together with another suite that mounts images, the place came back under ANOTHER number for the move off the disk, with the same inode numbers (17 and 17, 19 and 19): there the undo preview blocked the step and undo refused it ("… already exists, and nothing is ever overwritten."), and the run's file stayed on the Mac. So the engine is right whenever the numbers differ, and wrong exactly when both collide.
+
+**Fix:** record something that names the disk itself with every journaled identity (the volume's UUID), and in the undo preview block any step whose volume is not that disk, saying which disk is expected. A message alone, my first proposal for AS-051, does not cover this.
+
+**Not tested:** a real USB stick; two disks cloned from each other; a folder; exFAT and FAT are refused whole in v1 and so are not affected.
 
 ### AS-051 — Medium: after a disk is unplugged and plugged in again under a new volume number, undoing a move onto it leaves the copy on the disk and reports a clean undo
 
