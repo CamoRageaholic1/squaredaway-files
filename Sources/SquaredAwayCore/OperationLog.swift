@@ -451,6 +451,30 @@ actor OperationLog {
                 try db.run("UPDATE entries SET message=COALESCE(message, '') || ? WHERE id=?", [.text(outcome), .text(entryID.uuidString)])
             }
         }
+        try await removeCopyFoldersOfFailedSteps(grants: grants)
+    }
+
+    /// AS-038 (chief: option two): a step that FAILED after making its copy folder left that folder behind (the
+    /// refusal named it). Each time recovery runs with grants, such a folder that is still there is removed under
+    /// the same proofs as an interrupted one: the engine's own name and place, the journaled volume and inode,
+    /// nothing inside but this step's own copy, and (proved by the choke point) inside the folders added right now,
+    /// so it goes once its folder is added again. The step stays failed; its message gains one true sentence.
+    private func removeCopyFoldersOfFailedSteps(grants: @escaping UserFiles.Grants) async throws {
+        let rows = try database().rows("""
+            SELECT run_id, id FROM entries
+            WHERE state='failed' AND cross_volume=1 AND temp_path IS NOT NULL AND temp_inode IS NOT NULL
+            """)
+        for row in rows {
+            guard let runID = row[0].text.flatMap(UUID.init(uuidString:)), let entryID = row[1].text,
+                  let entry = try loadRun(id: runID)?.entries.first(where: { $0.id.uuidString == entryID }),
+                  case (let cleanup?, _) = Recovery.ownCopyFolder(entry, run: runID) else { continue }
+            let outcome = await Recovery.tryRemoveOwnCopyFolder(cleanup, grants: grants)
+            guard outcome.removed else { continue }   // still refused: it stays named as it was, and is tried again later
+            try write { db in
+                try db.run("UPDATE entries SET message=COALESCE(message || ' ', '') || ? WHERE id=?",
+                           [.text("Later, once it could be checked, the unfinished copy at \(cleanup.temp) was moved to the Trash."), .text(entryID)])
+            }
+        }
     }
 
     /// The journal half of recovery: settles every interrupted step from the disk and changes no user file.

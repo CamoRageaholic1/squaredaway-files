@@ -6,7 +6,7 @@ extension OperationUndoer {
     /// Read-only: changes nothing on disk and nothing in the journal.
     public func recoveryReport(for run: OperationRun) async throws -> RecoveryReport {
         guard let stored = try await log.run(id: run.id) else { throw SquaredAwayError.runNotFound(run.id) }
-        return Self.report(stored)
+        return Self.report(stored, gate: SafetyGate(grantedRoots: await grantedRoots()))
     }
 
     /// Looks again under the run lease and settles each entry whose item is now in exactly one place, so
@@ -17,14 +17,17 @@ extension OperationUndoer {
         defer { lease.release() }
         try await log.recoverInterrupted(grants: grantedRoots)
         guard let stored = try await log.run(id: run.id) else { throw SquaredAwayError.runNotFound(run.id) }
-        for item in Self.report(stored).items where item.canUndoAfterCheck {
+        let gate = SafetyGate(grantedRoots: await grantedRoots())
+        for item in Self.report(stored, gate: gate).items where item.canUndoAfterCheck {
             guard let entry = stored.entries.first(where: { $0.id == item.id }), item.places.count == 1 else { continue }
             switch item.places[0] {
             case .original:
                 try await log.finish(entry.id, .skipped, message: "Checked again: it is still where it was; this step did not happen.")
             case .destination(let path), .temporary(let path), .trash(let path):
                 // R11: re-proved right before it is recorded: the snapshot written is of the original itself.
-                guard let original = entry.original, let snapshot = FileSnapshot.of(Paths.standardized(path)),
+                // SEC-055: nothing is recorded at a place outside the added folders (the Trash excepted).
+                guard Self.mayLook(path, inTrash: { if case .trash = item.places[0] { return true } else { return false } }(), gate: gate),
+                      let original = entry.original, let snapshot = FileSnapshot.of(Paths.standardized(path)),
                       snapshot.device == original.device, snapshot.fileID == original.inode else { continue }
                 try await log.finish(entry.id, .done, toPath: path, message: "Checked again: found at \(path).", result: snapshot)
             case .notFound:
@@ -32,32 +35,49 @@ extension OperationUndoer {
             }
         }
         guard let after = try await log.run(id: run.id) else { throw SquaredAwayError.runNotFound(run.id) }
-        return Self.report(after)
+        return Self.report(after, gate: gate)
     }
 
-    static func report(_ run: OperationLog.Run) -> RecoveryReport {
+    /// `gate`: the folders added right now; a place outside them is never looked at or offered (SEC-055).
+    static func report(_ run: OperationLog.Run, gate: SafetyGate) -> RecoveryReport {
         let uncertain = run.entries.filter { [.needsRecovery, .pending, .started, .undoing].contains($0.state) }
-        return RecoveryReport(runID: run.id, items: uncertain.map(item))
+        return RecoveryReport(runID: run.id, items: uncertain.map { item($0, gate: gate) })
     }
 
-    private static func item(_ e: OperationLog.Entry) -> RecoveryReport.Item {
+    /// SEC-055: asked from the path alone, before anything is looked at there (as undo's requireInside does):
+    /// inside the added folders and not protected, or (for a Trash place) directly in a Trash folder.
+    static func mayLook(_ path: String, inTrash: Bool, gate: SafetyGate) -> Bool {
+        let real = Paths.canonicalItem(Paths.standardized(path))
+        if inTrash { return Mover.isDirectlyInTrash(real) }
+        return gate.isGranted(canonical: real) && !ProtectedPaths.isProtectedItem(real)
+    }
+
+    private static func item(_ e: OperationLog.Entry, gate: SafetyGate) -> RecoveryReport.Item {
         guard let original = e.original else {
             return RecoveryReport.Item(id: e.id, entry: e.publicEntry, places: [.notFound],
                                        explanation: "This step never recorded which item it was about, so there is nothing to look for; it did not start.",
                                        canUndoAfterCheck: false)
         }
-        func isOriginal(_ path: String?) -> Bool {
-            guard let path, let now = FileIdentity.of(Paths.standardized(path)) else { return false }
+        var outside: [String] = []
+        /// Containment first, from the path alone; a place outside is remembered, never looked at.
+        func isOriginal(_ path: String?, inTrash: Bool = false) -> Bool {
+            guard let path else { return false }
+            guard mayLook(path, inTrash: inTrash, gate: gate) else {
+                if !outside.contains(path) { outside.append(path) }
+                return false
+            }
+            guard let now = FileIdentity.of(Paths.standardized(path)) else { return false }
             return now.isSameItem(original)
         }
         var places: [RecoveryReport.Item.Place] = []
         if isOriginal(e.fromPath) { places.append(.original(e.fromPath)) }
         if e.kind != "trash", e.kind != "addTag", !e.crossVolume, let to = e.toPath, isOriginal(to) { places.append(.destination(to)) }
         if !e.crossVolume, let temp = e.tempPath, isOriginal(temp) { places.append(.temporary(temp)) }
-        if e.kind == "trash", let to = e.toPath, isOriginal(to) { places.append(.trash(to)) }
+        if e.kind == "trash", let to = e.toPath, isOriginal(to, inTrash: true) { places.append(.trash(to)) }
         if places.isEmpty, let trashed = Recovery.findInTrash(original, near: e.fromPath) { places.append(.trash(trashed)) }
         var copyNote = ""
-        if e.crossVolume, let to = e.toPath, let copy = e.copyInode, let now = FileIdentity.of(Paths.standardized(to)), now.inode == copy {
+        if e.crossVolume, let to = e.toPath, mayLook(to, inTrash: false, gate: gate), let copy = e.copyInode,
+           let now = FileIdentity.of(Paths.standardized(to)), now.inode == copy {
             copyNote = " A verified copy is at \(to)."
         }
         if places.isEmpty { places = [.notFound] }
@@ -79,6 +99,9 @@ extension OperationUndoer {
                 ? "It is in the Trash at \(p). Check again, then Undo can put it back."
                 : "It is in the Trash at \(p). Put it back from the Trash in Finder if you want it.\(copyNote)"
             settleable = e.kind == "trash"
+        case (_, .notFound) where !outside.isEmpty:
+            explanation = "It may be at \(outside.joined(separator: " or ")), which is not inside the folders you added, so it was not looked at. Add that folder again, then Check Again.\(copyNote)"
+            settleable = false
         case (_, .notFound):
             explanation = "It is not at its old place, its new place or in the Trash (the Trash may not be readable without Full Disk Access).\(copyNote) Nothing more can be done automatically; look for it in Finder."
             settleable = false

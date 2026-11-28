@@ -107,12 +107,17 @@ enum Recovery {
 
     /// Removes a proven leftover copy folder through the choke point; returns the sentence for the step's message.
     static func removeOwnCopyFolder(_ c: Cleanup, grants: @escaping UserFiles.Grants) async -> String {
+        await tryRemoveOwnCopyFolder(c, grants: grants).sentence
+    }
+
+    /// The same, saying whether it went.
+    static func tryRemoveOwnCopyFolder(_ c: Cleanup, grants: @escaping UserFiles.Grants) async -> (removed: Bool, sentence: String) {
         do {
             let folder = try FileOps.openFolder(c.destinationFolder)
             try await UserFiles.trash(.init(in: folder, c.name), expected: c.identity, contents: c.contents, grants: grants)
-            return " The unfinished copy at \(c.temp) was moved to the Trash."
+            return (true, " The unfinished copy at \(c.temp) was moved to the Trash.")
         } catch {
-            return " Something is left at \(c.temp); it was not removed (\(error.localizedDescription))."
+            return (false, " Something is left at \(c.temp); it was not removed (\(error.localizedDescription)).")
         }
     }
 
