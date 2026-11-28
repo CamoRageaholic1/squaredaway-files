@@ -303,6 +303,20 @@ public protocol RootAccessing: Sendable {
     /// Resolves stored bookmarks (refreshing stale ones). Starts access; balanced by `stopAccessingAll()`.
     func restoreRoots() async throws -> [URL]
     func stopAccessingAll() async
+    /// Roots that the last `restoreRoots()` refused or dropped (bookmark unreadable, folder gone, or it now
+    /// resolves to a protected path), with a reason the app can show. Empty when everything was restored.
+    func lastRestoreIssues() async -> [RootRestoreIssue]
+}
+
+public struct RootRestoreIssue: Hashable, Sendable {
+    public var path: String
+    public var reason: String
+    public init(path: String, reason: String) { self.path = path; self.reason = reason }
+}
+
+public extension RootAccessing {
+    /// Default so existing conformers keep compiling; the real `RootAccess` must override it.
+    func lastRestoreIssues() async -> [RootRestoreIssue] { [] }
 }
 
 // MARK: - Rule set import / export (JSON)

@@ -31,6 +31,15 @@ Plain "SquaredAway" collides with a shipping app, so the owner added the qualifi
 - S5. Your own rough list: Quick Look panel, drag and drop tested, live re-sort by size, undo leaving created folders.
 - S6. `scripts/bundle.sh`: entitlements file and hardened-runtime flags for a sandboxed variant (minimum set: user-selected read-write, app-scope bookmarks), ad-hoc signed locally. Ask Mythos to review.
 
+## sonnet, second queue (2026-11-28; first queue S1 to S6 and N1, N3 are done)
+Chief's answers to your four questions: (1) Top level only is INTENDED for this release: a rule set acts on items directly inside each root, never inside subfolders. Say so in the preview header and the rule editor; recursion is a later, opt-in feature. (2) `{ext}` is always lowercase: routed to opus. (3) Refuse bare rule-set JSON with no version envelope (SR-F5), with a clear error. (4) New contract method `RootAccessing.lastRestoreIssues()` returning `[RootRestoreIssue]` (see API.swift; a default returns empty): implement it in `RootAccess.swift` and show a dismissible banner listing each dropped root and why.
+- S7. Astra's app findings in `docs/SAFETY_AUDIT.md`: AS-003, AS-004, AS-005, AS-007 (High) and AS-006 (Medium). Her probes are `Tests/ArborCoreSafetyTests/AppModelHarness.swift`, run with `Tests/ArborCoreSafetyTests/run_app_model.sh`: they must pass. State the fixing commit per ID.
+- S8. Mythos's findings owned by you in `docs/SECURITY_REVIEW.md`: SEC-031, SEC-032, SEC-037, SEC-038, and confirm SEC-036 is closed by S6.
+- S9. The four answers above.
+- S10. `scripts/smoke.sh`: an automated end-to-end run of the release bundle's own code paths on a temporary tree and a disposable support folder (plan, apply, undo, relaunch, undo history still there), exit non-zero on any mismatch. Astra adds it to `scripts/check.sh`.
+- S11. Accessibility pass: every control labelled, full keyboard path through add folder, rule edit, preview, apply, undo; list what you checked in `docs/STATUS.md`. Then apply Grok's `docs/UX_COPY_REVIEW.md` when it lands.
+- S12. Peer review: read Opus's `PlanApplier.swift`, `OperationUndoer.swift` and `Recovery.swift` as the caller of that API and write what is awkward, ambiguous or missing for the app under a heading in `docs/CHANGES.md`.
+
 ## astra (independent safety tester; never edits `Sources/**`)
 - A1. App preview audit (brief 2, step 2): every UI path that ends in a change.
 - A2. `docs/SAFETY_COVERAGE.md` (brief 2, step 3) and the missing tests.
