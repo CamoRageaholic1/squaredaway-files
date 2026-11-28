@@ -366,7 +366,9 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 
 **Impact:** moves and renames act on whatever holds the name when the journal write returns. For Trash (same ordering, by source reading, not run: it would reach a Trash) the replacement goes to the Trash and the entry becomes needsRecovery, so the user has to fetch it by hand. This window is a journal fsync, milliseconds and longer under load, not the "last microseconds" SEC-042 describes.
 
-**Fix:** journal the start first (it already records the original identity), then build a fresh gate and re-check identity and grants, then make the change with no `await` in between. On a failed re-check, finish the entry as skipped/sourceChanged; recovery already settles a started entry whose original never left. Apply the same order to created-folder recording, the cross-volume source-Trash step and every undo step.
+**Fix:** journal the start first (it already records the original identity), then build a fresh gate and re-check identity and grants, then make the change with no `await` in between. On a failed re-check, finish the entry as skipped/sourceChanged; recovery already settles a started entry whose original never left. Apply the same order to created-folder recording and the cross-volume source-Trash step.
+
+**Undo is not affected (source reading):** `OperationUndoer.swift:45` journals `undoing` before calling `Mover.move`, whose hooks are no-ops in undo, so its identity re-check sits directly before the rename. The fix should keep undo this way.
 
 ### Suspected, routed to mythos (durability lane)
 
