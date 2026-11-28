@@ -135,6 +135,14 @@ struct SourceSurfaceTests {
             ("FileOps.swift", "guard renameatx_np(AT_FDCWD, Paths.canonicalItem(from), to.fd, toName,"),
             ("FileOps.swift", "try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &resulting)"),
         ]
+        // Tags (chief 10:25, fable-review's note): TagStore changes a user file too, through its own two primitives.
+        // It stays outside UserFiles because it gives the same proof itself (the file opened without following links,
+        // volume and inode required on that handle, the change written through the handle). The fence here: the raw
+        // attribute writes appear on these two reviewed lines and nowhere else in SquaredAwayCore.
+        let tagLines: [(String, String)] = [
+            ("TagStore.swift", "guard fremovexattr(fd, attribute, 0) == 0 || errno == ENOATTR else { throw TagError(String(cString: strerror(errno))) }"),
+            ("TagStore.swift", "let result = data.withUnsafeBytes { fsetxattr(fd, attribute, $0.baseAddress, $0.count, 0, 0) }"),
+        ]
         let ownFiles: [(String, String)] = [
             ("OperationLog.swift", "if mkdir(path, 0o700) == 0 { chmod(path, 0o700); return }"),
             ("OperationLog.swift", "let moved = renamex_np(path, aside, UInt32(RENAME_EXCL)) == 0"),
@@ -147,14 +155,15 @@ struct SourceSurfaceTests {
         // Calls, not declarations: `func trash(`, `case trash(` and `case rename(` are not calls, and `UserFiles.trash(`
         // is a call INTO the choke point (the pattern skips anything written after a dot except the two primitives).
         let rawCalls = ["\\btrashItem\\(", "\\brenameatx_np\\(", "\\brenamex_np\\(", "\\brenameat\\(", call("rename"),
-                        "\\bmkdirat\\(", call("mkdir"), "\\bcreateDirectory\\("].compactMap { try? NSRegularExpression(pattern: $0) }
+                        "\\bmkdirat\\(", call("mkdir"), "\\bcreateDirectory\\(",
+                        "\\bfsetxattr\\(", "\\bfremovexattr\\(", "\\bsetxattr\\(", "\\bremovexattr\\("].compactMap { try? NSRegularExpression(pattern: $0) }
         let primitiveCalls = ["FileOps\\.trash\\(", "FileOps\\.renameExclusive\\(", call("trash"), call("renameExclusive")]
             .compactMap { try? NSRegularExpression(pattern: $0) }
-        try #require(rawCalls.count == 8 && primitiveCalls.count == 4, "a pattern in this test does not compile")
+        try #require(rawCalls.count == 12 && primitiveCalls.count == 4, "a pattern in this test does not compile")
         try #require(Self.coreSources.contains { $0.lastPathComponent == chokePoint }, "\(chokePoint) is gone: the choke point moved, update this test")
 
         var outside: [String] = []
-        var unused = (primitiveLines + ownFiles).map { "\($0.0): \($0.1)" }
+        var unused = (primitiveLines + tagLines + ownFiles).map { "\($0.0): \($0.1)" }
         func matches(_ regexes: [NSRegularExpression], _ code: String) -> Bool {
             regexes.contains { $0.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil }
         }
@@ -163,6 +172,7 @@ struct SourceSurfaceTests {
                        "try renameExclusive(path: p, folder, name)", "guard renameatx_np(a, b, c, d, 0) == 0 else { return }",
                        "guard mkdirat(folder.fd, name, 0o777) == 0 else {", "if rename(temp, path) != 0 {", "if mkdir(path, 0o700) != 0 {",
                        "try FileManager.default.trashItem(at: url, resultingItemURL: nil)",
+                       "_ = fsetxattr(fd, name, bytes, count, 0, 0)", "guard removexattr(path, name, 0) == 0 else { return }",
                        "try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)"] {
             #expect(matches(rawCalls, breach) || matches(primitiveCalls, breach), "the fence does not see this breach: \(breach)")
         }
@@ -180,7 +190,7 @@ struct SourceSurfaceTests {
                 let isRaw = matches(rawCalls, code), isPrimitiveCall = matches(primitiveCalls, code)
                 guard isRaw || isPrimitiveCall else { continue }
                 // A reviewed line may hold a raw call; nothing excuses a call to a primitive from outside the choke point.
-                if isRaw, !isPrimitiveCall, let known = (primitiveLines + ownFiles).first(where: { $0.0 == name && raw.contains($0.1) }) {
+                if isRaw, !isPrimitiveCall, let known = (primitiveLines + tagLines + ownFiles).first(where: { $0.0 == name && raw.contains($0.1) }) {
                     unused.removeAll { $0 == "\(known.0): \(known.1)" }
                     continue
                 }
