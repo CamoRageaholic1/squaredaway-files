@@ -2,6 +2,8 @@
 
 ## Current verdict
 
+**A FOURTH OPEN FINDING (14:08): AS-042, Medium, from fable-review's sweep (S3): undo acts on whatever the recorded result points to; reproduced for a move and for a tag in a scratch copy of the committed tree. S1 and S2 of that sweep have no test (their window cannot be reached from outside).**
+
 **THREE OPEN FINDINGS (Fable, 2026-11-28 14:05), all from Astra's second-vendor read of 0d432c9, all reproduced by test on that commit, which is the commit of the fifth green run: AS-039 (Medium: apply records whatever is at the destination as its result, and undo then trashes it), AS-040 (Medium: recovery adopts a same-inode file on another volume, and undo then trashes it), AS-041 (Low: Check Again settles an item whose folder was removed meanwhile). In the two Mediums a file the run never made goes to the Trash; nothing is destroyed. THE FIFTH GREEN BELOW DOES NOT COVER THEM: it ran before these tests existed. The sentence "NO FINDING IS OPEN IN THIS FILE" in the next paragraph is superseded.**
 
 **FIFTH FULL RELEASE CHECK: GREEN (Fable, 2026-11-28 13:30). `scripts/check.sh` with the soak ran on HEAD 4090508 (engine 0d432c9), started 13:01 on a tree with nothing modified, exit 0, every check passed: core 129/129, safety 163/163, security 146/146, app-model probes 17/17, smoke passed, both audit gates at start and end, release-binary tripwires; soak: every cycle restored 100,000 files, judged live heap 1800 / 1811 / 1811 KB (flat), peak footprint in a cycle 429 / 375 / 193 MB (reported, not judged; lower than the fourth check's 471 / 487 / 487 MB, so that number varies from run to run). Only docs changed during the run. It is the first full green that covers opus 8017bf8 (AS-038, SEC-055) and 0d432c9 and every safety test added after the fourth green. NO FINDING IS OPEN IN THIS FILE. It is not a clearance to distribute: the owner's trial and sign-off remain, and rendered windows, real privacy prompts, real iCloud placeholders and power loss are outside every automated check.**
@@ -638,6 +640,18 @@ All three reproduce on the committed engine 0d432c9 (the commit of the fifth gre
 **Failing test:** `CheckAgainSafetyTests.checkAgainDoesNotSettleAnItemWhoseFolderWasRemovedMeanwhile`: two unproven steps in two added folders; a second connection holds the journal's write lock while Check Again runs; the second folder is removed from the grants during the wait. The call waited 0.68 s, and the second step was recorded done.
 
 **Fix:** read the added folders again and recompute each item after the previous awaited write.
+
+### AS-042 — Medium: undo acts on whatever the recorded result points to, without comparing it with the item journaled before the step (fable-review's S3)
+
+**Severity reason:** undo moves a file, or takes a tag off a file, that the run never touched. Nothing is destroyed. It needs a result record that does not match the item journaled before the step: left by the short windows S1 and S2 below, or written into the journal by someone who can edit the app's support folder (the forged-journal side is Mythos's lane).
+
+**Status:** OPEN, reproduced by Fable 2026-11-28 14:08 in a scratch copy of the committed tree (engine 0d432c9). **Owner:** opus. **Where (fable-review):** `OperationUndoer.swift:292-293` `located()` prefers the recorded result and falls back to the journaled original only when there is none; the tag case uses the same lookup (`:145`).
+
+**Failing tests** (`RefusalHonestyTests`, journal seeded with the engine's own calls so the stored form is the engine's): `undoDoesNotMoveAFileThatOnlyTheRecordedResultPointsTo`: the journaled original is parked elsewhere, another file sits at the destination, and the recorded result is that other file's snapshot: the preview blocks nothing, undo reports restored 1 and the other file is now at the original place. `undoDoesNotUntagAFileThatOnlyTheRecordedResultPointsTo`: the same for a tag step: undo reports restored 1 and the tag is gone from a file the run never tagged.
+
+**Fix:** for a same-volume step and for a tag, the recorded result must be the same item as the original journaled before the step; otherwise the step is unproven and undo leaves it alone. That also stops AS-039 and S1/S2 at the last step for journals already written.
+
+**S1 and S2 (fable-review), NO TEST:** a same-volume move or rename, and a tag, record "whatever is at the destination" after the change (`PlanApplier.swift:149`, `:175-176`). No journal write or grants read sits between the change and that record, so neither a scripted grants provider nor the existing seam can put another file there in between; I cannot reach the window from a test. By reading, the root is the same as AS-039.
 
 ### AS-038 — Low, OBSERVATION for a decision: a copy folder left after a refusal is never removed, even once the folder is added again
 

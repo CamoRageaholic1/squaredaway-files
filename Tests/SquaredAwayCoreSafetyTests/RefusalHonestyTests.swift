@@ -443,6 +443,77 @@ struct RefusalHonestyTests {
         #expect(try f.content(source) == "original", "the original must be untouched")
     }
 
+    // MARK: fable-review's S3 (2026-11-28 14:00): undo trusts the recorded result alone
+
+    /// The journal holds two facts about a same-volume step: the item's identity BEFORE the step, and the
+    /// result recorded AFTER it. A rename keeps the item, so the two must be the same item. Here they are
+    /// not (the record of the result points to another file, as S1's window or an edited journal would
+    /// leave it). Undo must not move the file that only the recorded result points to.
+    @Test func undoDoesNotMoveAFileThatOnlyTheRecordedResultPointsTo() async throws {
+        let f = try SafetyFixture()
+        let a = try f.file("a.txt", "A")
+        let a2 = f.root.appendingPathComponent("a-moved.txt")
+        let originalID = try #require(FileIdentity.of(a.path))
+        let parked = f.outside.appendingPathComponent("a-parked.txt")
+        try f.fm.moveItem(at: a, to: parked)                       // the run's real item is somewhere else
+        try Data("stranger".utf8).write(to: a2)                    // another file sits at the destination
+        let runID = UUID(), step = UUID()
+        do {
+            let log = OperationLog(supportDirectory: f.support)
+            try await log.beginRun(id: runID, date: Date(), ruleSetName: "Result that is not the original", entries: [
+                OperationLog.Entry(id: step, position: 0, kind: "rename", fromPath: a.path, toPath: a2.path, state: .pending, crossVolume: false)])
+            try await log.markStarted(step, original: originalID)
+            try await log.finish(step, .done, result: FileSnapshot.of(a2.path))   // the stranger's snapshot
+            try await log.finishRun(runID, completion: .completed)
+        }
+        let root = f.root
+        let p = parts(f, grants: { [root] })
+        let run = try #require(try await p.undoer.recentRuns(limit: 5).first { $0.id == runID })
+        let preview = try await p.undoer.undoPreview(for: run)
+        let undone = try await p.undoer.undo(run)
+        let atDestination = try? String(contentsOf: a2, encoding: .utf8), atOriginal = try? f.content(a)
+        print("REFUSAL-NOTE S3 move: preview blocked \(preview.blocked.count); undo restored \(undone.restored), skipped \(undone.skipped.map { $0.message ?? "" }); at the destination: \(atDestination ?? "nothing"); at the original place: \(atOriginal ?? "nothing")")
+        withKnownIssue("S3: undo moves a file that only the recorded result points to") {
+            #expect(atDestination == "stranger" && atOriginal == nil, "undo moved a file the run never moved")
+            #expect(undone.restored == 0 && preview.blocked.count == 1)
+        }
+        #expect((try? String(contentsOf: parked, encoding: .utf8)) == "A")
+    }
+
+    /// The same for a tag: the recorded result points to another file at that path. Undo must not take
+    /// the tag off a file the run never tagged.
+    @Test func undoDoesNotUntagAFileThatOnlyTheRecordedResultPointsTo() async throws {
+        let f = try SafetyFixture()
+        let x = try f.file("x.txt", "X")
+        let originalID = try #require(FileIdentity.of(x.path))
+        let parked = f.outside.appendingPathComponent("x-parked.txt")
+        try f.fm.moveItem(at: x, to: parked)
+        try Data("stranger".utf8).write(to: x)                     // another file under the same name
+        try (x as NSURL).setResourceValue(["Preview"] as NSArray, forKey: .tagNamesKey)
+        func tags() -> [String] { (try? URL(fileURLWithPath: x.path).resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? [] }
+        try #require(tags() == ["Preview"], "precondition: the stranger carries the tag")
+        let runID = UUID(), step = UUID()
+        do {
+            let log = OperationLog(supportDirectory: f.support)
+            var entry = OperationLog.Entry(id: step, position: 0, kind: "addTag", fromPath: x.path, toPath: nil, state: .pending, crossVolume: false)
+            entry.tag = "Preview"
+            try await log.beginRun(id: runID, date: Date(), ruleSetName: "Tag result that is not the original", entries: [entry])
+            try await log.markStarted(step, original: originalID, tagWasPresent: false)
+            try await log.finish(step, .done, result: FileSnapshot.of(x.path), tagWasPresent: false)   // the stranger's snapshot
+            try await log.finishRun(runID, completion: .completed)
+        }
+        let root = f.root
+        let p = parts(f, grants: { [root] })
+        let run = try #require(try await p.undoer.recentRuns(limit: 5).first { $0.id == runID })
+        let undone = try await p.undoer.undo(run)
+        print("REFUSAL-NOTE S3 tag: undo restored \(undone.restored), skipped \(undone.skipped.map { $0.message ?? "" }); tags on the stranger now: \(tags())")
+        withKnownIssue("S3: undo takes a tag off a file that only the recorded result points to") {
+            #expect(tags() == ["Preview"], "undo took the tag off a file the run never tagged")
+            #expect(undone.restored == 0)
+        }
+        #expect((try? f.content(x)) == "stranger")
+    }
+
     // MARK: F5, a copy folder the engine could not remove
 
     /// A cross-volume move whose destination folder is removed once the engine's hidden copy folder exists.
