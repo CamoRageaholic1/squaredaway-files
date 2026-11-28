@@ -156,3 +156,25 @@ Still unclear:
 6. A recovery row uses `entry.summary`, so a move that did not finish can still read "Moved [name] to [folder]". Same as item 4 above.
 7. Dismiss on the interrupted banner stores the run id and does not show that banner again (`AppModel.acknowledge`, the last 200 ids). The hint is only "Hides this message". It does not say the warning stays dismissed.
 8. The undo sheet still says "Also moved one empty folder to the Trash:" and does not say the run created that folder (`UndoSheet.swift`). Same as S13 item 1.
+
+## Undo reasons, read 2026-11-28
+
+Read from committed `Sources/SquaredAwayCore` and `Sources/SquaredAwayFiles` after `d6c82aa`. No Swift was edited. These are suggestions. The sheet still shows the sentences below.
+
+1. A sticky folder is called read-only. `FileOps.swift` line 401 throws "The folder [path] is read-only, so it cannot be changed right now." The comment above it says that in a folder with the sticky bit, only the owner of an item or of the folder may move it. Suggest: "In the folder [path] only the owner of an item can move it, and this item is not yours." That is an engine sentence.
+
+2. The word "record" is the journal. `OperationUndoer.swift` throws "The record has no destination." (line 112), "The record has no identity for this item." (line 121), "The record has no identity for the original." (line 152), and "The record cannot prove which item was [what]." (line 238). Suggest one sentence: "SquaredAway Files did not keep enough about this change to undo it safely, so it was left alone."
+
+3. An unknown kind prints an internal name. Line 146 throws "A \"[kind]\" record cannot be undone by this version." Suggest: "This kind of change was made by a different version of SquaredAway Files and cannot be undone here."
+
+4. One fact, two sentences. "It is outside the folders you added." (`OperationUndoer.swift` line 191) and "[path] is outside the added folders or protected; it was left alone." (`FileOps.swift` line 336; shorter forms at lines 94 and 348). The header counts different sentences as different reasons. Suggest the path-free sentence for all of them.
+
+5. "Promised" is an engine word. `FileOps.Changeable.unsettled` (line 141) says "Whether [label] may be changed cannot be checked right now, so it is not promised." The comment at line 111 says what cannot be settled is refused. Do not say undo will try that step. A shorter sentence can be "Whether [label] may be changed cannot be checked right now, so it is left alone." `UndoPreviewing.dependsReason` (line 53) is "It depends on another change in this run that cannot be checked in advance, so it cannot be promised right now." Suggest: "It depends on another change in this run, so it cannot be checked yet." That still means the step is not offered. Any change to these two sentences is the engine pane's.
+
+6. A folder reason prints the whole path, as in "The folder [path] is locked, so it cannot be changed right now." A home path can wrap. Abbreviating the home folder to "~" belongs in the sheet, after the check, and must not change the sentence the engine stores. The rare copy sentence (`OperationUndoer.swift` line 221) names the copy and appends the system error text. Leave that path as it is.
+
+7. Leave these. "[name] is locked, so it cannot be changed right now." "[label] is read-only, so it cannot be changed right now." when the place is read-only. "[label] cannot be read, so it cannot be copied back right now." "It is no longer in the Trash." "It is no longer at [path]." "[path] already exists, and nothing is ever overwritten." The tag sentence (line 136) is long. Suggest: "The tag was already there before this run, so it stays."
+
+8. The one-reason header replaces paths with "This item". `AppModel.blockedReasons` (lines 74-78) does that before it counts. `UndoSheet.swift` lines 56-58 then says "Cannot be put back: [that sentence]" when there is one reason. "It is no longer at [path]." becomes "It is no longer at This item." "[path] already exists, and nothing is ever overwritten." becomes "This item already exists, and nothing is ever overwritten." That names the wrong item: another item is at the original place. Suggest counting with the path removed, and showing one engine sentence unchanged. The rows already show that sentence. This is an app change.
+
+9. When nothing is blocked, `UndoSheet.swift` line 49 says "These [N] changes will be reversed, last first." The line under the header says the check was just now. Suggest "can be put back" here too, which is what line 53 already says when some cannot. "Cannot right now" stays.
