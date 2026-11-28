@@ -63,6 +63,40 @@ struct MoverAuthorityTests {
         #expect(text(held) == "the verified original")
     }
 
+    /// F2, second place (fable-review 10:13): after the verified copy has been given its name, the copy
+    /// folder is discarded. If someone put another file into that folder meanwhile, the folder is not the
+    /// engine's empty leftover any more: it must stay, with that file, and the move itself still succeeds.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aCopyFolderThatGainedAFileIsLeftAfterThePublish() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let (image, destinationRoot) = try secondVolume(); defer { image.detach() }
+        let source = try f.file("f2b-\(UUID().uuidString).txt", "the verified original")
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        var mover = Mover(gate: SafetyGate(grantedRoots: [f.root, destinationRoot]))
+        let roots = [f.root, destinationRoot]
+        mover.currentGrants = { roots }
+        let temp = Mutex<String?>(nil), extra = Mutex<String?>(nil)
+        mover.onStart = { path, _ in temp.set(path) }
+        mover.onCopied = { _ in
+            guard let box = temp.get() else { return }
+            let path = box + "/someone-elses.txt"
+            if (try? Data("not the mover's".utf8).write(to: URL(fileURLWithPath: path))) != nil { extra.set(path) }
+        }
+        var thrown: Error?, message: String?
+        do { message = try await moveAsApply(mover, from: source, to: destination, expected: try #require(FileIdentity.of(source.path))) }
+        catch { thrown = error }
+        let extraPath = try #require(extra.get(), "precondition: the hook put the extra file into the copy folder")
+        print("AUTHORITY-NOTE F2b: destination: \(text(destination) ?? "nothing"); extra file: \(text(URL(fileURLWithPath: extraPath)) ?? "gone"); message: \(message ?? "none"); error: \(thrown.map { "\($0)" } ?? "none")")
+        #expect(text(URL(fileURLWithPath: extraPath)) == "not the mover's", "a file the mover did not make went to the Trash with the copy folder")
+        let copies = [text(source), text(destination)].compactMap { $0 }
+        #expect(!copies.isEmpty && copies.allSatisfy { $0 == "the verified original" }, "the bytes must still exist, unchanged")
+        if text(destination) != nil {
+            #expect((message ?? "").contains(".squaredaway-partial-") || thrown.map { "\($0)".contains(".squaredaway-partial-") } == true,
+                    "the copy folder was left behind and the step does not say so")
+        }
+    }
+
     // MARK: Astra's read of 38bda54: the mover's own copy folder
 
     /// The destination folder is removed from the added folders while the copy folder's creation is being

@@ -100,6 +100,133 @@ struct RefusalHonestyTests {
         }
     }
 
+    // MARK: P1, the stranded branch of a case-only rename (through opus's test seam)
+
+    /// Arms the seam between the two renames so that, for THIS fixture only, another file takes the name
+    /// at that moment: on a volume that ignores case, one file at `draft.txt` blocks both the second step
+    /// (to `Draft.txt`) and the way back. Other tests' renames pass through untouched.
+    private func strandNextCaseRename(in root: URL) {
+        UserFiles.betweenCaseSteps = { [self] in
+            guard !hiddenNames(root, ".squaredaway-case-").isEmpty else { return }
+            try? Data("occupant".utf8).write(to: root.appendingPathComponent("draft.txt"))
+        }
+    }
+
+    /// What P1 asks for, checked end to end: the stranded file is listed in ONE place, Check Again settles
+    /// it, and once the name is free again undo puts the file back.
+    private func expectRecoverable(_ f: SafetyFixture, _ p: Parts, runID: UUID, label: String) async throws {
+        let root = f.root
+        let hidden = try #require(hiddenNames(root, ".squaredaway-case-").first, "\(label): precondition: the file is under its hidden temporary name")
+        #expect(try f.content(root.appendingPathComponent(hidden)) == "contents", "\(label): the stranded file must hold the user's bytes")
+        let run = try #require(try await p.undoer.recentRuns(limit: 5).first { $0.id == runID })
+        let entry = try #require(run.entries.first)
+        let report = try await p.undoer.recoveryReport(for: run)
+        let item = report.items.first
+        print("REFUSAL-NOTE P1 \(label): step is \(entry.outcome); message: \(entry.message ?? ""); places: \(String(describing: item?.places)); can undo after check: \(String(describing: item?.canUndoAfterCheck))")
+        #expect(entry.outcome == .needsRecovery, "\(label): a stranded step must be recoverable, not \(entry.outcome)")
+        #expect((entry.message ?? "").contains(hidden) || (item?.explanation ?? "").contains(hidden), "\(label): the record must name where the file is")
+        #expect(item?.places.count == 1, "\(label): one file must be listed in one place, got \(String(describing: item?.places))")
+        #expect(item?.canUndoAfterCheck == true, "\(label): Check Again must be able to settle it")
+
+        // The user frees the name; then Check Again and Undo, as the message promises.
+        try f.fm.removeItem(at: root.appendingPathComponent("draft.txt"))   // the test's own occupant file
+        _ = try await p.undoer.checkAgain(run)
+        let settled = try #require(try await p.undoer.recentRuns(limit: 5).first { $0.id == runID })
+        let undone = try await p.undoer.undo(settled)
+        let names = try f.fm.contentsOfDirectory(atPath: root.path).sorted()
+        print("REFUSAL-NOTE P1 \(label): after Check Again and Undo: restored \(undone.restored), skipped \(undone.skipped.map { $0.message ?? "" }); folder holds \(names)")
+        #expect(undone.restored == 1, "\(label): undo must put the stranded file back")
+        #expect(names == ["draft.txt"] && (try? f.content(root.appendingPathComponent("draft.txt"))) == "contents", "\(label): the file must be back under its original name: \(names)")
+    }
+
+    @Test func aStrandedCaseOnlyRenameInApplyCanBeCheckedAndUndone() async throws {
+        let f = try SafetyFixture()
+        let source = try f.file("draft.txt", "contents")
+        let destination = f.root.appendingPathComponent("Draft.txt")
+        guard FileIdentity.of(destination.path)?.isSameItem(try #require(FileIdentity.of(source.path))) == true else {
+            print("REFUSAL-NOTE P1 apply: this volume tells draft.txt and Draft.txt apart; nothing to test"); return
+        }
+        let root = f.root
+        let p = parts(f, grants: { [root] })
+        let plan = try await p.planner.plan(manual: [.rename(from: source, to: destination)], roots: [root])
+        strandNextCaseRename(in: root); defer { UserFiles.betweenCaseSteps = nil }
+        let run = try await p.applier.apply(plan, progress: { _ in })
+        UserFiles.betweenCaseSteps = nil
+        #expect((try? f.content(source)) == "occupant", "precondition: the seam put the occupant in place")
+        try await expectRecoverable(f, p, runID: run.id, label: "apply")
+    }
+
+    @Test func aStrandedCaseOnlyRenameInUndoCanBeCheckedAndUndone() async throws {
+        let f = try SafetyFixture()
+        let source = try f.file("draft.txt", "contents")
+        let destination = f.root.appendingPathComponent("Draft.txt")
+        guard FileIdentity.of(destination.path)?.isSameItem(try #require(FileIdentity.of(source.path))) == true else {
+            print("REFUSAL-NOTE P1 undo: this volume tells draft.txt and Draft.txt apart; nothing to test"); return
+        }
+        let root = f.root
+        let p = parts(f, grants: { [root] })
+        let plan = try await p.planner.plan(manual: [.rename(from: source, to: destination)], roots: [root])
+        let run = try await p.applier.apply(plan, progress: { _ in })
+        try #require(run.entries.first?.outcome == .done)
+        try #require(try f.fm.contentsOfDirectory(atPath: root.path) == ["Draft.txt"])
+        strandNextCaseRename(in: root); defer { UserFiles.betweenCaseSteps = nil }
+        let first = try await p.undoer.undo(run)
+        UserFiles.betweenCaseSteps = nil
+        print("REFUSAL-NOTE P1 undo: first undo restored \(first.restored), skipped \(first.skipped.map { $0.message ?? "" })")
+        #expect(first.restored == 0, "an undo that left the file under a hidden name must not report it restored")
+        try await expectRecoverable(f, p, runID: run.id, label: "undo")
+    }
+
+    // MARK: F2, third place: recovery and an interrupted copy's folder
+
+    /// Journals one cross-volume step that had made its copy folder and then stopped, with the engine's own
+    /// calls, and creates that folder under the exact name recovery expects. Returns the folder.
+    private func seedInterruptedCopy(_ f: SafetyFixture, log: OperationLog, into destinationRoot: URL) async throws -> (run: UUID, box: URL, source: URL) {
+        let source = try f.file("f2c-\(UUID().uuidString).txt", "original")
+        let runID = UUID(), step = UUID()
+        let box = destinationRoot.appendingPathComponent(".squaredaway-partial-\(runID.uuidString.prefix(8))-\(step.uuidString.prefix(8))", isDirectory: true)
+        try await log.beginRun(id: runID, date: Date(), ruleSetName: "Interrupted copy", entries: [
+            OperationLog.Entry(id: step, position: 0, kind: "move", fromPath: source.path,
+                               toPath: destinationRoot.appendingPathComponent(source.lastPathComponent).path, state: .pending, crossVolume: false)])
+        try await log.markStarted(step, original: try #require(FileIdentity.of(source.path)), tempPath: box.path, crossVolume: true)
+        try f.fm.createDirectory(at: box, withIntermediateDirectories: false)
+        let identity = try #require(FileIdentity.of(box.path))
+        try await log.recordTempIdentity(step, device: identity.device, inode: identity.inode)
+        return (runID, box, source)
+    }
+
+    /// Positive control and the case itself, in one fixture each: recovery may remove a copy folder it can
+    /// prove is its own ONLY while that folder holds nothing it did not put there.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func recoveryLeavesACopyFolderThatHoldsSomethingElse() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        for withStranger in [false, true] {
+            let f = try SafetyFixture(on: volume)
+            let destinationRoot = f.base.appendingPathComponent("destination", isDirectory: true)
+            try f.fm.createDirectory(at: destinationRoot, withIntermediateDirectories: false)
+            let root = f.root
+            let seeded: (run: UUID, box: URL, source: URL)
+            do { seeded = try await seedInterruptedCopy(f, log: OperationLog(supportDirectory: f.support), into: destinationRoot) }
+            let stranger = seeded.box.appendingPathComponent("someone-elses.txt")
+            if withStranger { try Data("not the engine's".utf8).write(to: stranger) }
+
+            // A new engine reads its history with both folders added: that is when recovery acts.
+            let p = parts(f, grants: { [root, destinationRoot] })
+            let run = try #require(try await p.undoer.recentRuns(limit: 5).first { $0.id == seeded.run })
+            let entry = try #require(run.entries.first)
+            let boxStill = f.fm.fileExists(atPath: seeded.box.path)
+            print("REFUSAL-NOTE F2c (stranger inside: \(withStranger)): step is \(entry.outcome); copy folder still there: \(boxStill); message: \(entry.message ?? "")")
+            #expect(try f.content(seeded.source) == "original", "the interrupted step's original must be untouched")
+            if withStranger {
+                #expect(boxStill, "recovery sent a copy folder to the Trash with a file it did not put there")
+                #expect((try? String(contentsOf: stranger, encoding: .utf8)) == "not the engine's")
+                #expect((entry.message ?? "").contains(seeded.box.lastPathComponent), "the step must say what was left and where")
+            } else {
+                #expect(!boxStill, "control: an empty copy folder that is provably the engine's own should be removed")
+            }
+        }
+    }
+
     // MARK: F5, a copy folder the engine could not remove
 
     /// A cross-volume move whose destination folder is removed once the engine's hidden copy folder exists.
