@@ -7,7 +7,12 @@ Paths used below:
 - **M** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwaySecurityTests/` (Mythos owns these; read-only for Astra)
 - **C** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwayCoreTests/` (Opus/Sonnet)
 
-Fable, 2026-11-28 11:35 (newest; supersedes everything below where it differs):
+Fable, 2026-11-28 12:14 (newest; supersedes everything below where it differs):
+- **Fourth full green of the release gate:** `scripts/check.sh` with the soak on HEAD 6235db5 (engine 6b0791a), 11:44 to 12:14, started with nothing modified in the tree, only docs changed during it. Every check PASS: core 129/129, safety 159/159, security 144/144, app-model 17/17, smoke passed. Soak: every cycle restored 100,000, file descriptors 8/8/8, judged live heap 1825 / 1807 / 1808 KB; peak footprint in a cycle 471 / 487 / 487 MB (reported, not judged).
+- It is the first full check that covers every safety test listed in the blocks below this one. The "No full check has covered…" sentences in those blocks are superseded.
+- Unchanged limits: not a clearance to distribute; rendered windows, real privacy prompts, real iCloud placeholders and power loss are not covered by any automated check; the sandboxed app is exercised by `scripts/sandbox-test.sh` (Sonnet), which the gate does not run. Still no test of mine: R12, R13, AS-035, recovery later finding a copy folder left after a refusal, undo's own copy folders.
+
+Fable, 2026-11-28 11:35 (superseded where the paragraph above differs):
 - **Safety suite on the committed engine 6b0791a, quiet tree: 159 tests in 29 suites PASS, no known issue.** Added: in `S/RefusalHonestyTests.swift`, the stranded case-only rename through the seam `UserFiles.betweenCaseSteps` (apply and undo) and recovery's treatment of an interrupted copy's folder (empty: removed; holding something else: left and named); in `S/MoverAuthorityTests.swift`, a copy folder that gains a file before the cleanup after a publish.
 - The stranded tests exercise their branch for real (the file is under the hidden name). The F2 tests were written from the fixed source and never seen failing. F2c's interrupted step is seeded through the engine's journal calls, not by a kill; Mythos's kill tests in M cover that side.
 - **Still NO TEST:** that recovery later finds a copy folder the engine could not remove after a refusal, and undo's own copy folders; R12; R13; AS-035.
