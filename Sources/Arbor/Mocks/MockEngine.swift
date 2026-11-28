@@ -1,3 +1,5 @@
+// DEBUG builds only: the in-memory mock engine never ships in a release build.
+#if DEBUG
 import Foundation
 import ArborCore
 
@@ -387,3 +389,4 @@ enum ProtectedPaths {
         return trees.contains { p == $0 || p.hasPrefix($0 + "/") }
     }
 }
+#endif

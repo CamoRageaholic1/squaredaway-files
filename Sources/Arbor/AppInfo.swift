@@ -47,9 +47,9 @@ enum AppResources {
     }
 }
 
-/// Chooses the engine. The app runs on the in-memory mock until Opus lands
-/// `ArborEngine.live(supportDirectory:)`; then `make()` switches to it and the mock
-/// stays available behind `ARBOR_MOCK=1` in DEBUG builds only.
+/// Chooses the engine: the real one, always, in a release build. A DEBUG build can run the in-memory mock
+/// (`ARBOR_MOCK=1`) for UI work and point the support folder somewhere disposable (`ARBOR_SUPPORT_DIR`);
+/// neither switch exists in a release build.
 enum EngineFactory {
     struct Made {
         var engine: ArborEngine
@@ -57,17 +57,19 @@ enum EngineFactory {
     }
 
     static func make() -> Made {
-        // ArborEngine.live(supportDirectory:) has not landed yet, so every build runs the mock today.
-        // When it lands: release builds always use live; ARBOR_MOCK=1 selects the mock in DEBUG builds only (C-001).
         #if DEBUG
-        let wantsMock = ProcessInfo.processInfo.environment["ARBOR_MOCK"] == "1"
-        _ = wantsMock
+        let env = ProcessInfo.processInfo.environment
+        if env["ARBOR_MOCK"] == "1" { return mock() }
+        let dir = env["ARBOR_SUPPORT_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? AppInfo.supportDirectory
+        return Made(engine: .live(supportDirectory: dir), isMock: false)
+        #else
+        return Made(engine: .live(supportDirectory: AppInfo.supportDirectory), isMock: false)
         #endif
-        return mock()
     }
 
+    #if DEBUG
     private static func mock() -> Made {
-        let mock = MockEngine()
-        return Made(engine: mock.engine, isMock: true)
+        Made(engine: MockEngine().engine, isMock: true)
     }
+    #endif
 }

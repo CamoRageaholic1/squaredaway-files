@@ -20,6 +20,7 @@ enum DemoDriver {
         let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ARBOR_SNAPSHOT_DIR"] ?? FileManager.default.currentDirectoryPath)
         let steps = script.split(separator: ";").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         Task {
+            var smokeRoot: URL?
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             for step in steps {
                 let parts = step.split(separator: " ", maxSplits: 1).map(String.init)
@@ -44,6 +45,9 @@ enum DemoDriver {
                     let size = arg == "sidebar" ? CGSize(width: 240, height: 560) : CGSize(width: 520, height: 520)
                     let view: AnyView = arg == "sidebar" ? AnyView(SidebarView(model: model)) : AnyView(AboutView())
                     snapView(view, size: size, to: dir.appendingPathComponent("view-\(arg).png"))
+                case "maketree": smokeRoot = await makeSmokeTree(model: model)
+                case "smokerules": await saveSmokeRules(model: model)
+                case "lsroot": if let r = smokeRoot { print("demo: files " + listing(r)) }
                 case "dump": print("demo: rows " + model.tree.debugRows().joined(separator: " | "))
                 case "quicklook": model.tree.debugQuickLook()
                 case "drop":
@@ -55,6 +59,51 @@ enum DemoDriver {
                 try? await Task.sleep(nanoseconds: 700_000_000)
             }
         }
+    }
+
+    /// A disposable tree in the system temp folder, added as a root. The only real files the driver touches.
+    private static func makeSmokeTree(model: AppModel) async -> URL? {
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("SquaredAwaySmoke-\(UUID().uuidString)", isDirectory: true)
+        let files = ["a.pdf": "A", "b.PDF": "B", "notes.txt": "N", "IMG_1.jpg": "J", "sub/c.pdf": "C", "Keep Me.md": "K"]
+        do {
+            for (rel, text) in files {
+                let u = root.appendingPathComponent(rel)
+                try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(text.utf8).write(to: u)
+            }
+            try await model.engine.roots.addRoot(root)
+            let canonical = root.resolvingSymlinksInPath()
+            model.roots.append(canonical)
+            model.select(.root(canonical))
+            print("demo: smoke root \(canonical.path)")
+            return canonical
+        } catch {
+            print("demo: maketree failed: \(error)")
+            return nil
+        }
+    }
+
+    private static func saveSmokeRules(model: AppModel) async {
+        let set = RuleSet(name: "Smoke", rules: [
+            Rule(name: "PDFs", conditions: [.extensionIn(["pdf"])], action: .move(toFolder: "Docs/{ext}")),
+            Rule(name: "Tag photos", conditions: [.extensionIn(["jpg"])], action: .addTag("Review")),
+            Rule(name: "Rename notes", conditions: [.nameContains("notes")], action: .rename(template: "{name}-old.{ext}")),
+        ])
+        model.saveRuleSet(set)
+        try? await Task.sleep(nanoseconds: 500_000_000)
+    }
+
+    private static func listing(_ root: URL) -> String {
+        guard let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.tagNamesKey]) else { return "" }
+        var out: [String] = []
+        for case let u as URL in e {
+            let rel = String(u.path.dropFirst(root.path.count + 1))
+            let tags = (try? u.resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? []
+            out.append(rel + (tags.isEmpty ? "" : "{\(tags.joined(separator: ","))}"))
+        }
+        return out.sorted().joined(separator: " | ")
     }
 
     private static func snapView(_ view: AnyView, size: CGSize, to url: URL) {

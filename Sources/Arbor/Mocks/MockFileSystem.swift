@@ -1,3 +1,5 @@
+// DEBUG builds only: the in-memory mock engine never ships in a release build.
+#if DEBUG
 import Foundation
 import ArborCore
 
@@ -272,3 +274,4 @@ enum DiskReader {
                         modified: v.contentModificationDate, tags: v.tagNames ?? [], isICloudPlaceholder: placeholder)
     }
 }
+#endif
