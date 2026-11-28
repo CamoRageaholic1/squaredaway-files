@@ -142,6 +142,24 @@ struct HiddenDotDotTests {
         #expect(f.content(source) == "inside", "the file left its place")
     }
 
+    // Damage control while SEC-044 is open: if a file does leave the root this way, undo must bring it back.
+    // (Once the escape is fixed nothing moves and this only checks that the file stayed.)
+    @Test func anEscapedRenameCanAtLeastBeUndone() async throws {
+        let f = try SecFixture("hidden-undo"); let e = try await f.live()
+        let source = try f.file("a.txt", "inside")
+        let sneaky = URL(fileURLWithPath: f.root.path + "/../\u{0301}x")
+        var run: OperationRun?
+        do {
+            let preview = try await e.planner.plan(manual: [.rename(from: source, to: sneaky)], roots: [f.root])
+            run = try? await e.applier.apply(preview, progress: { _ in })
+        } catch { /* refusing is fine */ }
+        if f.content(source) != "inside", let run {
+            let report = try await e.undoer.undo(run)
+            print("note: SEC-044 escape happened; undo restored \(report.restored), skipped \(report.skipped.map { $0.message ?? "" })")
+        }
+        #expect(f.content(source) == "inside", "the escaped file could not be brought back by undo")
+    }
+
     // A manual move into ../<mark>x/: nothing may be created outside the granted root.
     @Test(arguments: marks)
     func moveCannotCreateAnythingOutsideTheRoot(mark: String) async throws {

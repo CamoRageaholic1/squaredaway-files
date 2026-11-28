@@ -85,6 +85,8 @@ the move is journaled, and a sandboxed build would be stopped by the kernel sand
     U+0600, a "prepend" character that fuses with the slash AFTER it).
   - Kernel probe: `renameatx_np(fd, "a", fd, "../<mark>x", RENAME_EXCL | RENAME_NOFOLLOW_ANY)` succeeds and escapes;
     with `RENAME_RESOLVE_BENEATH` added it fails with errno 107 and honest names still work.
+  - Damage control, tested: `anEscapedRenameCanAtLeastBeUndone`: the escaped move is in the journal and undo
+    brings the file back to its place (restored 1, skipped none).
 - **Fix:** (1) split paths on bytes everywhere (`utf8.split` on 0x2F, `utf8.lastIndex(of: 0x2F)`), and test for a
   slash on bytes; (2) in `FileOps`, before every `renameatx_np`, `mkdirat`, `openat` and `fstatat` relative to a
   folder descriptor, require the name to be exactly one component (no 0x2F byte, not `.` or `..`) and fail closed:
