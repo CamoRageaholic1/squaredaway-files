@@ -203,15 +203,9 @@ struct RecoveryReliabilityTests {
         let f = try SafetyFixture()
         let ready = f.base.appendingPathComponent("lease-ready")
         let release = f.base.appendingPathComponent("lease-release")
-        let child = Process()
-        child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
-        child.arguments = ["--filter", "ReliabilityChildEntryPoints/holdLease"]
-        var env = ProcessInfo.processInfo.environment
-        env["ARBOR_RELIABILITY_LEASE_FIXTURE"] = f.base.path
-        child.environment = env
-        child.standardOutput = FileHandle.nullDevice; child.standardError = FileHandle.nullDevice
-        try child.run()
-        defer { if child.isRunning { kill(child.processIdentifier, SIGKILL); child.waitUntilExit() } }
+        let child = try ChildProbe(filter: "ReliabilityChildEntryPoints/holdLease",
+                                   environment: ["ARBOR_RELIABILITY_LEASE_FIXTURE": f.base.path])
+        defer { if child.isRunning { child.kill(); child.waitForExit() } }
         let deadline = Date().addingTimeInterval(5)
         while !f.exists(ready) && child.isRunning && Date() < deadline {
             try await Task.sleep(nanoseconds: 1_000_000)
@@ -227,8 +221,7 @@ struct RecoveryReliabilityTests {
         let exitDeadline = Date().addingTimeInterval(5)
         while child.isRunning && Date() < exitDeadline { try await Task.sleep(nanoseconds: 1_000_000) }
         try #require(!child.isRunning, "lease child did not exit promptly")
-        child.waitUntilExit()
-        #expect(child.terminationReason == .exit && child.terminationStatus == 86)
+        #expect(child.exitCode == 86)
         let reclaimed = try MutationLease.acquire(in: folder)
         reclaimed.release()
     }

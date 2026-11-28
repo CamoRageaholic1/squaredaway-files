@@ -8,19 +8,13 @@ struct CrashSafetyTests {
     @Test func killedRunCanBeRecoveredAfterRelaunch() async throws {
         let f = try SafetyFixture()
         let a = try f.file("first", "A"); let b = try f.file("second", "B")
-        let child = Process()
-        child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
-        child.arguments = ["--filter", "CrashSafetyTests/crashChildProbe"]
-        var environment = ProcessInfo.processInfo.environment
-        environment["ARBOR_SAFETY_CRASH_FIXTURE"] = f.base.path
-        child.environment = environment
-        child.standardOutput = FileHandle.nullDevice; child.standardError = FileHandle.nullDevice
-        try child.run()
+        let child = try ChildProbe(filter: "CrashSafetyTests/crashChildProbe",
+                                   environment: ["ARBOR_SAFETY_CRASH_FIXTURE": f.base.path])
         let deadline = Date().addingTimeInterval(15)
         while child.isRunning && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
-        if child.isRunning { kill(child.processIdentifier, SIGKILL) }
-        child.waitUntilExit()
-        #expect(child.terminationReason == .exit && child.terminationStatus == 86)
+        if child.isRunning { child.kill() }
+        child.waitForExit()
+        #expect(child.exitCode == 86)
         #expect(!f.exists(a)); #expect(try f.content(b) == "B")
         let e = try SafetyRuntime.engine(supportDirectory: f.support)
         _ = try await e.roots.restoreRoots()

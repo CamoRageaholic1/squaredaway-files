@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import ArborCore
@@ -10,7 +11,7 @@ enum SafetyRuntime {
     }
 }
 
-enum FixtureError: Error { case engineNotLanded, missingSummary, missingWriteJail, diskImage(String, Int32) }
+enum FixtureError: Error { case engineNotLanded, missingSummary, missingWriteJail, diskImage(String, Int32), spawn(Int32) }
 
 /// Each test owns an isolated tree. No fixture points at a user's existing files.
 final class SafetyFixture: @unchecked Sendable {
@@ -107,6 +108,69 @@ final class SafetyFixture: @unchecked Sendable {
     }
 }
 
+/// A child process started with posix_spawn and observed with waitpid only. No run loop and no
+/// Foundation task monitoring are involved, so a missed termination notice cannot hang a test
+/// (seen 2026-11-28: `Process.waitUntilExit` never returned for an already-exited child when the
+/// crash test ran after the disk-image tests in one serial run).
+final class ChildProbe: @unchecked Sendable {
+    let pid: pid_t
+    private let lock = NSLock()
+    private var rawStatus: Int32?
+
+    /// Runs this test binary again with `--filter <filter>` plus extra environment; output discarded.
+    convenience init(filter: String, environment extra: [String: String]) throws {
+        var environment = ProcessInfo.processInfo.environment
+        for (key, value) in extra { environment[key] = value }
+        try self.init(executable: CommandLine.arguments[0], arguments: ["--filter", filter], environment: environment)
+    }
+
+    init(executable: String, arguments: [String], environment: [String: String]) throws {
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0)
+        posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
+        let argv: [UnsafeMutablePointer<CChar>?] = ([executable] + arguments).map { strdup($0) } + [nil]
+        let envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer { argv.forEach { free($0) }; envp.forEach { free($0) } }
+        var child: pid_t = 0
+        let rc = posix_spawn(&child, executable, &actions, nil, argv, envp)
+        guard rc == 0 else { throw FixtureError.spawn(rc) }
+        pid = child
+    }
+
+    /// Reaps without blocking. True while the child has not exited.
+    var isRunning: Bool {
+        lock.lock(); defer { lock.unlock() }
+        if rawStatus != nil { return false }
+        var status: Int32 = 0
+        let result = waitpid(pid, &status, WNOHANG)
+        if result == pid { rawStatus = status; return false }
+        return result == 0
+    }
+
+    func kill() { _ = Darwin.kill(pid, SIGKILL) }
+
+    /// Blocks until the child has exited (call `kill()` first when it may not exit by itself).
+    func waitForExit() {
+        lock.lock(); defer { lock.unlock() }
+        guard rawStatus == nil else { return }
+        var status: Int32 = 0
+        while true {
+            let result = waitpid(pid, &status, 0)
+            if result == pid { rawStatus = status; return }
+            if result == -1 && errno != EINTR { return }
+        }
+    }
+
+    /// The exit code after a normal exit; nil while running or when a signal ended the child.
+    var exitCode: Int32? {
+        lock.lock(); defer { lock.unlock() }
+        guard let status = rawStatus, status & 0x7f == 0 else { return nil }
+        return (status >> 8) & 0xff
+    }
+}
+
 /// A sparse APFS disk image created and mounted (-nobrowse) inside the jail's temp root, detached
 /// on release. Gives real second-volume coverage and a Trash the tests own. Never mounts, formats or
 /// touches any existing volume. nil-returning helpers make dependent tests skip, never fake a pass.
@@ -144,13 +208,9 @@ final class SafetyDiskImage: @unchecked Sendable {
     }
 
     static func hdiutil(_ args: [String]) throws {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-        p.arguments = args
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        try p.run(); p.waitUntilExit()
-        guard p.terminationStatus == 0 else { throw FixtureError.diskImage(args.first ?? "", p.terminationStatus) }
+        let p = try ChildProbe(executable: "/usr/bin/hdiutil", arguments: args, environment: ProcessInfo.processInfo.environment)
+        p.waitForExit()
+        guard p.exitCode == 0 else { throw FixtureError.diskImage(args.first ?? "", p.exitCode ?? -1) }
     }
 
     /// One shared source volume per test process: the place whose Trash the tests own.

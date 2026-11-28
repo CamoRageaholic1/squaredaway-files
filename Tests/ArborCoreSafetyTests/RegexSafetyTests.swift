@@ -7,21 +7,15 @@ import Testing
 struct RegexSafetyTests {
     @Test func catastrophicRegexImportAndPlanningMustFinishPromptly() async throws {
         let f = try SafetyFixture()
-        let child = Process()
-        child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
-        child.arguments = ["--filter", "RegexSafetyTests/regexChildProbe"]
-        var environment = ProcessInfo.processInfo.environment
-        environment["ARBOR_SAFETY_REGEX_FIXTURE"] = f.base.path
-        child.environment = environment
-        child.standardOutput = FileHandle.nullDevice; child.standardError = FileHandle.nullDevice
-        try child.run()
+        let child = try ChildProbe(filter: "RegexSafetyTests/regexChildProbe",
+                                   environment: ["ARBOR_SAFETY_REGEX_FIXTURE": f.base.path])
         let deadline = Date().addingTimeInterval(5)
         while child.isRunning && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
         let timedOut = child.isRunning
-        if timedOut { kill(child.processIdentifier, SIGKILL) }
-        child.waitUntilExit()
+        if timedOut { child.kill() }
+        child.waitForExit()
         #expect(!timedOut, "Imported catastrophic regex exceeded 5 seconds; subprocess killed")
-        #expect(child.terminationReason == .exit && child.terminationStatus == 0)
+        #expect(child.exitCode == 0)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ARBOR_SAFETY_REGEX_FIXTURE"] != nil))
