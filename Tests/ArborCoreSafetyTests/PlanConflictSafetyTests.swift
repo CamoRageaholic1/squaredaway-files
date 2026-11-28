@@ -53,6 +53,23 @@ struct PlanConflictSafetyTests {
         await e.roots.stopAccessingAll()
     }
 
+    /// A file that matches a rule but cannot get its new name (here the result is longer than 255
+    /// bytes) must still appear in the preview, blocked, with a reason. Leaving it out tells the user
+    /// nothing about a file their rule matched.
+    @Test func matchedItemWithImpossibleNameIsShownBlockedNotDropped() async throws {
+        let f = try SafetyFixture(); let e = try await f.live()
+        _ = try f.file("short.txt", "S")
+        let long = try f.file(String(repeating: "a", count: 250) + ".txt", "L")
+        let preview = try await f.plan(e, .rename(template: "{name}-sorted.{ext}"), conditions: [.extensionIn(["txt"])])
+        let sources = preview.items.map { operationSource($0.op).lastPathComponent }
+        #expect(sources.contains("short.txt"))
+        #expect(sources.contains(long.lastPathComponent),
+                "the matched long-named file is missing from the preview (\(preview.items.count) item(s) shown)")
+        #expect(preview.items.first { operationSource($0.op).lastPathComponent == long.lastPathComponent }?.isBlocked == true)
+        #expect(try f.content(long) == "L")
+        await e.roots.stopAccessingAll()
+    }
+
     /// The rewrite exists for large plans: many items aimed at one name must still leave exactly one
     /// winner in the preview and lose nothing on apply.
     @Test func manyItemsOneDestinationKeepExactlyOneWinnerAndLoseNothing() async throws {

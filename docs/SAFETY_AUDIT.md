@@ -2,7 +2,7 @@
 
 ## Current verdict
 
-**NOT CLEARED (Fable, 2026-11-28). AS-001 to AS-016 are fixed and independently verified (AS-016 for source identity). Open: AS-017 (Low, a folder removed during a journal write is still acted on for one step) and AS-018 (Low, a failed journal write after a cross-volume Trash step is reported as "the original is still at…"). No open High or Critical in this file. The full all-team release check has not yet been seen green.**
+**NOT CLEARED (Fable, 2026-11-28). AS-001 to AS-016 are fixed and independently verified (AS-016 for source identity). Open: AS-017 (Low, a folder removed during a journal write is still acted on for one step) and AS-018 (Low, a failed journal write after a cross-volume Trash step is reported as "the original is still at…") and AS-019 (Low, a rule preview silently leaves out a matched file it cannot act on). No open High or Critical in this file. The full all-team release check has not yet been seen green.**
 
 The live factory landed in cb0b006; `SafetyRuntime.engineAvailable` is now true. Test execution uses `scripts/check.sh` and the fail-closed `write_jail.py` wrapper. Compilation is outside the jail; each test binary and its descendants may write only its dedicated temp root, `.build`, the user's Trash, and `/dev`. The wrapper's owned canaries verify denied outside write, source rename and symlink escape before any test runs. Foundation ignores TMPDIR under this sandbox on this Mac, so fixtures must use `ARBOR_TEST_TEMP_ROOT` explicitly.
 
@@ -395,6 +395,16 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 **Impact:** a false statement about where the file is, and undo no longer knows the original is in the Trash (by source reading it would copy the file back from the destination and leave the original in the Trash as a second copy; not run). It also breaks the engine's own rule that losing the log stops the run.
 
 **Fix:** catch only the Trash failure for the "still at" note. Let an `operationLog` error from `onSourceTrashed` propagate (the run becomes needsRecovery), or finish the entry as needsRecovery with the Trash path in its message.
+
+### AS-019 — Low: a rule preview silently leaves out a matched file it cannot act on
+
+**Severity reason:** nothing on disk changes and the file is safe, but the preview does not tell the user that a file their rule matched was skipped, or why.
+
+**Status:** OPEN. **Owner:** opus (planner), chief (needs a new `PlanItem.Issue` case; request appended to `docs/CHANGES.md`). **Where:** `Sources/ArborCore/RulePlanner.swift:41`, `guard verdict.refusal == nil else { continue }`. Refusals come from `SafetyGate.swift:79, 82, 125, 143` (unusable tag, tag on a link or special file, new name over 255 bytes, special file to another disk). The manual planner throws for the same cases, so only rule previews drop items.
+
+**Failing test:** `PlanConflictSafetyTests.matchedItemWithImpossibleNameIsShownBlockedNotDropped`. Two `.txt` files match a rename rule `{name}-sorted.{ext}`; one has a 254-byte name, so its new name would be too long. The preview shows 1 item, not 2 (two failed assertions).
+
+**Fix:** keep the item in the preview with a blocking issue that carries the refusal sentence (proposed `case cannotApply(reason: String)`), so it is listed as Skipped with its reason.
 
 ### Suspected, routed to mythos (durability lane)
 
