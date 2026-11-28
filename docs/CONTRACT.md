@@ -38,7 +38,7 @@ SwiftPM does NOT work on this Mac: the Command Line Tools `swift build` fails to
 10. No third-party dependencies.
 
 ## Git
-Identity is already set in the repo (CamoZeroDay noreply). Commit only your own paths: `git add <your paths> && git commit -m "<pane>: <what>"`. If `.git/index.lock` exists, wait a few seconds and retry. Do not rebase, amend, force anything, add a remote, or push. David decides about publishing.
+Identity is already set in the repo (CamoZeroDay noreply). Commit only your own paths: `git add <your paths> && git commit -m "<pane>: <what>"`. If `.git/index.lock` exists, wait a few seconds and retry. Do not rebase, amend, force anything, add or change a remote, or push. A remote now exists: `origin` is a PRIVATE repo on the owner's home Forgejo server (local network only). Only the chief pushes to it. Nothing goes to GitHub, GitLab or any outside host until the owner says so; do not add mirrors, CI, or any integration that sends repo content elsewhere.
 
 ## Attribution
 `ATTRIBUTION.md` and the About panel in the app carry the CamoZeroDay maker's mark. Sonnet builds the About panel. The asset is `Sources/Arbor/Resources/CamoZeroDay_Makers_Mark_Transparent.svg` (light artwork, transparent: it must sit on a dark surface). `assets/attribution/CamoZeroDay_Makers_Mark_Dark.png` is a pre-rendered 2240 x 1360 version on #151814 for tools that cannot draw SVG. Do not recolor or redraw the mark.
