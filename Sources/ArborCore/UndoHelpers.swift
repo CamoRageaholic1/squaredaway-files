@@ -1,5 +1,6 @@
 import Foundation
 
+/// Conveniences built only on the protocol's own calls.
 public extension OperationUndoing {
     /// The newest run that still has something to undo: not marked undone, with at least one finished step.
     /// `lastRun()` is simply the newest run, which may be fully undone or have changed nothing (S12.6).

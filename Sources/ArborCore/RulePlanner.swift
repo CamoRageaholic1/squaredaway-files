@@ -19,6 +19,9 @@ public struct RulePlanner: RulePlanning {
         var isDirectory: Bool
     }
 
+    /// A dry run of the enabled rules over each root's top-level items, first matching rule per item.
+    /// Writes nothing. Every matched item appears, blocked items with their issues. Throws
+    /// `invalidRule`/`invalidRuleSet` if a rule fails validation, and `notFound` for a missing root.
     public func plan(ruleSet: RuleSet, roots: [URL]) async throws -> Plan {
         try RuleValidator.validate(ruleSet)
         let rules = try ruleSet.rules.filter(\.isEnabled).map(CompiledRule.init)
@@ -51,6 +54,8 @@ public struct RulePlanner: RulePlanning {
     /// Fixed rule id for operations the user asked for directly.
     public static let manualRuleID = UUID(uuidString: "A4B0A4B0-0000-4000-8000-00000000A4B0")!
 
+    /// The same checks for operations the user asked for directly. Every op comes back as an item, possibly
+    /// blocked; `roots` only labels the plan, grants come from the folders the user added.
     public func plan(manual ops: [PlanItem.Op], roots: [URL]) async throws -> Plan {
         guard ops.count <= RuleValidationLimits.maximumManualOperations else {
             throw ArborError.invalidPlan(reason: "more than \(RuleValidationLimits.maximumManualOperations) operations at once.")

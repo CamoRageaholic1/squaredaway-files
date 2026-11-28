@@ -12,6 +12,10 @@ public struct PlanApplier: PlanApplying {
         self.log = log; self.registry = registry; self.grantedRoots = grantedRoots
     }
 
+    /// Applies a preview issued by this engine's planner, once. Throws `busy` (the preview stays usable),
+    /// `invalidPlan` (unknown, edited, already used or expired) or `operationLog` (nothing was changed)
+    /// before any change. Otherwise returns the run: completed, cancelled (stopped between steps) or
+    /// needsRecovery (the journal failed mid-run). `progress` is called before each step and at the end.
     public func apply(_ plan: Plan, progress: @escaping @Sendable (ApplyProgress) -> Void) async throws -> OperationRun {
         try ProcessPolicy.requireSafeProcess()
 

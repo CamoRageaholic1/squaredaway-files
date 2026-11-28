@@ -12,10 +12,13 @@ public struct OperationUndoer: OperationUndoing {
         self.log = log; self.grantedRoots = grantedRoots
     }
 
+    /// The newest run in the journal, whatever its state (see `lastUndoableRun` for the newest one that
+    /// still has something to undo). Reading may first settle runs an interrupted process left unfinished.
     public func lastRun() async throws -> OperationRun? {
         try await log.recentRuns(limit: 1).first?.publicRun
     }
 
+    /// Up to `limit` runs, newest first. Runs older than the retention policy may be gone (OperationLog).
     public func recentRuns(limit: Int) async throws -> [OperationRun] {
         try await log.recentRuns(limit: limit).map(\.publicRun)
     }
@@ -26,6 +29,10 @@ public struct OperationUndoer: OperationUndoing {
         var errorDescription: String? { reason }
     }
 
+    /// Reverses the stored run with this id, newest step first. Only `run.id` is used: the caller's entries
+    /// are never executed. Each step is re-checked against the identity it left behind, nothing is
+    /// overwritten, and an entry that cannot be proven is skipped with a reason. Throws `busy` while another
+    /// apply or undo runs, `runNotFound` for an unknown or pruned id.
     public func undo(_ run: OperationRun) async throws -> UndoReport {
         try ProcessPolicy.requireSafeProcess()
         let lease = try MutationLease.acquire(in: log.folder)

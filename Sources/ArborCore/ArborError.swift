@@ -20,6 +20,7 @@ public enum ArborError: Error, Equatable, Sendable, LocalizedError {
     /// A process-wide safety setting could not be applied, so the engine refuses to change anything.
     case unsafeEnvironment(reason: String)
 
+    /// A sentence the app can show as is. It never names the product.
     public var errorDescription: String? {
         switch self {
         case .notFound(let path): return "Nothing exists at \(path)."

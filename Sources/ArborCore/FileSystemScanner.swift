@@ -4,12 +4,19 @@ import Darwin
 /// TreeScanning over the local file system. Lists one level at a time so a huge tree opens instantly,
 /// never follows symlinks, never descends into packages, and never reads file contents.
 public struct FileSystemScanner: TreeScanning {
+    /// Stateless; safe to share between tasks.
     public init() {}
 
+    /// The folder's direct children in Finder order, without the ignore list (.DS_Store, ._*, Time Machine).
+    /// Reads metadata only (lstat and the tag attribute): never opens, downloads or follows anything. A link
+    /// or a package has no children here. Throws `ArborError.notFound` if `folder` does not exist.
     public func children(of folder: URL) async throws -> [FileNode] {
         try Self.listChildren(of: folder).map(\.node)
     }
 
+    /// Recursive size and item count, streamed about ten times a second; the last element has `isFinal`.
+    /// Never follows a link, never enters a package (it counts once, with its allocated size), skips what it
+    /// cannot read, and saturates instead of overflowing. Cancelling the consuming task stops the walk.
     public func summarize(_ folder: URL) -> AsyncThrowingStream<FolderSummary, Error> {
         AsyncThrowingStream { continuation in
             let task = Task.detached(priority: .utility) {

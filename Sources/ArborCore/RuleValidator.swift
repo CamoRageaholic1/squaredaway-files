@@ -4,13 +4,21 @@ import Foundation
 /// 2026-11-27 as starting limits). Generous for real rules, small enough that a hostile rule set
 /// cannot exhaust memory or time.
 public enum RuleValidationLimits {
+    /// Largest rule set file read for import (bytes).
     public static let maximumImportBytes = 1_048_576
+    /// Deepest JSON nesting accepted before decoding.
     public static let maximumJSONDepth = 32
+    /// Most rules in one rule set.
     public static let maximumRules = 1_000
+    /// Most conditions in one rule.
     public static let maximumConditionsPerRule = 64
+    /// Longest text, glob or regex condition (UTF-8 bytes).
     public static let maximumPatternUTF8Bytes = 4_096
+    /// Longest move or rename template (UTF-8 bytes).
     public static let maximumTemplateUTF8Bytes = 4_096
+    /// Most extensions in one extensionIn condition.
     public static let maximumExtensionsPerCondition = 100
+    /// Largest day count for olderThan and newerThan.
     public static let maximumDays = 100_000
     /// Inline rename, drag and drop, Move to Trash: items in one manual preview.
     public static let maximumManualOperations = 10_000
@@ -29,6 +37,7 @@ public enum RuleValidator {
     static let maxExtensions = RuleValidationLimits.maximumExtensionsPerCondition
     static let maxDays = RuleValidationLimits.maximumDays
 
+    /// Throws `invalidRuleSet` or `invalidRule` naming the first problem. Runs no rule and touches no file.
     public static func validate(_ ruleSet: RuleSet) throws {
         guard ruleSet.name.utf8.count <= 255 else { throw ArborError.invalidRuleSet(reason: "the name is too long") }
         guard ruleSet.rules.count <= maxRules else {
@@ -40,6 +49,8 @@ public enum RuleValidator {
         for rule in ruleSet.rules { try validate(rule) }
     }
 
+    /// Throws `invalidRule` with the rule's name and a plain reason: no conditions, a bad or catastrophic
+    /// regex, an unknown template token, a name that would hide the file or look like "..", a limit exceeded.
     public static func validate(_ rule: Rule) throws {
         _ = try CompiledRule(rule)
     }
