@@ -130,19 +130,32 @@ final class ChildProbe: @unchecked Sendable {
         try self.init(executable: CommandLine.arguments[0], arguments: ["--filter", filter], environment: environment)
     }
 
-    init(executable: String, arguments: [String], environment: [String: String]) throws {
+    /// True when the child leads its own process group, so `kill()` also stops what it started.
+    private let ownGroup: Bool
+
+    /// `ownGroup`: put the child in a new process group. Used for tools that start helpers of their
+    /// own (hdiutil runs newfs_apfs), so stopping a stuck one leaves nothing behind.
+    init(executable: String, arguments: [String], environment: [String: String], ownGroup: Bool = false) throws {
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
         posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0)
         posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        if ownGroup {
+            posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP))
+            posix_spawnattr_setpgroup(&attributes, 0)
+        }
         let argv: [UnsafeMutablePointer<CChar>?] = ([executable] + arguments).map { strdup($0) } + [nil]
         let envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer { argv.forEach { free($0) }; envp.forEach { free($0) } }
         var child: pid_t = 0
-        let rc = posix_spawn(&child, executable, &actions, nil, argv, envp)
+        let rc = posix_spawn(&child, executable, &actions, &attributes, argv, envp)
         guard rc == 0 else { throw FixtureError.spawn(rc) }
         pid = child
+        self.ownGroup = ownGroup
     }
 
     /// Reaps without blocking. True while the child has not exited.
@@ -155,7 +168,8 @@ final class ChildProbe: @unchecked Sendable {
         return result == 0
     }
 
-    func kill() { _ = Darwin.kill(pid, SIGKILL) }
+    /// Stops the child; with `ownGroup`, its whole process group (only ever a group this probe created).
+    func kill() { _ = Darwin.kill(ownGroup ? -pid : pid, SIGKILL) }
 
     /// Blocks until the child has exited (call `kill()` first when it may not exit by itself).
     func waitForExit() {
@@ -185,23 +199,42 @@ final class SafetyDiskImage: @unchecked Sendable {
     private var attached = false
 
     init(megabytes: Int) throws {
+        (image, mount) = try Self.makeAttachedImage(megabytes: megabytes)
+        attached = true
+    }
+
+    /// Creates and mounts one image, trying up to three times with a fresh folder each time. On this
+    /// Mac `hdiutil create` has hung for good inside newfs_apfs (seen 2026-11-28, twice), so every call
+    /// has a time limit and a stuck one is stopped with everything it started.
+    private static func makeAttachedImage(megabytes: Int) throws -> (URL, URL) {
         guard let temp = ProcessInfo.processInfo.environment["SQUAREDAWAY_TEST_TEMP_ROOT"] else {
             throw FixtureError.missingWriteJail
         }
-        let home = URL(fileURLWithPath: temp, isDirectory: true).resolvingSymlinksInPath()
-            .appendingPathComponent("SquaredAwaySafety-volume-\(UUID().uuidString)")
-        image = home.appendingPathComponent("vol.sparseimage")
-        mount = home.appendingPathComponent("mnt")
-        try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
-        try Self.hdiutil(["create", "-quiet", "-size", "\(megabytes)m", "-fs", "APFS", "-volname", "SquaredAwaySafety",
-                          "-type", "SPARSE", image.path])
-        try Self.hdiutil(["attach", "-quiet", "-nobrowse", "-noverify", "-noautoopen", "-mountpoint", mount.path, image.path])
-        attached = true
+        var lastError: Error = FixtureError.diskImage("create", -1)
+        for attempt in 1...3 {
+            let home = URL(fileURLWithPath: temp, isDirectory: true).resolvingSymlinksInPath()
+                .appendingPathComponent("SquaredAwaySafety-volume-\(UUID().uuidString)")
+            let image = home.appendingPathComponent("vol.sparseimage")
+            let mount = home.appendingPathComponent("mnt")
+            do {
+                try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
+                try hdiutil(["create", "-quiet", "-size", "\(megabytes)m", "-fs", "APFS", "-volname", "SquaredAwaySafety",
+                             "-type", "SPARSE", image.path])
+                try hdiutil(["attach", "-quiet", "-nobrowse", "-noverify", "-noautoopen", "-mountpoint", mount.path, image.path])
+                return (image, mount)
+            } catch {
+                lastError = error
+                print("note: disk image attempt \(attempt) of 3 failed (\(error)); " + (attempt < 3 ? "trying a fresh image" : "giving up"))
+                // Nothing half-made may stay mounted. A failure here only means it was never mounted.
+                _ = try? hdiutil(["detach", "-quiet", "-force", mount.path], limit: 30)
+            }
+        }
+        throw lastError
     }
 
     func detach() {
         guard attached else { return }
-        _ = try? Self.hdiutil(["detach", "-quiet", "-force", mount.path])
+        _ = try? Self.hdiutil(["detach", "-quiet", "-force", mount.path], limit: 60)
         attached = false
     }
 
@@ -213,9 +246,18 @@ final class SafetyDiskImage: @unchecked Sendable {
         return real.hasPrefix(mount.resolvingSymlinksInPath().path + "/")
     }
 
-    static func hdiutil(_ args: [String]) throws {
-        let p = try ChildProbe(executable: "/usr/bin/hdiutil", arguments: args, environment: ProcessInfo.processInfo.environment)
-        p.waitForExit()
+    /// Runs hdiutil in its own process group with a time limit. A call that does not finish in time
+    /// is stopped together with whatever it started, and reported as a failure.
+    static func hdiutil(_ args: [String], limit: TimeInterval = 90) throws {
+        let p = try ChildProbe(executable: "/usr/bin/hdiutil", arguments: args,
+                               environment: ProcessInfo.processInfo.environment, ownGroup: true)
+        let deadline = Date().addingTimeInterval(limit)
+        while p.isRunning && Date() < deadline { usleep(20_000) }
+        if p.isRunning {
+            p.kill()
+            p.waitForExit()
+            throw FixtureError.diskImage((args.first ?? "") + " timed out after \(Int(limit)) s", -1)
+        }
         guard p.exitCode == 0 else { throw FixtureError.diskImage(args.first ?? "", p.exitCode ?? -1) }
     }
 

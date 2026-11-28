@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import pwd
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -50,7 +51,44 @@ assert victim.read_text() == "intact"
 print("PASS write-jail canaries: allowed temp write; denied outside write, source rename, symlink escape", flush=True)
 '''
 
+def mounted_under(root):
+    """Mount points inside `root` (deepest first). Only this invocation's own container is ever asked."""
+    try:
+        listing = subprocess.run(["/sbin/mount"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    points = []
+    for line in listing.splitlines():
+        if " on " in line:
+            point = line.split(" on ", 1)[1].rsplit(" (", 1)[0]
+            if point.startswith(str(root) + "/"):
+                points.append(point)
+    return sorted(points, key=len, reverse=True)
+
+def detach_owned_images(root):
+    """A test process that was stopped never runs its own detach. Its disk images live under the
+    container, so they are detached here before the container is removed. Plain detach first; force
+    only for these test-owned images, after the test process is gone."""
+    for point in mounted_under(root):
+        for extra in ([], ["-force"]):
+            try:
+                if subprocess.run(["/usr/bin/hdiutil", "detach", "-quiet", *extra, point],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode == 0:
+                    break
+            except (OSError, subprocess.SubprocessError):
+                pass
+    left = mounted_under(root)
+    if left:
+        print("WRITE-JAIL could not detach test image(s): " + ", ".join(left), file=sys.stderr)
+
+def stop_requested(signum, _frame):
+    # Turn a stop request into an ordinary exit, so the cleanup below runs (subprocess.run kills the
+    # test process on the way out). A hard kill of this wrapper cannot be handled by anything.
+    raise SystemExit(128 + signum)
+
 def main():
+    for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+        signal.signal(getattr(signal, name), stop_requested)
     args = sys.argv[1:]
     if args == ["--self-test"]:
         command = None
@@ -95,6 +133,7 @@ def main():
         # Only this invocation's own directory. Existing Trash contents are never cleaned here.
         # Deep-tree probes can make even cleanup take minutes. Bound it independently and retain
         # the owned fixture for inspection on failure; never mask this by widening the sandbox.
+        detach_owned_images(container)
         try:
             subprocess.run([sys.executable, "-c", "import shutil,sys; shutil.rmtree(sys.argv[1])", str(container)],
                            check=True, timeout=15)
