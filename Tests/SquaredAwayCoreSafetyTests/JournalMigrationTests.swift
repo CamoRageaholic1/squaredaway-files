@@ -106,9 +106,8 @@ struct JournalMigrationTests {
         let peeked = try await log.peekRun(id: seeded.runID)
         #expect(peeked?.entries.count == 3, "the preview's read must still show the stored steps")
         let afterPreview = try version(database)
-        withKnownIssue("AS-026 follow-up: a preview upgrades a schema 1 journal") {
-            #expect(afterPreview == "1", "asking for a preview changed the journal's schema to \(afterPreview)")
-        }
+        // AS-026 follow-up: before 1850f30 the preview upgraded the journal (schema 1 became 3).
+        #expect(afterPreview == "1", "asking for a preview changed the journal's schema to \(afterPreview)")
 
         // 1. The upgrade keeps every old field. If the preview did not upgrade (the fixed engine), an
         // ordinary read does; that read also settles the interrupted steps, so only the rows it does not

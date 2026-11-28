@@ -376,10 +376,9 @@ struct UndoPreviewSafetyTests {
         var st = stat(); _ = lstat(database.path, &st)
         print("UNDO-PREVIEW-NOTE AS-026 follow-up: entries \(preview.entries.count); journal folder before \(before.keys.sorted()), after \(after.keys.sorted()); mode after \(String(st.st_mode & 0o777, radix: 8))")
         #expect(preview.entries.map(\.id) == [entryID])
-        withKnownIssue("AS-026 follow-up: a preview reconfigures an existing journal (mode, write-ahead log)") {
-            #expect(after == before, "the journal folder changed: before \(before.keys.sorted()), after \(after.keys.sorted())")
-            #expect(st.st_mode & 0o777 == 0o640, "the journal's mode was changed to \(String(st.st_mode & 0o777, radix: 8))")
-        }
+        // AS-026 follow-up: before 1850f30 the preview set the mode to 0600 and created a -wal file.
+        #expect(after == before, "the journal folder changed: before \(before.keys.sorted()), after \(after.keys.sorted())")
+        #expect(st.st_mode & 0o777 == 0o640, "the journal's mode was changed to \(String(st.st_mode & 0o777, radix: 8))")
         await e.roots.stopAccessingAll()
     }
 
