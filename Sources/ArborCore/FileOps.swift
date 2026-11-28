@@ -226,6 +226,14 @@ struct Mover {
         if checkSource, !gate.isGranted(canonical: srcReal) || ProtectedPaths.isProtectedItem(srcReal) {
             throw FileOps.Failure("\(from) is outside the added folders or protected.")
         }
+        /// Re-checked after every journal write, right before the syscall it guards: the journal write can
+        /// block (another connection holds the lock), and the source may be swapped meanwhile.
+        func requireSameSource() throws {
+            let now = srcFolder.map { FileOps.identity(in: $0, srcName) } ?? FileIdentity.of(srcReal)
+            guard let now, now.isSameItem(current) else {
+                throw FileOps.Failure("The item at \(from) changed just before the step; it was left alone.")
+            }
+        }
         func renameSource(to folder: FileOps.Folder, _ name: String) throws {
             if let srcFolder { try FileOps.renameExclusive(srcFolder, srcName, folder, name) }
             else { try FileOps.renameExclusive(path: srcReal, folder, name) }
@@ -251,6 +259,7 @@ struct Mover {
             // Same file under another case or normalization: two steps through a temporary name.
             let temp = ".arbor-case-\(tempTag)"
             try await onStart(Paths.join(srcFolder.realPath, temp), false)
+            try requireSameSource()
             try FileOps.renameExclusive(srcFolder, srcName, srcFolder, temp)
             do { try FileOps.renameExclusive(srcFolder, temp, dstFolder, dstName) }
             catch { try? FileOps.renameExclusive(srcFolder, temp, srcFolder, srcName); throw error }
@@ -259,6 +268,7 @@ struct Mover {
 
         if dstFolder.device == current.device {
             try await onStart(nil, false)
+            try requireSameSource()
             try renameSource(to: dstFolder, dstName)
             return nil
         }
@@ -267,6 +277,7 @@ struct Mover {
         let temp = ".arbor-partial-\(tempTag)"
         let tempReal = Paths.join(dstFolder.realPath, temp)
         try await onStart(tempReal, true)
+        try requireSameSource()
         do { try FileOps.copyVerified(from: srcReal, to: tempReal) }
         catch {
             if FileOps.identity(in: dstFolder, temp) != nil { _ = try? FileOps.trash(tempReal) }

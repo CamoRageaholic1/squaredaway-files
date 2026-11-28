@@ -116,8 +116,10 @@ public struct PlanApplier: PlanApplying {
                 try await log.finish(entry.id, .done, message: note, result: FileSnapshot.of(Paths.standardized(to)))
 
             case .trash:
-                let target = try verifiedTarget(source, gate: gate)
+                _ = try verifiedTarget(source, gate: gate)
                 try await log.markStarted(entry.id, original: source.identity)
+                // Checked again after the journal write, right before the Trash call (the write can block).
+                let target = try verifiedTarget(source, gate: gate)
                 let trashed = try FileOps.trash(target)
                 // SR-C4: the item the Trash reports must be the item that was trashed, or the record is unproven.
                 guard let trashed, let landed = FileSnapshot.of(trashed),
@@ -128,8 +130,10 @@ public struct PlanApplier: PlanApplying {
                 try await log.finish(entry.id, .done, toPath: trashed, result: landed)
 
             case .addTag(_, let tag):
-                let target = try verifiedTarget(source, gate: gate)
+                _ = try verifiedTarget(source, gate: gate)
                 try await log.markStarted(entry.id, original: source.identity, tagWasPresent: false)
+                // The tag is written through a handle whose identity is checked at the moment of writing.
+                let target = try verifiedTarget(source, gate: gate)
                 let added = try TagStore.add(tag, to: target, expected: source.identity)
                 try await log.finish(entry.id, added ? .done : .skipped, message: added ? nil : "Nothing to change.",
                                      result: FileSnapshot.of(target), tagWasPresent: !added)
