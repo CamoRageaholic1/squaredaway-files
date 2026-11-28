@@ -281,3 +281,17 @@ Fine from the caller's side: busy leaves the preview valid (the app stays on it)
 2. (Low) **Cancel still journals the unfinished tail one durable transaction at a time** (PlanApplier cancel loop, lines 50-53). Unchanged since my S16 measurement: 10.5 s for 50,000 items, 31.6 s for 100,000. One transaction for the tail would fix it.
 3. (Low) **Retention (SEC-045) is invisible to the caller**: after 90 days a run is gone from `recentRuns`, so "Undo Last Run" says there is nothing to undo. Fine; worth one sentence in the user guide (Grok).
 4. (Info) `RecoveryReport.Item.canUndoAfterCheck` is shown by the app as "Can be undone once checked"; if it can never be true for a place (e.g. `.notFound`), say so in the doc comment so the app does not promise it.
+
+## 2026-11-28 opus: S17.1(a) proposal, a read-only undo preview (for chief; app use by sonnet)
+What: since SEC-048, undo takes a move's source only from an added folder (or the item's own Trash), so a run can become partly un-undoable after "Remove from Sidebar" or with a disk not connected. The undo confirmation cannot know that today; the user learns it only from the skipped list afterwards (sonnet's S17.1).
+Proposed, smallest form, same pattern as `recoveryReport(for:)` (read-only, no lease, writes nothing, never touches a file):
+```swift
+public struct UndoPreview: Sendable {
+    public var runID: UUID
+    public var blocked: [UUID: String]   // entry id -> one plain sentence why it cannot be put back right now
+}
+// on OperationUndoing, as a protocol requirement (static dispatch lesson from O8):
+func undoPreview(for run: OperationRun) async throws -> UndoPreview
+```
+Every entry undo would act on and that is NOT in `blocked` is expected to be restorable. Engine side: I factor undo's per-entry checks (granted root or own Trash for the source, the recorded identity still at the place it went, the original place free, its folder still added) into one pure function used by both undo and the preview, so the two cannot disagree. The preview is advice: undo still re-checks every step at the moment it acts, as now. Cost: one lstat and a realpath per entry; no journal write. App: MockEngine gets a one-line stub; the confirmation can say "N of M changes can be put back; K cannot because …" before the user presses Undo.
+Ask: approve as written (I implement and test it; chief adds the struct and requirement to API.swift), change it, or say no (the app keeps today's after-the-fact skipped list).
