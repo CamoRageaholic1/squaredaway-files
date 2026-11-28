@@ -33,6 +33,15 @@ enum FileOps {
 
     static func errnoText() -> String { String(cString: strerror(errno)) }
 
+    /// SR-B5, the last line of defence: every name handed to a syscall relative to a folder handle must
+    /// be exactly one component. Callers already guarantee this; this layer does not trust them (SEC-046).
+    static func requireOneComponent(_ name: String) throws {
+        let bytes = Array(name.utf8)
+        guard !bytes.isEmpty, bytes != [0x2E], bytes != [0x2E, 0x2E], !bytes.contains(0x2F), !bytes.contains(0) else {
+            throw Failure("\(name.debugDescription) is not a single file name; nothing was changed.")
+        }
+    }
+
     /// Opens the folder by its canonical spelling with O_NOFOLLOW_ANY: if any component became a link
     /// after the check, the kernel refuses (ELOOP) instead of following it (SR-B2).
     static func openFolder(_ path: String) throws -> Folder {
@@ -59,6 +68,7 @@ enum FileOps {
         var folder = try Folder(fd: fd)
         var created: [(String, FileIdentity)] = []
         for name in missing {
+            try requireOneComponent(name)
             let target = Paths.join(folder.realPath, name)
             guard gate.isGranted(canonical: target), !ProtectedPaths.isProtectedDestination(target) else {
                 throw Failure("\(target) is outside the added folders or protected.")
@@ -75,6 +85,7 @@ enum FileOps {
     }
 
     static func identity(in folder: Folder, _ name: String) -> FileIdentity? {
+        guard (try? requireOneComponent(name)) != nil else { return nil }
         var st = stat()
         guard fstatat(folder.fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
         let type = st.st_mode & S_IFMT
@@ -90,7 +101,14 @@ enum FileOps {
 
     /// Same-volume move. The kernel refuses atomically if anything exists at the destination.
     static func renameExclusive(_ from: Folder, _ fromName: String, _ to: Folder, _ toName: String) throws {
-        guard renameatx_np(from.fd, fromName, to.fd, toName, UInt32(RENAME_EXCL) | UInt32(RENAME_NOFOLLOW_ANY)) == 0 else {
+        try requireOneComponent(fromName)
+        try requireOneComponent(toName)
+        // RENAME_RESOLVE_BENEATH makes the kernel refuse any resolution that leaves the folders. A macOS
+        // that does not know the flag answers EINVAL without changing anything, so it is retried without.
+        let base = UInt32(RENAME_EXCL) | UInt32(RENAME_NOFOLLOW_ANY)
+        var rc = renameatx_np(from.fd, fromName, to.fd, toName, base | UInt32(RENAME_RESOLVE_BENEATH))
+        if rc != 0, errno == EINVAL { rc = renameatx_np(from.fd, fromName, to.fd, toName, base) }
+        guard rc == 0 else {
             if errno == EEXIST { throw Failure("\(Paths.join(to.realPath, toName)) already exists, and nothing is ever overwritten.") }
             throw Failure("Moving \(fromName) failed: \(errnoText()).")
         }
@@ -99,6 +117,7 @@ enum FileOps {
     /// Same, from an absolute path, for a source folder this process may not open (the Trash, which
     /// privacy protection keeps unlistable) but may rename out of.
     static func renameExclusive(path from: String, _ to: Folder, _ toName: String) throws {
+        try requireOneComponent(toName)
         guard renameatx_np(AT_FDCWD, Paths.canonicalItem(from), to.fd, toName,
                            UInt32(RENAME_EXCL) | UInt32(RENAME_NOFOLLOW_ANY)) == 0 else {
             if errno == EEXIST { throw Failure("\(Paths.join(to.realPath, toName)) already exists, and nothing is ever overwritten.") }
@@ -232,15 +251,17 @@ struct Mover {
         /// block (another connection holds the lock), and meanwhile the source may be swapped or its folder
         /// removed from the added folders.
         func requireStillAllowed(_ dstReal: String) async throws {
-            let now = srcFolder.map { FileOps.identity(in: $0, srcName) } ?? FileIdentity.of(srcReal)
-            guard let now, now.isSameItem(current) else {
-                throw FileOps.Failure("The item at \(from) changed just before the step; it was left alone.")
-            }
+            // The grant read is the last await; the identity check after it has no suspension point
+            // between it and the syscall that follows.
             if let currentGrants {
                 let fresh = SafetyGate(grantedRoots: await currentGrants())
                 guard (!checkSource || fresh.isGranted(canonical: srcReal)), fresh.isGranted(canonical: dstReal) else {
                     throw FileOps.Failure("\(from) is no longer inside the folders you added; it was left alone.")
                 }
+            }
+            let now = srcFolder.map { FileOps.identity(in: $0, srcName) } ?? FileIdentity.of(srcReal)
+            guard let now, now.isSameItem(current) else {
+                throw FileOps.Failure("The item at \(from) changed just before the step; it was left alone.")
             }
         }
         func renameSource(to folder: FileOps.Folder, _ name: String) throws {
