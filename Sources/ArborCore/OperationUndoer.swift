@@ -27,6 +27,7 @@ public struct OperationUndoer: OperationUndoing {
     }
 
     public func undo(_ run: OperationRun) async throws -> UndoReport {
+        try ProcessPolicy.requireSafeProcess()
         let lease = try MutationLease.acquire(in: log.folder)
         defer { lease.release() }
         try await log.recoverInterrupted()

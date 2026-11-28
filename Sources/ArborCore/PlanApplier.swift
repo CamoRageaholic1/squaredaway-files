@@ -13,6 +13,7 @@ public struct PlanApplier: PlanApplying {
     }
 
     public func apply(_ plan: Plan, progress: @escaping @Sendable (ApplyProgress) -> Void) async throws -> OperationRun {
+        try ProcessPolicy.requireSafeProcess()
         // Authority: an untouched preview this engine issued, used once. Checked before anything else.
         guard let issued = registry.consume(plan.id) else {
             throw ArborError.invalidPlan(reason: "it was not made by this engine, was already used, or is too old.")

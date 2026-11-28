@@ -17,6 +17,8 @@ public enum ArborError: Error, Equatable, Sendable, LocalizedError {
     case invalidPlan(reason: String)
     /// Another apply or undo is running on the same support directory (any engine instance or process).
     case busy
+    /// A process-wide safety setting could not be applied, so the engine refuses to change anything.
+    case unsafeEnvironment(reason: String)
 
     public var errorDescription: String? {
         switch self {
@@ -30,6 +32,7 @@ public enum ArborError: Error, Equatable, Sendable, LocalizedError {
         case .runNotFound(let id): return "No run with id \(id) is in the operation log."
         case .invalidPlan(let reason): return "This preview cannot be applied: \(reason) Make a new preview."
         case .busy: return "Another apply or undo is still running. Wait for it to finish."
+        case .unsafeEnvironment(let reason): return reason
         }
     }
 }

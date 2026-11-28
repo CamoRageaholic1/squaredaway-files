@@ -8,6 +8,7 @@ extension ArborEngine {
     ///
     /// One instance owns its previews: apply accepts only plans its own planner issued.
     public static func live(supportDirectory: URL) -> ArborEngine {
+        _ = ProcessPolicy.placeholdersStayInTheCloud   // apply and undo refuse to run if this failed
         let roots = RootAccess(supportDirectory: supportDirectory)
         let log = OperationLog(supportDirectory: supportDirectory)
         let registry = PlanRegistry()
