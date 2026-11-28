@@ -125,10 +125,11 @@ struct SourceSurfaceTests {
 
     /// Every engine line that matches one of `patterns`, unless it is a reviewed line; and every reviewed line whose
     /// number of matches is not the number that was reviewed. No file is exempt and no comment excuses a line.
-    private static func audit(_ patterns: [String], reviewed: [Reviewed]) throws -> (outside: [String], miscounted: [String]) {
+    private static func audit(_ patterns: [String], reviewed: [Reviewed], excluding skipped: Set<String> = [])
+        throws -> (outside: [String], miscounted: [String]) {
         let compiled = try Self.regexes(patterns)
         var outside: [String] = [], seen: [String: Int] = [:]
-        for line in coreLines() where hit(compiled, line.code) {
+        for line in coreLines(excluding: skipped) where hit(compiled, line.code) {
             let code = line.code.trimmingCharacters(in: .whitespaces)
             if let known = reviewed.first(where: { $0.file == line.file && $0.text == code }) { seen[known.key, default: 0] += 1 }
             else { outside.append("\(line.file):\(line.number) \(line.raw.trimmingCharacters(in: .whitespaces))") }
@@ -479,6 +480,114 @@ struct SourceSurfaceTests {
         print("own-file helpers called, or permissions changed, outside the support stores: \(outside.count)")
         #expect(outside.isEmpty, "an own-file helper is called, or a permission changed, where nobody reviewed it:\n\(outside.joined(separator: "\n"))")
         #expect(unused.isEmpty, "these reviewed lines no longer match any line; remove or update them here:\n\(unused.sorted().joined(separator: "\n"))")
+    }
+
+    // A run that opens a pipe for reading waits for a writer that never comes, with the run lock held: found twice by
+    // the independent readers (the file copy at 10:53, the link code of fa75120 at 15:05), never by a test of mine,
+    // because it takes a name that is replaced at the right instant. So it is fenced where it is written (chief
+    // 16:10, for the descriptor code of 53d615f): every `open` and `openat` in the engine either carries on its own
+    // line a flag that cannot wait on a pipe (O_NONBLOCK; O_DIRECTORY, which refuses whatever is not a folder; O_CREAT
+    // with O_EXCL, which makes a new file), or is a reviewed line. The reviewed ones pass a `flags` variable, and
+    // every assignment of open flags to such a variable must itself carry O_NONBLOCK; two open the app's own files.
+    @Test func noOpenInTheEngineCanWaitOnAPipe() throws {
+        let opens = try Self.regexes([call("open"), call("openat")])
+        func cannotWait(_ code: String) -> Bool {
+            code.contains("O_NONBLOCK") || code.contains("O_DIRECTORY") || (code.contains("O_CREAT") && code.contains("O_EXCL"))
+        }
+        let reviewed = [
+            Reviewed("FileOps.swift", "let copyFD = openat(folder.fd, name, flags)"),                 // a link's copy: O_SYMLINK | O_NONBLOCK
+            Reviewed("FileOps.swift", "let originalFD = original.folder.map { openat($0.fd, original.name, flags) } ?? open(original.canonical, flags)"),
+            Reviewed("FileOps.swift", "let fd = openat(dir, name, flags)"),                           // one node of a proved copy: flags by its type
+            Reviewed("FileOps.swift", "let source = place.folder.map { openat($0.fd, place.name, flags) } ?? open(place.canonical, flags)"),
+            Reviewed("FileOps.swift", "let destination = openat(folder.fd, name, flags)"),            // a folder copy: both ends O_DIRECTORY | O_NONBLOCK
+            Reviewed("RootAccess.swift", "let fd = open(path, flags)"),                               // a support-store file, read bounded
+            Reviewed("MutationLease.swift", "let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)"),            // the run lock: the app's own file, read-write
+            Reviewed("OperationLog.swift", "if fd < 0, errno == EEXIST { fd = open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC) }"),   // the journal: own file, read-write, type checked next
+        ]
+        #expect(Self.hit(opens, "let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)") && !cannotWait("let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)"),
+                "the fence does not see an open that can wait on a pipe")
+        #expect(Self.hit(opens, "let fd = Darwin.open(path, O_RDONLY)"), "the fence does not see a module-qualified open")
+        #expect(!Self.hit(opens, "let folder = try FileOps.openFolder(path)") && !Self.hit(opens, "guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK else {"),
+                "the fence takes something else for an open")
+
+        var outside: [String] = [], seen: [String: Int] = [:]
+        let flagAssignment = try NSRegularExpression(pattern: "(?<![\\w.])flags\\s*(?:\\|=|=)\\s*O_")
+        for line in Self.coreLines() {
+            let code = line.code.trimmingCharacters(in: .whitespaces), shown = "\(line.file):\(line.number) \(code)"
+            if Self.hit(opens, line.code), !cannotWait(line.code) {
+                if let known = reviewed.first(where: { $0.file == line.file && $0.text == code }) { seen[known.key, default: 0] += 1 }
+                else { outside.append(shown) }
+            }
+            // The flags a reviewed line passes: each assignment carries O_NONBLOCK, or only adds O_NOFOLLOW to one that does.
+            if Self.hit([flagAssignment], line.code), !line.code.contains("O_NONBLOCK"), code != "if !followLinks { flags |= O_NOFOLLOW }" {
+                outside.append(shown + "   <- open flags without O_NONBLOCK")
+            }
+        }
+        let miscounted = reviewed.filter { seen[$0.key, default: 0] != $0.count }.map { "\($0.key) (reviewed \($0.count) time(s), found \(seen[$0.key, default: 0]))" }
+        print("opens in the engine that could wait on a pipe and nobody reviewed: \(outside.count)")
+        #expect(outside.isEmpty, "an open in the engine can wait on a pipe, or was not reviewed:\n\(outside.joined(separator: "\n"))")
+        #expect(miscounted.isEmpty, "a reviewed open moved, changed, or was copied:\n\(miscounted.joined(separator: "\n"))")
+    }
+
+    // The choke point proves the place, the containment and the identity it is HANDED. What it cannot prove is that the
+    // caller handed it the right identity: four findings of 2026-11-28 were exactly that (AC4, AC5, S1 to S3: a
+    // replacement recorded as a result, a same-inode item on another volume, a recorded result nobody had compared).
+    // So every call INTO the choke point is a reviewed line: where the `expected` identity comes from was read for
+    // each, and a new caller fails this test until someone has read it. For a Trash action the same line shows which
+    // contents rule goes with it (none means "whatever it holds": the user's own item, or the engine's proved copy).
+    @Test func everyCallIntoTheChokePointIsReviewed() throws {
+        let patterns = ["UserFiles\\.(?:trash|rename|renameThroughTemporary|copy|makeFile|makeFolder)\\("]
+        let reviewed = [
+            // The mover: `current` is the source re-proved by the gate; `box` and the copy come from the choke point itself.
+            Reviewed("FileOps.swift", "try await UserFiles.renameThroughTemporary(sourcePlace, expected: current, from: containment, temp: temp,"),
+            Reviewed("FileOps.swift", "try await UserFiles.rename(sourcePlace, expected: current, from: containment, into: dstFolder, name: dstName, grants: grants)"),
+            Reviewed("FileOps.swift", "let (boxFolder, box) = try await UserFiles.makeFolder(temp, in: dstFolder, mode: 0o700, grants: grants)"),
+            Reviewed("FileOps.swift", "do { try await UserFiles.trash(.init(in: dstFolder, temp), expected: box, contents: contents, grants: grants); return \"\" }"),
+            Reviewed("FileOps.swift", "? try await UserFiles.makeFolder(dstName, in: boxFolder, mode: 0o700, grants: grants).1"),
+            Reviewed("FileOps.swift", ": try await UserFiles.makeFile(dstName, in: boxFolder, grants: grants)"),
+            Reviewed("FileOps.swift", "copy = try await UserFiles.copy(sourcePlace, expected: current, from: containment, into: boxFolder,"),
+            Reviewed("FileOps.swift", "try await UserFiles.rename(.init(in: boxFolder, dstName), expected: copy, from: .added,"),
+            Reviewed("FileOps.swift", "do { trashed = try await UserFiles.trash(sourcePlace, expected: current, from: containment, grants: grants) }"),
+            Reviewed("FileOps.swift", "let (made, identity) = try await UserFiles.makeFolder(name, in: folder, grants: grants)"),
+            // Undo: the journaled copy (volume and inode, S3), and a folder the run created, only if empty.
+            Reviewed("OperationUndoer.swift", "try await UserFiles.trash(.init(in: folder, Paths.lastComponent(real)),"),
+            Reviewed("OperationUndoer.swift", "if (try? await UserFiles.trash(place, expected: id, contents: .nothingBut([\".DS_Store\"]), grants: grantedRoots)) != nil {"),
+            // Apply's Trash step: the gate-checked item of the preview.
+            Reviewed("PlanApplier.swift", "let trashed = try await UserFiles.trash(.init(in: folder, source.diskName), expected: source.identity,"),
+            // Recovery: the engine's own copy folder, by its journaled identity, with the contents rule from the journal.
+            Reviewed("Recovery.swift", "try await UserFiles.trash(.init(in: folder, c.name), expected: c.identity, contents: c.contents, grants: grants)"),
+        ]
+        let (outside, miscounted) = try Self.audit(patterns, reviewed: reviewed, excluding: ["UserFiles.swift"])
+        print("calls into the choke point that nobody reviewed: \(outside.count)")
+        #expect(outside.isEmpty, "a call into the choke point that nobody has read (where does its `expected` come from?):\n\(outside.joined(separator: "\n"))")
+        #expect(miscounted.isEmpty, "a reviewed call into the choke point moved, changed, or was copied:\n\(miscounted.joined(separator: "\n"))")
+    }
+
+    // What a copy folder may hold when it goes to the Trash is a rule the CALLER names (`UserFiles.Contents`), and the
+    // widest ones are the dangerous ones: `.atMost` (one child, by identity alone: right only for a file the engine
+    // created through its own descriptor) and `.atMostCopyOf` (53d615f: a folder or link child, only if proved empty or
+    // proved equal to the step's source inside the Trash action). They are built on four reviewed lines, in the mover
+    // and in recovery, and nowhere else; `.anything` is never written out. The two proofs behind them
+    // (`FileOps.provedCopy`, `FileOps.linkIdentity`) are called only from the choke point.
+    @Test func cleanupRulesAreBuiltOnlyWhereReviewed() throws {
+        let patterns = ["\\.atMostCopyOf\\(", "\\.atMost\\(", "contents:\\s*\\.anything", "FileOps\\.provedCopy\\(", "FileOps\\.linkIdentity\\(",
+                        call("provedCopy"), call("linkIdentity")]
+        let reviewed = [
+            Reviewed("FileOps.swift", "? .atMostCopyOf(name: dstName, identity: child, source: srcReal, original: current, sourceIn: containment)"),   // a folder or link copy
+            Reviewed("FileOps.swift", ": .atMost(name: dstName, identity: child)"),                                                                      // a file the engine created
+            Reviewed("Recovery.swift", "contents = .atMostCopyOf(name: copyName, identity: child, source: e.fromPath, original: original,"),
+            Reviewed("Recovery.swift", "contents = .atMost(name: copyName, identity: FileIdentity(device: copyDevice, inode: copyInode, isDirectory: false, isSymlink: false))"),
+            Reviewed("FileOps.swift", "guard provedCopy(c, of: s, depth: depth + 1) else { return false }"),                                             // the proof, one level down
+        ]
+        let compiled = try Self.regexes(patterns)
+        for breach in ["try await UserFiles.trash(place, expected: id, contents: .anything, grants: grants)", "let rule: UserFiles.Contents = .atMost(name: n, identity: i)",
+                       "contents = .atMostCopyOf(name: n, identity: i, source: s, original: o, sourceIn: .added)", "if FileOps.provedCopy(a, of: b) { return true }"] {
+            #expect(Self.hit(compiled, breach), "the fence does not see this: \(breach)")
+        }
+        let (outside, miscounted) = try Self.audit(patterns, reviewed: reviewed, excluding: ["UserFiles.swift"])
+        print("cleanup rules or proofs used where nobody reviewed them: \(outside.count)")
+        #expect(outside.isEmpty, "a cleanup rule is built, or a proof called, where nobody has read it:\n\(outside.joined(separator: "\n"))")
+        #expect(miscounted.isEmpty, "a reviewed line moved, changed, or was copied:\n\(miscounted.joined(separator: "\n"))")
     }
 
     // Test seams inside the choke point are mutable hooks in the most sensitive code there is, and they are compiled
