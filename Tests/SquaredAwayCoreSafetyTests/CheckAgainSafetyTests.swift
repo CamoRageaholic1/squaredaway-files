@@ -66,6 +66,45 @@ struct CheckAgainSafetyTests {
         if lateNow != nil || !folderStill { #expect(folderStill && lateNow != nil, "the folder was trashed although it was no longer empty") }
     }
 
+    /// AS-035 (Astra's R9): undo removes a folder the run created only with authority that is current at
+    /// that moment. Here the added folder is dropped as soon as the created folder has become empty, i.e.
+    /// after the file went back and before the cleanup. The created folder must stay.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aCreatedFolderIsNotTrashedOnceItsRootIsRemoved() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let made = f.root.appendingPathComponent("MadeByTheRun", isDirectory: true)
+        try f.fm.createDirectory(at: made, withIntermediateDirectories: false)
+        let source = try f.file("a.txt", "A")
+        let moved = made.appendingPathComponent("a.txt")
+        let runID = UUID(), step = UUID()
+        let log = OperationLog(supportDirectory: f.support)
+        try await log.beginRun(id: runID, date: Date(), ruleSetName: "A run that made a folder", entries: [
+            OperationLog.Entry(id: step, position: 0, kind: "move", fromPath: source.path, toPath: moved.path, state: .pending, crossVolume: false)])
+        try await log.recordCreatedFolder(run: runID, path: made.path, identity: try #require(FileIdentity.of(made.path)))
+        try await log.markStarted(step, original: try #require(FileIdentity.of(source.path)))
+        try f.fm.moveItem(at: source, to: moved)
+        try await log.finish(step, .done, result: FileSnapshot.of(moved.path))
+        try await log.finishRun(runID, completion: .completed)
+
+        let root = f.root
+        let emptyReads = Mutex<Int>(0)
+        let undoer = OperationUndoer(log: log, grantedRoots: {
+            let contents = (try? FileManager.default.contentsOfDirectory(atPath: made.path)) ?? ["?"]
+            guard contents.isEmpty else { return [root] }
+            emptyReads.set(emptyReads.get() + 1)
+            return []   // the folder has just been removed from the app
+        })
+        let run = try #require(try await undoer.lastRun())
+        let report = try await undoer.undo(run)
+        let folderStill = f.fm.fileExists(atPath: made.path)
+        print("CHECK-AGAIN-NOTE AS-035: undo restored \(report.restored), removed folders \(report.removedFolders); grants read with the folder empty \(emptyReads.get()) times; created folder still there: \(folderStill)")
+        #expect(report.restored == 1 && (try? f.content(source)) == "A")
+        #expect(emptyReads.get() >= 1, "precondition: undo asked for the added folders after the created folder became empty")
+        #expect(folderStill, "undo sent a created folder to the Trash after its root was removed")
+        #expect(report.removedFolders.isEmpty)
+    }
+
     @Test func checkAgainDoesNotVouchForAFileThatReplacedTheItem() async throws {
         let f = try SafetyFixture()
         let a = try f.file("a.txt", "A"), b = try f.file("b.txt", "B")

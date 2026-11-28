@@ -91,6 +91,29 @@ struct JournalMigrationTests {
         return Seeded(database: database, runID: runID, leftover: leftover, leftoverFile: leftoverFile)
     }
 
+    /// Astra's R12: two copies of the app open the same old journal at the same moment. Both read "schema
+    /// 1"; only one may upgrade it, and the other must then see the upgrade instead of repeating it (which
+    /// fails with "duplicate column"). A third connection holds the write lock so both arrive together.
+    @Test func twoFirstOpensOfAnOldJournalBothSucceed() async throws {
+        let f = try SafetyFixture()
+        let seeded = try await seedSchema1(f)
+        var holder: OpaquePointer?
+        try #require(sqlite3_open_v2(seeded.database, &holder, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+        try #require(sqlite3_exec(holder, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+        let first = OperationLog(supportDirectory: f.support), second = OperationLog(supportDirectory: f.support)
+        async let a: Result<Int, Error> = { do { return .success(try await first.recentRuns(limit: 5).count) } catch { return .failure(error) } }()
+        async let b: Result<Int, Error> = { do { return .success(try await second.recentRuns(limit: 5).count) } catch { return .failure(error) } }()
+        try await Task.sleep(nanoseconds: 600_000_000)
+        sqlite3_exec(holder, "ROLLBACK", nil, nil, nil); sqlite3_close(holder)
+        let (ra, rb) = await (a, b)
+        print("MIGRATION-NOTE R12: first open \(ra); second open \(rb); schema now \(try version(seeded.database)); added columns \(try addedColumns(seeded.database))")
+        #expect((try? ra.get()) == 1, "the first open failed: \(ra)")
+        #expect((try? rb.get()) == 1, "the second open failed: \(rb)")
+        #expect(try version(seeded.database) == String(OperationLog.schemaVersion))
+        #expect(try rows(seeded.database, "SELECT id FROM entries").count == 3)
+        #expect(try rows(seeded.database, "PRAGMA quick_check") == [["ok"]])
+    }
+
     @Test func aSchema1JournalKeepsEveryFieldAndItsLeftoverIsLeftAlone() async throws {
         let f = try SafetyFixture()
         let seeded = try await seedSchema1(f)

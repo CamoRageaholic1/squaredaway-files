@@ -181,7 +181,8 @@ struct RefusalHonestyTests {
 
     /// Journals one cross-volume step that had made its copy folder and then stopped, with the engine's own
     /// calls, and creates that folder under the exact name recovery expects. Returns the folder.
-    private func seedInterruptedCopy(_ f: SafetyFixture, log: OperationLog, into destinationRoot: URL) async throws -> (run: UUID, box: URL, source: URL) {
+    private func seedInterruptedCopy(_ f: SafetyFixture, log: OperationLog, into destinationRoot: URL,
+                                     journaledDeviceOffset: Int64 = 0) async throws -> (run: UUID, box: URL, source: URL) {
         let source = try f.file("f2c-\(UUID().uuidString).txt", "original")
         let runID = UUID(), step = UUID()
         let box = destinationRoot.appendingPathComponent(".squaredaway-partial-\(runID.uuidString.prefix(8))-\(step.uuidString.prefix(8))", isDirectory: true)
@@ -191,8 +192,30 @@ struct RefusalHonestyTests {
         try await log.markStarted(step, original: try #require(FileIdentity.of(source.path)), tempPath: box.path, crossVolume: true)
         try f.fm.createDirectory(at: box, withIntermediateDirectories: false)
         let identity = try #require(FileIdentity.of(box.path))
-        try await log.recordTempIdentity(step, device: identity.device, inode: identity.inode)
+        try await log.recordTempIdentity(step, device: identity.device + journaledDeviceOffset, inode: identity.inode)
         return (runID, box, source)
+    }
+
+    /// Astra's R13: a copy folder is the engine's own only by VOLUME AND INODE. Here the journal holds the
+    /// right inode and the right name but another volume number, as it would for a look-alike folder on a
+    /// disk that was swapped in at the same place. Recovery must leave it alone and say so.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func recoveryLeavesACopyFolderWhoseVolumeDoesNotMatch() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let destinationRoot = f.base.appendingPathComponent("destination", isDirectory: true)
+        try f.fm.createDirectory(at: destinationRoot, withIntermediateDirectories: false)
+        let root = f.root
+        let seeded: (run: UUID, box: URL, source: URL)
+        do { seeded = try await seedInterruptedCopy(f, log: OperationLog(supportDirectory: f.support), into: destinationRoot, journaledDeviceOffset: 1) }
+        let p = parts(f, grants: { [root, destinationRoot] })
+        let run = try #require(try await p.undoer.recentRuns(limit: 5).first { $0.id == seeded.run })
+        let entry = try #require(run.entries.first)
+        let boxStill = f.fm.fileExists(atPath: seeded.box.path)
+        print("REFUSAL-NOTE R13: step is \(entry.outcome); copy folder still there: \(boxStill); message: \(entry.message ?? "")")
+        #expect(boxStill, "recovery removed a folder whose volume is not the one journaled for this step")
+        #expect((entry.message ?? "").contains(seeded.box.lastPathComponent), "the step must say what was left")
+        #expect(try f.content(seeded.source) == "original")
     }
 
     /// Positive control and the case itself, in one fixture each: recovery may remove a copy folder it can
@@ -260,5 +283,18 @@ struct RefusalHonestyTests {
         if let leftover = leftovers.first {
             #expect(said.contains(leftover), "a copy folder was left at \(leftover) and nothing in the record names it")
         }
+
+        // The rest of F5: the folder is added again. Does an ordinary read of the history (which is when
+        // recovery acts) or Check Again now deal with the leftover? Whatever the engine does, it must not
+        // be silent: the folder is either gone, or still named in the step's record.
+        revoked.set(false)
+        let p2 = parts(f, grants: { [root, destinationRoot] })
+        let again = try #require(try await p2.undoer.recentRuns(limit: 5).first { $0.id == run.id })
+        _ = try? await p2.undoer.checkAgain(again)
+        let after = hiddenNames(destinationRoot, ".squaredaway-partial-")
+        let (entryAfter, saidAfter) = try await record(p2.undoer, run.id)
+        print("REFUSAL-NOTE F5 later: with the folder added again, after a history read and Check Again: copy folders left: \(after); step is \(entryAfter.outcome)")
+        if let still = after.first { #expect(saidAfter.contains(still), "the leftover is still there and the record no longer names it") }
+        #expect(try f.content(source) == "original")
     }
 }

@@ -2,6 +2,8 @@
 
 ## Current verdict
 
+**ADDED AFTER THE FOURTH GREEN (Fable, 2026-11-28 12:20), on the same engine 6b0791a: four tests for the gaps named below, all passing: R12 (two first opens of a schema 1 journal both succeed and the journal is upgraded once), R13 (recovery leaves a copy folder whose journaled volume does not match), AS-035 (undo does not trash a created folder once its root is removed; this one is deterministic), and the rest of F5. The last one produced ONE OPEN ITEM, AS-038, Low, an observation for a decision: a copy folder left after a refusal stays for good, even once the folder is added again; it is named in the step's message. Safety suite is 162 tests. These four are not in a full check run.**
+
 **FOURTH FULL RELEASE CHECK: GREEN (Fable, 2026-11-28 12:14). `scripts/check.sh` with the soak ran on HEAD 6235db5 (engine 6b0791a), started 11:44 on a tree with nothing modified, exit 0, every check passed: core 129/129, safety 159/159, security 144/144, app-model probes 17/17, smoke passed, both audit gates at start and end, release-binary tripwires; soak: every cycle restored 100,000 files, judged live heap 1825 / 1807 / 1808 KB (flat), peak footprint in a cycle 471 / 487 / 487 MB (reported, not judged; higher than the third check's 425 / 462 / 297 MB). Only docs changed during the run. It is the first full green that covers the choke point and everything after fe033d5. It is not a clearance to distribute: the owner's trial and sign-off remain, and rendered windows, real privacy prompts, real iCloud placeholders and power loss are outside every automated check. No finding with a test of mine is open in this file; R12, R13, AS-035 and recovery later finding a copy folder left after a refusal still have no test of mine.**
 
 **State at 11:35, engine 6b0791a (opus: P1, remarks a, b and e, the test seam, SEC-054), tree quiet and committed: SAFETY SUITE 159 tests in 29 suites PASS, NO KNOWN ISSUE (2264d8c). NO FINDING WITH A TEST OF MINE IS OPEN IN THIS FILE. Added on 6b0791a, all passing: the stranded branch of a case-only rename driven through opus's seam, in apply and in undo (the file really sits under its hidden name; it is listed in one place, Check Again settles it, undo puts it back); F2's second place (a copy folder that gained a file is left after the publish, and the step says so); F2's third place (recovery removes its own empty copy folder and leaves one that holds something else). Of the "no test" list in the next paragraph, the stranded branch and F2's other two places are now covered; R12, R13 and AS-035 are not. No full release check has run since fe033d5.**
@@ -596,6 +598,16 @@ The question for the whole class: after its last pause and before it acts, does 
 **Failing tests:** `aSourceFolderMovedOutOfTheAddedFolderIsNotActedOn` (the file is taken out of the relocated folder into the added folder) and `aDestinationFolderMovedOutOfTheAddedFolderGetsNothing` (the file follows the relocated folder out of the added folder). In both the bytes exist exactly once.
 
 **Fix:** after the last await, ask each open folder handle where it is now (`F_GETPATH`) and require that place to be granted, not the recorded path.
+
+### AS-038 — Low, OBSERVATION for a decision: a copy folder left after a refusal is never removed, even once the folder is added again
+
+**Severity reason:** nothing is lost and nothing wrong is done; the engine is careful here by design. But a hidden folder (`.squaredaway-partial-…`) stays in the user's destination folder for good, and when the refusal comes after the copy was made (the folder removed from the app while the copy is being journaled) it holds a full hidden copy of the user's file. The step's message names it; nothing else ever will, and nothing cleans it.
+
+**Status:** OPEN as a question, found by Fable 2026-11-28 12:20 on 6b0791a. **Owner:** chief to decide, opus if it is to change. **Where:** the step ends `failed`; recovery settles only steps that were pending or started (`OperationLog` recovery), and Check Again works on unproven steps only, so nothing looks at a failed step's journaled copy folder again.
+
+**Test:** `RefusalHonestyTests.aCopyFolderTheEngineCouldNotRemoveIsNamedInTheRecord` (passes: it requires only that the record keeps naming the leftover): a cross-volume move whose destination is dropped once the copy folder exists; the step fails and names the folder; then the destination is added again, the history is read and Check Again is run: the copy folder is still there, the step is still `failed`.
+
+**Options:** (1) leave it and say so in the user guide (the message already tells the user where it is); (2) let recovery also look at failed steps that journaled a copy folder and remove it under the same three proofs once the folder is added again. Same family as Mythos's SEC-054, on the refusal side.
 
 ### AS-036 — Low: the mover's cleanup sends its copy folder to the Trash with no fresh grant check (Astra's read of 38bda54)
 

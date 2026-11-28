@@ -7,7 +7,12 @@ Paths used below:
 - **M** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwaySecurityTests/` (Mythos owns these; read-only for Astra)
 - **C** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwayCoreTests/` (Opus/Sonnet)
 
-Fable, 2026-11-28 12:14 (newest; supersedes everything below where it differs):
+Fable, 2026-11-28 12:20 (newest; supersedes everything below where it differs):
+- Added after the fourth green, engine 6b0791a, all PASS, safety suite now 162 tests: `twoFirstOpensOfAnOldJournalBothSucceed` (R12; a third connection holds the write lock so both opens arrive together; limit: it cannot prove both had read "schema 1" before either upgraded); `recoveryLeavesACopyFolderWhoseVolumeDoesNotMatch` (R13; the wrong volume is written into the journal, no second disk is swapped in); `aCreatedFolderIsNotTrashedOnceItsRootIsRemoved` (AS-035; deterministic: the grants read that follows the folder becoming empty returns nothing, and the folder stays); the F5 test now goes on to add the folder again and reports that the copy folder is still there (AS-038, Low, open as a decision).
+- These four are not in a full `scripts/check.sh` run; the fourth green (below) predates them.
+- Still NO TEST: undo's own copy folders after a refusal; a real second disk swapped in at the same place (R13's full form).
+
+Fable, 2026-11-28 12:14 (superseded where the paragraph above differs):
 - **Fourth full green of the release gate:** `scripts/check.sh` with the soak on HEAD 6235db5 (engine 6b0791a), 11:44 to 12:14, started with nothing modified in the tree, only docs changed during it. Every check PASS: core 129/129, safety 159/159, security 144/144, app-model 17/17, smoke passed. Soak: every cycle restored 100,000, file descriptors 8/8/8, judged live heap 1825 / 1807 / 1808 KB; peak footprint in a cycle 471 / 487 / 487 MB (reported, not judged).
 - It is the first full check that covers every safety test listed in the blocks below this one. The "No full check has covered…" sentences in those blocks are superseded.
 - Unchanged limits: not a clearance to distribute; rendered windows, real privacy prompts, real iCloud placeholders and power loss are not covered by any automated check; the sandboxed app is exercised by `scripts/sandbox-test.sh` (Sonnet), which the gate does not run. Still no test of mine: R12, R13, AS-035, recovery later finding a copy folder left after a refusal, undo's own copy folders.
