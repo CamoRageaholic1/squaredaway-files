@@ -5,11 +5,11 @@ import Testing
 
 // SEC-049: a preview that is never applied must not stay in memory for the life of the app.
 //
-// The engine keeps every preview it issued (operations and source snapshots for every file) so that apply accepts
-// only what the engine issued. A preview leaves that registry only by being applied, or after 4,096 newer previews.
-// The app makes a new preview every time it comes back to the front with a preview open, and whenever the user
-// refreshes one or closes one without applying, so abandoned previews pile up: about 1.2 KB per file per preview
-// (24 MB for each abandoned preview of 20,000 files, measured on engine 7079c2d).
+// As found (engine 78ee40b): the engine kept every preview it issued (operations and source snapshots for every
+// file) so that apply accepts only what the engine issued, and a preview left that registry only by being applied,
+// or after 4,096 newer previews. The app makes a new preview every time it comes back to the front with a preview
+// open, and whenever the user refreshes one or closes one without applying, so abandoned previews piled up: about
+// 1.2 KB per file per preview (24 MB for each abandoned preview of 20,000 files). Fixed in ebf62ef.
 //
 // Measured in a child process: live heap is a whole-process number, and other tests run in the parent.
 
@@ -56,12 +56,9 @@ struct AbandonedPreviewTests {
         let grewKB = after - before
         print("SEC-049: \(previews) abandoned previews of \(items) files: live heap \(before) -> \(after) KB, \(grewKB / max(previews, 1)) KB per preview")
 
-        // One preview of 2,000 files is about 2.4 MB. Keeping a few is fine; keeping all 24 is about 53 MB (measured).
-        // OPEN (Low) as of 2026-11-28. While it is open this is recorded as a known issue, so the suite stays green and
-        // the release decision stays with the chief. When the engine is fixed this test FAILS on purpose ("known issue
-        // was not recorded"): mythos then removes the wrapper in the retest commit and the plain expectation remains.
-        withKnownIssue("SEC-049 open: the engine keeps every unapplied preview (up to 4,096)") {
-            #expect(grewKB <= 16 * 1024, "abandoned previews pile up: \(grewKB >> 10) MB held after \(previews) previews of \(items) files nobody applied")
-        }
+        // Before the fix (engine 78ee40b) one abandoned preview of 2,000 files kept about 2.3 MB, 53 MB for all 24.
+        // Since ebf62ef the engine keeps a fingerprint per item (about 100 bytes), drops previews older than 24 hours
+        // and caps the total, so 24 of them stay far under this bound.
+        #expect(grewKB <= 16 * 1024, "abandoned previews pile up: \(grewKB >> 10) MB held after \(previews) previews of \(items) files nobody applied")
     }
 }

@@ -135,6 +135,38 @@ struct PlanAuthorityFieldTests {
         #expect(tags(a3).isEmpty)
     }
 
+    // R2, for the field that decides whether an item is skipped: a blocker cannot be removed, weakened or re-aimed.
+    @Test func aBlockerCannotBeWeakened() async throws {
+        let (f, e) = try await fixture()
+        let a4 = f.root.appendingPathComponent("a4.txt"), a5 = f.root.appendingPathComponent("a5.txt")
+        func blocked() async throws -> Plan {
+            let plan = try await e.planner.plan(manual: [.move(from: a4, to: a5)], roots: [f.root])   // a5 exists
+            try #require(plan.items.count == 1 && plan.items[0].issues.contains(.destinationExists(a5)),
+                         "fixture preview should be blocked by an existing destination: \(plan.items)")
+            return plan
+        }
+        let edits: [(String, (inout Plan) -> Void)] = [
+            ("blocker removed", { $0.items[0].issues.removeAll { $0.isBlocking } }),
+            ("blocker swapped for a warning", { $0.items[0].issues = $0.items[0].issues.map { $0.isBlocking ? .noChange : $0 } }),
+            ("blocker aimed at another file", { $0.items[0].issues = $0.items[0].issues.map {
+                if case .destinationExists = $0 { return .destinationExists(f.root.appendingPathComponent("a1.txt")) } else { return $0 }
+            } }),
+            ("blocker turned into another blocker's text", { $0.items[0].issues = [.cannotApply(reason: "destinationExists")] }),
+            ("issues reordered with a warning in front", { $0.items[0].issues.insert(.noChange, at: 0) }),
+        ]
+        for (label, edit) in edits {
+            var plan = try await blocked()
+            let untouched = plan
+            edit(&plan)
+            #expect(plan.items != untouched.items, "\(label): the edit changed nothing; the case is not testing anything")
+            try await expectRefused(label, e, plan, f)
+        }
+        // And unedited, the blocked item is accepted as a plan but skipped: nothing is overwritten.
+        let run = try await e.applier.apply(try await blocked(), progress: { _ in })
+        #expect(run.entries.count == 1 && run.entries[0].outcome != .done, "a blocked item ran: \(run.entries.map(\.outcome))")
+        #expect(try f.content(a4) == "content 4"); #expect(try f.content(a5) == "content 5")
+    }
+
     // R3
     @Test func theRunIsNamedFromTheEnginesRecord() async throws {
         let f = try SecFixture("authority-name")

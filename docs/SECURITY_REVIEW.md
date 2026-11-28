@@ -3,15 +3,16 @@
 Reviewer: Mythos. **Pass 2**, 2026-11-28. Written 00:58 local against engine `9e290eb`; SEC-044 found 01:07 at
 `d5bac42` and its fix retested 01:30; the three Lows found in this pass retested 01:50; this verdict rewritten 01:58
 against engine `086c402` (tests `7d008cf`). Pass 1 (00:02) was written before the engine could run; this pass has
-run it. **Phase D addendum, 03:55 local** (renamed tree, engine sources as of `eb01a07`): the soak's memory measure
-was wrong and is replaced, one Low finding is new (SEC-049), and the app now has one reviewed system-open call.
+run it. **Phase D addendum, 03:55 local, updated 04:20** (renamed tree): the soak's memory measure was wrong and is
+replaced, one Low finding was new (SEC-049, fixed in `ebf62ef` and retested), and the app now has one reviewed
+system-open call.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
 **Would I ship today? Not yet, and it is close.** No Critical, High or Medium finding is open, and every engine
 finding in this review is fixed and retested, the last of them (SEC-048, Medium, found and fixed after 02:00)
-against engine `694889c`, where the whole suite passed again: 116 tests in 25 suites. In Phase D, on the renamed tree with the
-engine sources of `eb01a07`, it is 119 tests in 27 suites, all passing, with SEC-049 (Low, open) recorded as a known issue. The last full run inside the jail (engine `086c402`, ThreadSanitizer
+against engine `694889c`, where the whole suite passed again: 116 tests in 25 suites. In Phase D, on the renamed tree with
+engine `ebf62ef` (the SEC-049 fix), it is 123 tests in 28 suites, all passing, with no known issue left. The last full run inside the jail (engine `086c402`, ThreadSanitizer
 build, 114 tests in 24 suites) passed all 114 with no race reports; the AddressSanitizer run just before it reported
 nothing either.
 
@@ -28,9 +29,7 @@ an apply-side fuzzer that catches it on the old engine and not on the new one; t
 any name that is not a single component (SEC-046). Take that finding as a warning about how young this code is:
 one night of fuzzing found a boundary break that review and 100 tests had missed.
 
-What stops me: one Low is open (SEC-049: previews that are never applied stay in memory, about 1.2 KB per file per
-preview, until the app is relaunched; no file is at risk, and I recommend fixing it before the owner's trial because
-iterating on rules over a big folder is exactly what a first trial does), two residual risks wait for the
+What stops me: two residual risks wait for the
 owner's written acceptance (SEC-042, SEC-043), the sandboxed build has been launched once by a script I have read
 but not run, the app's own rename check still looks for a slash the old way (harmless now, should be fixed), and
 nobody has used the app on real folders, which the release gate requires anyway. More fuzzing time before the
@@ -40,7 +39,7 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
-| SEC-049 | Previews that are never applied stay in memory: the engine keeps every issued preview (up to 4,096), about 1.2 KB per file each | Low | opus (+ sonnet) | **open**, found in Phase D; proof `AbandonedPreviewTests` (recorded as a known issue so the suite stays green) |
+| SEC-049 | Previews that are never applied stay in memory: the engine keeps every issued preview (up to 4,096), about 1.2 KB per file each | Low | opus | **fixed** ebf62ef, retested (`AbandonedPreviewTests`: 53 MB -> 4.8 MB for 24 abandoned previews; `PlanAuthorityFieldTests` green before and after) |
 | SEC-044 | Root escape: a `..` hidden behind a combining mark is honored by the kernel, unseen by the engine | **High** | opus (+ sonnet) | **fixed** 2377c23, retested (proofs, 3,200 fuzzed plans, apply-side fuzzer). App-side rename check: sonnet, not yet verified |
 | SEC-040 | "Inside" checks are grapheme-based: names starting with a combining mark defeat them | Medium | opus | **fixed** 2377c23, retested |
 | SEC-046 | `FileOps` accepts multi-component names: no last-line check at the syscall (SR-B5) | Low | opus | **fixed** 711c28f, retested (`FileOpsNameGuardTests` green; `RENAME_RESOLVE_BENEATH` added with a fallback) |
@@ -73,7 +72,27 @@ owner's trial would be well spent.
 
 ## Open findings
 
-### SEC-049 Previews that are never applied stay in memory — Low (OPEN, found in Phase D)
+### SEC-049 Previews that are never applied stay in memory — Low (FIXED ebf62ef, retested; found in Phase D)
+**Fix and retest (04:20 local).** The registry now keeps a fingerprint per issued item (the first 128 bits of a
+SHA-256 over the item's id, rule id, operation, blockers and source snapshot, every field length-prefixed) plus its
+issued position, never the items. Apply recomputes the fingerprint of each item it is handed. Previews older than
+24 hours are dropped when the next one is issued, and all waiting previews together may hold 400,000 fingerprints
+(about 40 MB); the newest preview is never evicted. Retested on `ebf62ef`: the same 24 abandoned previews of 2,000
+files now add 4.8 MB (203 KB each, was 2.3 MB each). Because apply now acts on the handed item, the fingerprint is
+the authority, so I wrote `PlanAuthorityFieldTests` before the fix and ran it on both engines: a subset of a preview
+is applied in issued order and the rest cannot be applied later; 23 edits (new name, source, kind, tag, rule id, an
+added warning, the snapshot removed, swapped or changed, the item id, a repeated item, an item from another preview,
+another preview's id, and a destination that differs in one character at nine places along a 205-byte name) are each
+refused with the tree untouched; a blocker cannot be removed, swapped for a warning, re-aimed or reordered; the run
+is named from the engine's record. By reading, not by a test of mine: the 24-hour age uses the time the engine
+recorded when it issued the preview, never the handed plan's date; the cap and the "newest is kept" rule are covered
+by the engine lead's own registry test. Two notes, neither a finding: the rule's display name is not part of the
+fingerprint (the applier never uses it), and once waiting previews exceed the cap, a newer preview evicts an older
+one that may still be on screen (only for folders above 200,000 files; the apply is then refused, nothing is changed).
+My first advice for this fix ("one digest per preview") was wrong, because a subset must stay applicable; I corrected
+it on the status board before the fix was written.
+
+*As found:*
 **What.** `PlanRegistry` (`Sources/SquaredAwayCore/RulePlanner.swift:223`) keeps every preview the engine issued, with
 the operation and source snapshot of every file, so that apply accepts only what was issued. An entry leaves only by
 being applied, or after 4,096 newer previews (`capacity`, raised for O9 so that background re-plans cannot evict the
@@ -100,9 +119,8 @@ recomputes the digest of the plan it is handed, so single use and "only what was
 bytes per preview. (b) Let the app say a preview is replaced or closed (`discard(id)`, or a `replacing:` argument to
 `plan`), and call it from `revalidatePreview`, `refreshPreview` and the sheet's cancel. (c) Bound the registry by
 items held, not by preview count. With (b) or (c) the O9 case still has to hold: the preview on screen must stay
-applicable. **Check:** `AbandonedPreviewTests` (24 abandoned previews may add at most 16 MB; today 53 MB). When the
-fix lands that test fails on purpose ("known issue was not recorded") until I remove the known-issue wrapper in the
-retest. Requirement: SR-G5.
+applicable. **Check:** `AbandonedPreviewTests` (24 abandoned previews may add at most 16 MB; 53 MB as found, 4.8 MB after the
+fix). Requirement: SR-G5.
 
 ### SEC-046 `FileOps` accepts names that are not one component — Low (FIXED 711c28f, retested)
 **Retest:** `FileOpsNameGuardTests` (10 cases: `../x`, `../<mark>x`, `sub/x`, `..`, `.`, empty, and three source

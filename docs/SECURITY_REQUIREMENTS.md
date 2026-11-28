@@ -154,7 +154,11 @@ see `PlatformHazardTests`. Contract text in `API.swift` wins where this is silen
 - **SR-G5** (added 2026-11-28, SEC-049) Previews: memory held for previews that were never applied is bounded
   whatever their number. A preview the app has replaced or closed is released, or the engine keeps only a small
   fixed amount per issued preview (a digest, not the item list). The preview on screen stays applicable (O9).
-  **Check:** `AbandonedPreviewTests.previewsThatAreNeverAppliedDoNotPileUp` (24 abandoned previews add at most 16 MB).
+  What the engine keeps in place of the items is then the only authority for an apply, so it must be a
+  cryptographic digest over an unambiguous encoding of every field apply acts on (never `hashValue`), per item, so
+  that a subset of a preview stays applicable in issued order.
+  **Check:** `AbandonedPreviewTests.previewsThatAreNeverAppliedDoNotPileUp` (24 abandoned previews add at most 16 MB),
+  `PlanAuthorityFieldTests` (4 tests).
 
 ## H. Build and distribution
 - **SR-H1** Release builds without `-enable-testing`. **Check:** `releaseBuildIsNotTestable`.
