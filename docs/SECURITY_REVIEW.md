@@ -891,7 +891,10 @@ All retests ran inside the write jail against committed code (commit in the Stat
     cannot wait on a pipe (O_NONBLOCK, O_DIRECTORY, or O_CREAT with O_EXCL), or is one of eight reviewed lines:
     six pass a `flags` variable, and every assignment of open flags to such a variable must itself carry
     O_NONBLOCK; two open the app's own lock and journal files. This is the fault the readers found twice (10:53,
-    15:05) and no test of mine reached.
+    15:05) and no test of mine reached. Control, by hand and not by running the test: the same rule applied with
+    a search to the sources of `fa75120` names the three link opens of that commit (`O_RDONLY | O_SYMLINK |
+    O_CLOEXEC`, FileOps.swift 175, 178, 179), which are the blocking opens the second vendor found at 15:05; on
+    `53d615f` the search names only the eight reviewed lines.
   - `everyCallIntoTheChokePointIsReviewed`: the fourteen calls into `UserFiles` from the mover, undo, apply and
     recovery are reviewed lines. The choke point proves what it is handed; AC4, AC5 and S1 to S3 were callers
     handing it something they had not proved, so a new caller now fails the suite until it has been read.
