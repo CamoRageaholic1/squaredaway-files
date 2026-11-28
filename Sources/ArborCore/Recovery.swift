@@ -22,7 +22,7 @@ enum Recovery {
             return snap.device == original.device && snap.fileID == original.inode ? snap : nil
         }
         let unproven = Settled(state: .needsRecovery,
-                               message: "Interrupted mid-step; Arbor cannot prove where this item is, so undo leaves it alone.")
+                               message: "Interrupted mid-step; where this item is cannot be proven, so undo leaves it alone.")
 
         switch e.kind {
         case "move", "rename":

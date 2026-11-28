@@ -56,7 +56,7 @@ public struct OperationUndoer: OperationUndoing {
                     skipped.append(Self.skipped(entry, error.localizedDescription))
                 }
             case .needsRecovery:
-                skipped.append(Self.skipped(entry, entry.message ?? "Arbor cannot prove where this item is, so it was left alone."))
+                skipped.append(Self.skipped(entry, entry.message ?? "Where this item is cannot be proven, so it was left alone."))
             default:
                 continue
             }
@@ -104,7 +104,7 @@ public struct OperationUndoer: OperationUndoing {
             _ = try TagStore.remove(tag, from: real, expected: current)
 
         default:
-            throw Skip("Arbor does not know how to undo a \"\(entry.kind)\" record.")
+            throw Skip("A \"\(entry.kind)\" record cannot be undone by this version.")
         }
     }
 
@@ -142,8 +142,8 @@ public struct OperationUndoer: OperationUndoing {
         let matches: Bool
         if let result { matches = now.device == result.device && now.inode == result.fileID }
         else if let original { matches = now.isSameItem(original) }
-        else { throw Skip("The record cannot prove which item Arbor \(what).") }
-        guard matches else { throw Skip("The item at \(path) is not the one Arbor \(what); it was left alone.") }
+        else { throw Skip("The record cannot prove which item was \(what).") }
+        guard matches else { throw Skip("The item at \(path) is not the one that was \(what); it was left alone.") }
         return now
     }
 

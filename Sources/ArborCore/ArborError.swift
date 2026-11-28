@@ -26,7 +26,7 @@ public enum ArborError: Error, Equatable, Sendable, LocalizedError {
         case .notAFolder(let path): return "\(path) is not a folder."
         case .invalidRule(let rule, let reason): return "Rule \"\(rule)\": \(reason)"
         case .invalidRuleSet(let reason): return "The rule set was refused: \(reason)"
-        case .unsupportedFormatVersion(let v): return "This rule set uses format version \(v), which this version of Arbor cannot read."
+        case .unsupportedFormatVersion(let v): return "This rule set uses format version \(v), which this version of the app cannot read."
         case .operationLog(let reason): return "The operation log could not be updated: \(reason)"
         case .bookmark(let reason): return "Folder access could not be saved or restored: \(reason)"
         case .runNotFound(let id): return "No run with id \(id) is in the operation log."

@@ -128,7 +128,7 @@ actor OperationLog {
         guard check == "ok" else { throw SQLiteDatabase.Failure(message: "quick_check: \(check ?? "no answer")", code: SQLITE_CORRUPT) }
         let version = Int(try db.rows("PRAGMA user_version").first?.first?.int ?? 0)   // arbor:sql-literal-ok
         guard version <= schemaVersion else {
-            throw ArborError.operationLog(reason: "the operation log was written by a newer version of Arbor (schema \(version)); nothing will be changed until that version is used")
+            throw ArborError.operationLog(reason: "the operation log was written by a newer version of the app (schema \(version)); nothing will be changed until that version is used")
         }
         if version == 0 { try db.transaction { try db.execute(schema) } }
     }
@@ -363,7 +363,7 @@ actor OperationLog {
             var unproven = run.isFinished && run.completion == .needsRecovery
             for entry in run.entries where entry.state == .pending || entry.state == .started {
                 let settled = entry.state == .pending
-                    ? Recovery.Settled(state: .skipped, message: "Not run: Arbor stopped before this step.")
+                    ? Recovery.Settled(state: .skipped, message: "Not run: the app stopped before this step.")
                     : Recovery.settle(entry)
                 if settled.state == .needsRecovery { unproven = true }
                 if let trash = settled.sourceTrashPath { try recordSourceTrash(entry.id, path: trash) }

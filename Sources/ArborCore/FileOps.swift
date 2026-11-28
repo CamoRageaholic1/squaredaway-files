@@ -91,7 +91,7 @@ enum FileOps {
     /// Same-volume move. The kernel refuses atomically if anything exists at the destination.
     static func renameExclusive(_ from: Folder, _ fromName: String, _ to: Folder, _ toName: String) throws {
         guard renameatx_np(from.fd, fromName, to.fd, toName, UInt32(RENAME_EXCL) | UInt32(RENAME_NOFOLLOW_ANY)) == 0 else {
-            if errno == EEXIST { throw Failure("\(Paths.join(to.realPath, toName)) already exists; Arbor never overwrites.") }
+            if errno == EEXIST { throw Failure("\(Paths.join(to.realPath, toName)) already exists, and nothing is ever overwritten.") }
             throw Failure("Moving \(fromName) failed: \(errnoText()).")
         }
     }
@@ -101,7 +101,7 @@ enum FileOps {
     static func renameExclusive(path from: String, _ to: Folder, _ toName: String) throws {
         guard renameatx_np(AT_FDCWD, Paths.canonicalItem(from), to.fd, toName,
                            UInt32(RENAME_EXCL) | UInt32(RENAME_NOFOLLOW_ANY)) == 0 else {
-            if errno == EEXIST { throw Failure("\(Paths.join(to.realPath, toName)) already exists; Arbor never overwrites.") }
+            if errno == EEXIST { throw Failure("\(Paths.join(to.realPath, toName)) already exists, and nothing is ever overwritten.") }
             throw Failure("Moving \(from) failed: \(errnoText()).")
         }
     }
@@ -223,7 +223,7 @@ struct Mover {
         let srcReal = srcFolder.map { Paths.join($0.realPath, srcName) } ?? Paths.canonicalItem(from)
         let found = srcFolder.map { FileOps.identity(in: $0, srcName) } ?? FileIdentity.of(from)
         guard let current = found, current.isSameItem(expected) else {
-            throw FileOps.Failure("The item at \(from) is not the one Arbor expected; it was left alone.")
+            throw FileOps.Failure("The item at \(from) is not the one that was expected; it was left alone.")
         }
         if checkSource, !gate.isGranted(canonical: srcReal) || ProtectedPaths.isProtectedItem(srcReal) {
             throw FileOps.Failure("\(from) is outside the added folders or protected.")
@@ -261,10 +261,10 @@ struct Mover {
 
         if let existing = FileOps.identity(in: dstFolder, dstName) {
             guard existing.isSameItem(current), Paths.sameKey(srcReal, dstReal) else {
-                throw FileOps.Failure("\(to) already exists; Arbor never overwrites.")
+                throw FileOps.Failure("\(to) already exists, and nothing is ever overwritten.")
             }
             if Paths.sameBytes(srcReal, dstReal) { return nil }
-            guard let srcFolder else { throw FileOps.Failure("\(to) already exists; Arbor never overwrites.") }
+            guard let srcFolder else { throw FileOps.Failure("\(to) already exists, and nothing is ever overwritten.") }
             // Same file under another case or normalization: two steps through a temporary name.
             let temp = ".arbor-case-\(tempTag)"
             try await onStart(Paths.join(srcFolder.realPath, temp), false)
