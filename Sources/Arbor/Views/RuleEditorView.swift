@@ -213,12 +213,14 @@ struct ConditionRow: View {
     private var field: some View {
         switch condition.kind {
         case .extensionIn, .nameContains, .nameGlob, .nameRegex, .hasTag:
-            TextField(condition.kind.placeholder, text: $condition.text)
+            TextField(condition.kind.label, text: $condition.text, prompt: Text(condition.kind.placeholder))
+                .labelsHidden()
                 .textFieldStyle(.roundedBorder)
                 .font(condition.kind == .nameRegex || condition.kind == .nameGlob ? .body.monospaced() : .body)
                 .accessibilityLabel(condition.kind.label)
         case .sizeAtLeast, .sizeAtMost:
             TextField("Size", value: $condition.number, format: .number)
+                .labelsHidden()
                 .textFieldStyle(.roundedBorder).frame(width: 90)
                 .accessibilityLabel("Size amount")
             Picker("Unit", selection: $condition.unit) {
@@ -228,6 +230,7 @@ struct ConditionRow: View {
             .accessibilityLabel("Size unit")
         case .olderThan, .newerThan:
             TextField("Days", value: $condition.number, format: .number)
+                .labelsHidden()
                 .textFieldStyle(.roundedBorder).frame(width: 70)
                 .accessibilityLabel("Number of days")
             Text(condition.kind == .olderThan ? "days ago" : "days")

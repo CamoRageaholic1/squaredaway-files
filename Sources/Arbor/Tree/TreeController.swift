@@ -335,6 +335,7 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         let n = item.node
         switch id {
         case TreeColumns.size:
+            if n.kind == .symlink { cell.set("--", alignRight: true); break }
             cell.set(n.kind == .folder && !item.summaryIsFinal && n.size != nil ? Fmt.bytes(n.size) + "\u{2026}" : Fmt.bytes(n.size), alignRight: true)
         case TreeColumns.items:
             cell.set(n.kind == .folder ? (n.itemCount.map { $0.formatted() } ?? "--") : "", alignRight: true)

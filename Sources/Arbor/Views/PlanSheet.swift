@@ -21,6 +21,7 @@ struct PlanSheet: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .frame(minWidth: 720, idealWidth: 820, minHeight: 460, idealHeight: 560)
         .onAppear { model.previewOnScreen = true }
         .onDisappear { model.previewOnScreen = false }
@@ -38,7 +39,10 @@ private struct PreviewContent: View {
             if map[i.ruleName] == nil { order.append(i.ruleName) }
             map[i.ruleName, default: []].append(i)
         }
-        return order.map { ($0, map[$0]!) }
+        // Rule order (first match wins), not file order.
+        let rank = Dictionary(session.ruleOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        let firstRule = Dictionary(session.plan.items.map { ($0.ruleName, $0.ruleID) }, uniquingKeysWith: { a, _ in a })
+        return order.sorted { (rank[firstRule[$0]!] ?? .max) < (rank[firstRule[$1]!] ?? .max) }.map { ($0, map[$0]!) }
     }
 
     var body: some View {

@@ -11,6 +11,7 @@ struct ArborApp: App {
             ContentView(model: appDelegate.model)
                 .frame(minWidth: 960, minHeight: 540)
         }
+        .defaultSize(width: 1320, height: 780)
         .commands { ArborCommands(model: appDelegate.model) }
 
         Settings { SettingsView() }
@@ -31,6 +32,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The bare .build/local/Arbor binary has no bundle; make it a normal foreground app anyway.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        #if DEBUG
+        DemoDriver.runIfRequested(model: model)
+        #endif
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

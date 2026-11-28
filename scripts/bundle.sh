@@ -1,6 +1,9 @@
 #!/bin/zsh
 # Wraps .build/local/Arbor (from scripts/build.sh) into .build/local/Arbor.app.
-# Usage: ./scripts/bundle.sh [--build]   (--build runs scripts/build.sh first)
+# Usage: ./scripts/bundle.sh [--build] [--debug]
+#   --build  run scripts/build.sh first (release: -O, no DEBUG flag)
+#   --debug  also recompile the app executable with -DDEBUG -Onone -g. Only DEBUG builds contain the
+#            dev UI driver (ARBOR_DEMO) and honor ARBOR_MOCK. Default is release (C-001).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -11,12 +14,28 @@ BUILD=${ARBOR_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
 OUT=.build/local
 APP=$OUT/$NAME.app
 
-[[ "${1:-}" == "--build" ]] && ./scripts/build.sh
+DO_BUILD=0; DEBUG=0
+for arg in "$@"; do
+  case $arg in
+    --build) DO_BUILD=1 ;;
+    --debug) DEBUG=1 ;;
+    *) echo "unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
+(( DO_BUILD || DEBUG )) && ./scripts/build.sh
 [[ -x $OUT/$NAME ]] || { echo "missing $OUT/$NAME; run ./scripts/build.sh first" >&2; exit 1; }
+EXE=$OUT/$NAME
+if (( DEBUG )); then
+  # Same inputs as scripts/build.sh, plus the DEBUG condition. Links against the libArborCore.a it just built.
+  APPSRC=(Sources/Arbor/*.swift(N) Sources/Arbor/**/*.swift(N))
+  swiftc -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 -Onone -g -DDEBUG \
+    -I $OUT -L $OUT -lArborCore ${(u)APPSRC} -o $OUT/$NAME-debug
+  EXE=$OUT/$NAME-debug
+fi
 
 rm -rf $APP
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
-cp $OUT/$NAME $APP/Contents/MacOS/$NAME
+cp $EXE $APP/Contents/MacOS/$NAME
 cp Sources/Arbor/Resources/CamoZeroDay_Makers_Mark_Transparent.svg $APP/Contents/Resources/
 cp ATTRIBUTION.md $APP/Contents/Resources/ATTRIBUTION.md
 [[ -d Resources ]] && cp -R Resources/. $APP/Contents/Resources/ 2>/dev/null || true
@@ -50,4 +69,4 @@ printf 'APPL????' > $APP/Contents/PkgInfo
 
 # Ad-hoc signature so the bundle launches locally. Not a distribution signature.
 codesign --force --sign - $APP >/dev/null 2>&1 || echo "note: ad-hoc codesign failed; the app may still launch"
-echo "bundled $APP"
+echo "bundled $APP ($( (( DEBUG )) && echo debug || echo release ))"

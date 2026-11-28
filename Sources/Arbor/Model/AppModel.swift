@@ -22,9 +22,10 @@ struct PlanSession: Identifiable {
     var title: String
     var scope: String
     var plan: Plan
+    var ruleOrder: [UUID] = []
     var phase: Phase = .preview
 
-    var applicableCount: Int { plan.items.filter { !$0.isBlocked }.count }
+    var applicableCount: Int { plan.items.filter { !$0.isBlocked && !$0.issues.contains(.noChange) }.count }
     var blockedCount: Int { plan.items.filter(\.isBlocked).count }
     var warningCount: Int { plan.items.filter { !$0.isBlocked && !$0.issues.isEmpty }.count }
     var isPreview: Bool { if case .preview = phase { return true } else { return false } }
@@ -247,7 +248,7 @@ final class AppModel {
             defer { isPlanning = false }
             do {
                 let plan = try await engine.planner.plan(ruleSet: set, roots: [root])
-                present(PlanSession(title: set.name, scope: root.lastPathComponent, plan: plan))
+                present(PlanSession(title: set.name, scope: root.lastPathComponent, plan: plan, ruleOrder: set.rules.map(\.id)))
             } catch {
                 alert = AlertInfo(title: "Could not build the preview", message: error.localizedDescription)
             }

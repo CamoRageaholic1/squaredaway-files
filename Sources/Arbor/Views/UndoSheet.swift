@@ -28,6 +28,7 @@ struct UndoSheet: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .frame(minWidth: 620, idealWidth: 700, minHeight: 400, idealHeight: 480)
     }
 

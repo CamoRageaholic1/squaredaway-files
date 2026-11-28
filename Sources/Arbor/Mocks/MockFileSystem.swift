@@ -204,6 +204,11 @@ enum MockSeed {
         file(d + "/Archive.zip", 22_000_000, 60, tags: ["Orange"])
         file(d + "/Demo.app", 84_000_000, 150, kind: .package)
         file(d + "/iCloud Draft.pages", 410_000, 5, placeholder: true)
+        file(d + "/iCloud Scan.pdf", 1_610_000, 3, placeholder: true)          // blocked: not downloaded
+        folder(d + "/Documents", 50)
+        folder(d + "/Documents/PDF", 50)
+        folder(d + "/Documents/PDF/2026", 50)
+        file(d + "/Documents/PDF/2026/Report.pdf", 1_100_000, 50)               // blocked: destination exists
         file(d + "/latest", 0, 1, kind: .symlink)
         folder(d + "/Projects", 20)
         folder(d + "/Projects/site", 20)
