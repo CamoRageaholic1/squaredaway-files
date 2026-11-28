@@ -119,7 +119,7 @@ Wording still worth a change:
 4. The sort-direction button's label is "Ascending" or "Descending" (`ContentView.swift`). Suggest "Sort ascending" and "Sort descending".
 5. A rule row's warning icon says "Has problems". It does not say the rule cannot be saved. Suggest "This rule cannot be saved yet."
 6. When an undo restores nothing and skips nothing, the sheet title is "Nothing Was Changed" and the description says the run had nothing left to undo. The alert for no remaining run is "Nothing to undo" / "No applied run is left to reverse." Keep those two cases easy to tell apart. "Nothing Left to Undo" would match the sheet description more closely than "Nothing Was Changed".
-7. When every change can be put back and there is only one, the confirmation says "These 1 change will be reversed, last first." (`UndoSheet.swift`, `1755c2b`). Suggest "This change will be reversed, last first." This note did not open the sheet.
+7. When every change can be put back and there is only one, the confirmation used to say "These 1 change will be reversed, last first." (`1755c2b`). `2ae2f83` says "1 change can be put back, last change first." This note did not open the sheet.
 
 ## Engine sentences after ace74de
 
@@ -175,6 +175,6 @@ Read from committed `Sources/SquaredAwayCore` and `Sources/SquaredAwayFiles` aft
 
 7. Leave these. "[name] is locked, so it cannot be changed right now." "[label] is read-only, so it cannot be changed right now." when the place is read-only. "[label] cannot be read, so it cannot be copied back right now." "It is no longer in the Trash." "It is no longer at [path]." "[path] already exists, and nothing is ever overwritten." The tag sentence (line 136) is long. Suggest: "The tag was already there before this run, so it stays."
 
-8. The one-reason header replaces paths with "This item". `AppModel.blockedReasons` (lines 74-78) does that before it counts. `UndoSheet.swift` lines 56-58 then says "Cannot be put back: [that sentence]" when there is one reason. "It is no longer at [path]." becomes "It is no longer at This item." "[path] already exists, and nothing is ever overwritten." becomes "This item already exists, and nothing is ever overwritten." That names the wrong item: another item is at the original place. Suggest counting with the path removed, and showing one engine sentence unchanged. The rows already show that sentence. This is an app change.
+8. The one-reason header used to replace paths with "This item", which made four engine sentences name the wrong thing. `2ae2f83` counts with the path removed and shows one engine sentence unchanged: "Cannot be put back: " and then that sentence. When several changes share it, the line adds "(and N more like it)". A home folder in the sentence is shown as ~. The row under the change shows the same sentence. This note did not open the sheet.
 
-9. When nothing is blocked, `UndoSheet.swift` line 49 says "These [N] changes will be reversed, last first." The line under the header says the check was just now. Suggest "can be put back" here too, which is what line 53 already says when some cannot. "Cannot right now" stays.
+9. When nothing is blocked, the header used to say the changes "will be reversed". `2ae2f83` says "N changes can be put back, last change first." "Cannot right now" stays on the header that lists blocked changes. The line under the header still says the check was just now.
