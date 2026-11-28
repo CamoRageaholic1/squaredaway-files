@@ -21,6 +21,7 @@ David first. Later, anyone on GitHub who wants a free, local-only alternative to
 ## Later features
 - Watch folders and apply rules automatically when files arrive
 - Duplicate finder (match on size first, then hash)
+- **AI insights (owner's request, 2026-11-28; version 2, NOT in version 1).** The user supplies their own key for Anthropic, OpenAI or Gemini, or points the app at a local model. The model helps find temporary and stale files and suggests what is safe to remove and what is not, using how the files are used (workload) and logs. Chief's guard rails for the design, to be confirmed by the owner: off by default and opt-in; a local model is the first-class path; it SUGGESTS only, and every suggestion becomes an ordinary plan that goes through the same preview, apply and undo (Trash, never delete); file names, sizes, dates and kinds may be sent, file contents never without a separate explicit choice; keys live in the macOS Keychain; all network code sits in one separate module so version 1's "no network code" check keeps holding for the core and the app without the feature. Design note: `docs/V2_AI_INSIGHTS.md` (draft, grok).
 - Rename templates (date, sequence numbers, parent folder name)
 - Saved rule sets exported and imported as JSON
 - Disk usage view (treemap or sunburst) for the selected folder
