@@ -359,6 +359,90 @@ struct RefusalHonestyTests {
         #expect(!f.fm.fileExists(atPath: destination.path), "nothing may appear at the destination name")
     }
 
+    // MARK: Astra's second-vendor read of 0d432c9 (2026-11-28 13:57): AC4 and AC5
+
+    /// AC4: after the verified copy has been given its name, apply reads "what is at the destination" and
+    /// journals that as the step's result. If another file is at that name by then, the run must not adopt
+    /// it: a later undo would send a file the run never made to the Trash. Here the swap happens in the
+    /// first grants read after the destination name appears; the grants stay valid throughout.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aFileThatReplacedThePublishedCopyIsNeverAdoptedOrTrashed() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let image = try SafetyDiskImage(megabytes: 64); defer { image.detach() }
+        let f = try SafetyFixture(on: volume)
+        let made = image.mount.appendingPathComponent("SquaredAwaySafety-ac4-\(UUID().uuidString)")
+        try f.fm.createDirectory(at: made, withIntermediateDirectories: false)
+        let destinationRoot = URL(fileURLWithPath: made.resolvingSymlinksInPath().path, isDirectory: true)
+        let source = try f.file("ac4-\(UUID().uuidString).txt", "original")
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        let parked = image.mount.appendingPathComponent("parked-\(UUID().uuidString).txt")
+        let root = f.root
+        let swapped = Mutex<Bool>(false)
+        let p = parts(f, grants: {
+            if !swapped.get(), FileManager.default.fileExists(atPath: destination.path), rename(destination.path, parked.path) == 0 {
+                try? Data("REPLACEMENT".utf8).write(to: destination)
+                swapped.set(true)
+            }
+            return [root, destinationRoot]
+        })
+        let plan = try await p.planner.plan(manual: [.move(from: source, to: destination)], roots: [root, destinationRoot])
+        let run = try await p.applier.apply(plan, progress: { _ in })
+        try #require(swapped.get(), "precondition: the published copy was parked and another file put at its name")
+        let (entry, _) = try await record(p.undoer, run.id)
+        let stored = try #require(try await p.undoer.recentRuns(limit: 5).first { $0.id == run.id })
+        let undone = try await p.undoer.undo(stored)
+        let atDestination = try? String(contentsOf: destination, encoding: .utf8)
+        print("REFUSAL-NOTE AC4: step after apply: \(entry.outcome); undo restored \(undone.restored), skipped \(undone.skipped.map { $0.message ?? "" }); at the destination now: \(atDestination ?? "nothing"); parked copy: \((try? String(contentsOf: parked, encoding: .utf8)) ?? "gone"); original back: \((try? f.content(source)) ?? "no")")
+        withKnownIssue("AC4: apply journals whatever is at the destination as its result, and undo then trashes it") {
+            #expect(atDestination == "REPLACEMENT", "undo sent a file the run never made to the Trash")
+        }
+        #expect((try? String(contentsOf: parked, encoding: .utf8)) == "original", "the verified copy the test parked must be untouched")
+    }
+
+    /// AC5: recovery decides that a cross-volume copy "is ours" by its inode number alone. Here the journal
+    /// names a copy inode and a copy folder on one volume, and the destination holds an unrelated file on
+    /// ANOTHER volume that happens to carry the same inode number. Recovery must not promote the step to
+    /// done on that file, and undo must not send it to the Trash.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func anUnrelatedFileWithTheSameInodeNumberOnAnotherVolumeIsNotAdopted() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let image = try SafetyDiskImage(megabytes: 64); defer { image.detach() }
+        let f = try SafetyFixture(on: volume)
+        let made = image.mount.appendingPathComponent("SquaredAwaySafety-ac5-\(UUID().uuidString)")
+        try f.fm.createDirectory(at: made, withIntermediateDirectories: false)
+        let destinationRoot = URL(fileURLWithPath: made.resolvingSymlinksInPath().path, isDirectory: true)
+        let source = try f.file("ac5-\(UUID().uuidString).txt", "original")
+        let unrelated = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        try Data("someone else's file on the other volume".utf8).write(to: unrelated)
+        let unrelatedID = try #require(FileIdentity.of(unrelated.path))
+        let sourceID = try #require(FileIdentity.of(source.path))
+        try #require(unrelatedID.device != sourceID.device, "precondition: two different volumes")
+        let runID = UUID(), step = UUID()
+        do {
+            let log = OperationLog(supportDirectory: f.support)
+            let box = destinationRoot.appendingPathComponent(".squaredaway-partial-\(runID.uuidString.prefix(8))-\(step.uuidString.prefix(8))")
+            try await log.beginRun(id: runID, date: Date(), ruleSetName: "Interrupted copy", entries: [
+                OperationLog.Entry(id: step, position: 0, kind: "move", fromPath: source.path, toPath: unrelated.path, state: .pending, crossVolume: false)])
+            try await log.markStarted(step, original: sourceID, tempPath: box.path, crossVolume: true)
+            // The journal says: the copy folder was on the SOURCE's volume number (so: not the volume the
+            // unrelated file is on), and the copy's inode number is the one the unrelated file happens to have.
+            try await log.recordTempIdentity(step, device: sourceID.device, inode: 424_242)
+            try await log.recordCopy(step, copyInode: unrelatedID.inode)
+        }
+        let root = f.root
+        let p = parts(f, grants: { [root, destinationRoot] })
+        let run = try #require(try await p.undoer.recentRuns(limit: 5).first { $0.id == runID })
+        let entry = try #require(run.entries.first)
+        let undone = try? await p.undoer.undo(run)
+        let stillThere = try? String(contentsOf: unrelated, encoding: .utf8)
+        print("REFUSAL-NOTE AC5: step after recovery: \(entry.outcome), message: \(entry.message ?? ""); undo restored \(undone?.restored ?? -1), skipped \(undone?.skipped.map { $0.message ?? "" } ?? []); unrelated file: \(stillThere ?? "gone")")
+        withKnownIssue("AC5: recovery adopts a same-inode file on another volume as this run's copy") {
+            #expect(entry.outcome != .done, "recovery promoted the step to done on a file from another volume")
+            #expect(stillThere == "someone else's file on the other volume", "undo sent an unrelated file to the Trash")
+        }
+        #expect(try f.content(source) == "original", "the original must be untouched")
+    }
+
     // MARK: F5, a copy folder the engine could not remove
 
     /// A cross-volume move whose destination folder is removed once the engine's hidden copy folder exists.

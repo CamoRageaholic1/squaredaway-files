@@ -105,6 +105,58 @@ struct CheckAgainSafetyTests {
         #expect(report.removedFolders.isEmpty)
     }
 
+    /// Astra's AC6 (2026-11-28 13:57): Check Again settles its items one journal write at a time but reads
+    /// the added folders once for the whole batch. Here the second item's folder is removed from the app
+    /// while the first write waits; the second item must then stay uncertain ("add that folder again"),
+    /// not be recorded as done in a folder that is no longer added.
+    @Test func checkAgainDoesNotSettleAnItemWhoseFolderWasRemovedMeanwhile() async throws {
+        let f = try SafetyFixture()
+        let second = f.base.appendingPathComponent("second-root", isDirectory: true)
+        try f.fm.createDirectory(at: second, withIntermediateDirectories: false)
+        let a = try f.file("a.txt", "A"), a2 = f.root.appendingPathComponent("a-moved.txt")
+        let b = second.appendingPathComponent("b.txt"), b2 = second.appendingPathComponent("b-moved.txt")
+        try Data("B".utf8).write(to: b)
+        let runID = UUID(), stepA = UUID(), stepB = UUID()
+        let log = OperationLog(supportDirectory: f.support)
+        try await log.beginRun(id: runID, date: Date(), ruleSetName: "Two unproven steps in two folders", entries: [
+            OperationLog.Entry(id: stepA, position: 0, kind: "rename", fromPath: a.path, toPath: a2.path, state: .pending, crossVolume: false),
+            OperationLog.Entry(id: stepB, position: 1, kind: "rename", fromPath: b.path, toPath: b2.path, state: .pending, crossVolume: false),
+        ])
+        try await log.markStarted(stepA, original: try #require(FileIdentity.of(a.path)))
+        try f.fm.moveItem(at: a, to: a2)
+        try await log.finish(stepA, .needsRecovery, message: "The engine could not confirm this step.")
+        try await log.markStarted(stepB, original: try #require(FileIdentity.of(b.path)))
+        try f.fm.moveItem(at: b, to: b2)
+        try await log.finish(stepB, .needsRecovery, message: "The engine could not confirm this step.")
+        try await log.finishRun(runID, completion: .needsRecovery)
+
+        let root = f.root
+        let added = Mutex<[URL]>([root, second])
+        let undoer = OperationUndoer(log: log, grantedRoots: { added.get() })
+        let run = try #require(try await undoer.recentRuns(limit: 5).first { $0.id == runID })
+        try #require(run.entries.filter { $0.outcome == .needsRecovery }.count == 2)
+
+        let database = f.support.appendingPathComponent("Journal/operations.sqlite").path
+        let lock = try #require(WriteLock(database), "precondition: the journal's write lock could be taken")
+        let began = Date()
+        async let checked = undoer.checkAgain(run)
+        try await Task.sleep(nanoseconds: 600_000_000)
+        added.set([root])          // the second folder is removed from the app while the first write waits
+        lock.release()
+        let report = try await checked
+        let waited = Date().timeIntervalSince(began)
+
+        let stored = try #require(try await undoer.recentRuns(limit: 5).first { $0.id == runID })
+        let outcomeA = stored.entries.first { $0.id == stepA }?.outcome, outcomeB = stored.entries.first { $0.id == stepB }?.outcome
+        let itemB = report.items.first { $0.id == stepB }
+        print("CHECK-AGAIN-NOTE AC6: the call took \(String(format: "%.2f", waited)) s (lock held 0.6 s); step A is \(String(describing: outcomeA)), step B is \(String(describing: outcomeB)); B in the report: \(itemB?.explanation ?? "not listed")")
+        #expect(outcomeA == .done, "the first item, in a folder that is still added, should be settled")
+        withKnownIssue("AC6: Check Again settles an item whose folder was removed during the batch") {
+            #expect(outcomeB == .needsRecovery, "an item in a folder that is no longer added was recorded as \(String(describing: outcomeB))")
+        }
+        #expect((try? String(contentsOf: b2, encoding: .utf8)) == "B", "no file may be touched by Check Again")
+    }
+
     @Test func checkAgainDoesNotVouchForAFileThatReplacedTheItem() async throws {
         let f = try SafetyFixture()
         let a = try f.file("a.txt", "A"), b = try f.file("b.txt", "B")

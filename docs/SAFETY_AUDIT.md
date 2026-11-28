@@ -2,6 +2,8 @@
 
 ## Current verdict
 
+**THREE OPEN FINDINGS (Fable, 2026-11-28 14:05), all from Astra's second-vendor read of 0d432c9, all reproduced by test on that commit, which is the commit of the fifth green run: AS-039 (Medium: apply records whatever is at the destination as its result, and undo then trashes it), AS-040 (Medium: recovery adopts a same-inode file on another volume, and undo then trashes it), AS-041 (Low: Check Again settles an item whose folder was removed meanwhile). In the two Mediums a file the run never made goes to the Trash; nothing is destroyed. THE FIFTH GREEN BELOW DOES NOT COVER THEM: it ran before these tests existed. The sentence "NO FINDING IS OPEN IN THIS FILE" in the next paragraph is superseded.**
+
 **FIFTH FULL RELEASE CHECK: GREEN (Fable, 2026-11-28 13:30). `scripts/check.sh` with the soak ran on HEAD 4090508 (engine 0d432c9), started 13:01 on a tree with nothing modified, exit 0, every check passed: core 129/129, safety 163/163, security 146/146, app-model probes 17/17, smoke passed, both audit gates at start and end, release-binary tripwires; soak: every cycle restored 100,000 files, judged live heap 1800 / 1811 / 1811 KB (flat), peak footprint in a cycle 429 / 375 / 193 MB (reported, not judged; lower than the fourth check's 471 / 487 / 487 MB, so that number varies from run to run). Only docs changed during the run. It is the first full green that covers opus 8017bf8 (AS-038, SEC-055) and 0d432c9 and every safety test added after the fourth green. NO FINDING IS OPEN IN THIS FILE. It is not a clearance to distribute: the owner's trial and sign-off remain, and rendered windows, real privacy prompts, real iCloud placeholders and power loss are outside every automated check.**
 
 **State at 12:36, engine 8017bf8 (opus: AS-038 and Mythos's SEC-055), tree quiet and committed: SAFETY SUITE 163 tests in 29 suites PASS, NO KNOWN ISSUE. AS-038 is verified fixed. NO FINDING IS OPEN IN THIS FILE. The fourth full check (below) ran on 6b0791a and does not cover 8017bf8 or the tests added after it; a fifth full check is planned by the chief.**
@@ -602,6 +604,40 @@ The question for the whole class: after its last pause and before it acts, does 
 **Failing tests:** `aSourceFolderMovedOutOfTheAddedFolderIsNotActedOn` (the file is taken out of the relocated folder into the added folder) and `aDestinationFolderMovedOutOfTheAddedFolderGetsNothing` (the file follows the relocated folder out of the added folder). In both the bytes exist exactly once.
 
 **Fix:** after the last await, ask each open folder handle where it is now (`F_GETPATH`) and require that place to be granted, not the recorded path.
+
+### Astra's second-vendor read of 0d432c9 (2026-11-28 13:57), tested by Fable 14:05: AS-039 to AS-041
+
+All three reproduce on the committed engine 0d432c9 (the commit of the fifth green run). Each test is carried as a known issue. In the first two the choke point works as built; what is wrong is the object the caller tells it to expect.
+
+### AS-039 — Medium: apply journals whatever is at the destination as its result, and undo then sends that file to the Trash (Astra's AC4)
+
+**Severity reason:** undo acts on a file the run never made. It goes to the Trash and is recoverable, and it needs someone to swap the published copy for another file in the short stretch between the publish and the journal write; same class and rating as AS-030.
+
+**Status:** OPEN. **Owner:** opus. **Where (Astra's read):** `FileOps.swift:576` publishes the proven copy and returns only a message; `PlanApplier.swift:149` snapshots whatever is at the destination afterwards and records it as the result; undo (`OperationUndoer.swift:195-207`, `:265-274`) trusts that record.
+
+**Failing test:** `RefusalHonestyTests.aFileThatReplacedThePublishedCopyIsNeverAdoptedOrTrashed`: a real cross-volume move on two test images; in the first grants read after the destination name appears, the published copy is parked and another file ("REPLACEMENT") put at the name; the grants stay valid. Apply records the step done; undo reports restored 1, and the replacement is gone from the destination. The parked verified copy is untouched.
+
+**Fix:** carry the proven copy's volume and inode out of the mover and record that, or compare the snapshot with it and leave a mismatch unproven.
+
+### AS-040 — Medium: recovery adopts a file on another volume that has the same inode number as this run's copy, and undo then sends it to the Trash (Astra's AC5)
+
+**Severity reason:** an unrelated file is promoted to "this run's verified copy" and a later undo trashes it. Recoverable from the Trash. It needs an interrupted cross-volume step and, at the destination path, another volume holding a file with the same inode number (a disk swapped in at the same place), or a journal that names such a number.
+
+**Status:** OPEN. **Owner:** opus. **Where:** `Recovery.swift:33-36` compares the copy by inode only (`holds(_:inode:)`); `:47-49` and `:53-57` promote that snapshot to the finished result. The journal has had the copy folder's volume (`temp_device`) since schema 3, but this check does not use it.
+
+**Failing test:** `RefusalHonestyTests.anUnrelatedFileWithTheSameInodeNumberOnAnotherVolumeIsNotAdopted`: an interrupted cross-volume step whose journal names a copy folder on the source's volume and a copy inode equal to the inode of an unrelated file on a second test image, which sits at the destination path. After recovery the step is done ("Copied and verified…"); undo reports restored 1 and the unrelated file is gone. Limit: the matching number is written into the journal by the test; no disk is swapped in.
+
+**Fix:** prove the copy by volume and inode; records without a volume stay unproven.
+
+### AS-041 — Low: Check Again settles an item whose folder was removed while an earlier item was being recorded (Astra's AC6)
+
+**Severity reason:** no file is touched. The recovery sheet records an item as done in a folder that is no longer added, so it can again offer an undo the engine will refuse.
+
+**Status:** OPEN. **Owner:** opus. **Where:** `RecoveryReporting.swift:20` reads the added folders once for the whole batch; the later items are checked against that list after awaited journal writes.
+
+**Failing test:** `CheckAgainSafetyTests.checkAgainDoesNotSettleAnItemWhoseFolderWasRemovedMeanwhile`: two unproven steps in two added folders; a second connection holds the journal's write lock while Check Again runs; the second folder is removed from the grants during the wait. The call waited 0.68 s, and the second step was recorded done.
+
+**Fix:** read the added folders again and recompute each item after the previous awaited write.
 
 ### AS-038 — Low, OBSERVATION for a decision: a copy folder left after a refusal is never removed, even once the folder is added again
 
