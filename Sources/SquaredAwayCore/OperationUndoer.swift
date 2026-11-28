@@ -51,7 +51,9 @@ public struct OperationUndoer: OperationUndoing {
                 // Grants are read after that write, so a folder removed meanwhile is not acted on (AS-008, AS-017).
                 let gate = SafetyGate(grantedRoots: await grantedRoots())
                 do {
-                    try await reverse(entry, gate: gate)
+                    // The same read-only check the undo preview runs, then the change (which checks again).
+                    let reversal = try Self.reversal(of: entry, gate: gate)
+                    try await perform(reversal, of: entry, gate: gate)
                     try await log.markUndone(entry.id)
                     restored += 1
                 } catch let error as SquaredAwayError {
@@ -63,7 +65,7 @@ public struct OperationUndoer: OperationUndoing {
                     skipped.append(Self.skipped(entry, error.localizedDescription))
                 }
             case .needsRecovery:
-                skipped.append(Self.skipped(entry, entry.message ?? "Where this item is cannot be proven, so it was left alone."))
+                skipped.append(Self.skipped(entry, Self.unprovenReason(entry)))
             default:
                 continue
             }
@@ -79,15 +81,30 @@ public struct OperationUndoer: OperationUndoing {
         return e
     }
 
-    private func reverse(_ entry: OperationLog.Entry, gate: SafetyGate) async throws {
-        var mover = Mover(gate: gate)
-        mover.currentGrants = grantedRoots
+    /// Why an entry the journal could not prove is left alone (undo and the undo preview say the same).
+    static func unprovenReason(_ entry: OperationLog.Entry) -> String {
+        entry.message ?? "Where this item is cannot be proven, so it was left alone."
+    }
+
+    /// What undo does with one stored entry, decided without changing anything.
+    enum Reversal {
+        case move(from: String, to: String, expected: FileIdentity, source: Mover.SourceRule, thenTrashCopy: Bool)
+        case trashCopy   // cross-volume, the original never left: only the verified copy goes
+        case removeTag(String, real: String, expected: FileIdentity)
+    }
+
+    /// THE per-entry check (S17.1a), shared by `undo` and `undoPreview` so they cannot disagree at the same
+    /// moment. Read-only: opens folders to look, never creates, moves or writes anything. Throws the one
+    /// sentence the user sees when the entry cannot be put back right now.
+    static func reversal(of entry: OperationLog.Entry, gate: SafetyGate) throws -> Reversal {
+        let mover = Mover(gate: gate)
         switch entry.kind {
         case "move", "rename":
-            if entry.crossVolume { return try await reverseCrossVolume(entry, mover: mover) }
+            if entry.crossVolume { return try crossVolumeReversal(entry, mover: mover) }
             guard let toPath = entry.toPath else { throw Skip("The record has no destination.") }
             let current = try located(toPath, as: entry.resultIdentity, or: entry.original, what: "moved there")
-            try await mover.move(from: toPath, to: entry.fromPath, expected: current, source: .granted)
+            try mover.preflight(from: toPath, to: entry.fromPath, expected: current, source: .granted)
+            return .move(from: toPath, to: entry.fromPath, expected: current, source: .granted, thenTrashCopy: false)
 
         case "trash":
             guard let original = entry.original else { throw Skip("The record has no identity for this item.") }
@@ -96,7 +113,8 @@ public struct OperationUndoer: OperationUndoing {
             guard let location, let current = FileIdentity.of(Paths.standardized(location)), current.isSameItem(original) else {
                 throw Skip("It is no longer in the Trash.")
             }
-            try await mover.move(from: location, to: entry.fromPath, expected: current, source: .trash)
+            try mover.preflight(from: location, to: entry.fromPath, expected: current, source: .trash)
+            return .move(from: location, to: entry.fromPath, expected: current, source: .trash, thenTrashCopy: false)
 
         case "addTag":
             guard entry.tagWasPresent == false, let tag = entry.tag else {
@@ -108,7 +126,7 @@ public struct OperationUndoer: OperationUndoing {
             guard gate.isGranted(canonical: real), !ProtectedPaths.isProtectedItem(real) else {
                 throw Skip("It is outside the folders you added.")
             }
-            _ = try TagStore.remove(tag, from: real, expected: current)
+            return .removeTag(tag, real: real, expected: current)
 
         default:
             throw Skip("A \"\(entry.kind)\" record cannot be undone by this version.")
@@ -116,20 +134,34 @@ public struct OperationUndoer: OperationUndoing {
     }
 
     /// Cross-volume: the verified copy is at `toPath`, the original was sent to the Trash on its own volume.
-    private func reverseCrossVolume(_ entry: OperationLog.Entry, mover: Mover) async throws {
+    private static func crossVolumeReversal(_ entry: OperationLog.Entry, mover: Mover) throws -> Reversal {
         guard let original = entry.original else { throw Skip("The record has no identity for the original.") }
         if let trashed = entry.sourceTrashPath, let t = FileIdentity.of(Paths.standardized(trashed)), t.isSameItem(original) {
-            try await mover.move(from: trashed, to: entry.fromPath, expected: t, source: .trash)
-            try trashCopyIfOurs(entry)
-            return
+            try mover.preflight(from: trashed, to: entry.fromPath, expected: t, source: .trash)
+            return .move(from: trashed, to: entry.fromPath, expected: t, source: .trash, thenTrashCopy: true)
         }
         if let here = FileIdentity.of(Paths.standardized(entry.fromPath)), here.isSameItem(original) {
-            try trashCopyIfOurs(entry)   // the original never left; only the copy goes
-            return
+            return .trashCopy
         }
         guard let toPath = entry.toPath else { throw Skip("The record has no destination.") }
         let copy = try located(toPath, as: entry.resultIdentity, or: nil, what: "copied there")
-        try await mover.move(from: toPath, to: entry.fromPath, expected: copy, source: .granted)
+        try mover.preflight(from: toPath, to: entry.fromPath, expected: copy, source: .granted)
+        return .move(from: toPath, to: entry.fromPath, expected: copy, source: .granted, thenTrashCopy: false)
+    }
+
+    /// Carries out a checked reversal. The mover checks again right before each syscall.
+    private func perform(_ reversal: Reversal, of entry: OperationLog.Entry, gate: SafetyGate) async throws {
+        var mover = Mover(gate: gate)
+        mover.currentGrants = grantedRoots
+        switch reversal {
+        case .move(let from, let to, let expected, let source, let thenTrashCopy):
+            try await mover.move(from: from, to: to, expected: expected, source: source)
+            if thenTrashCopy { try trashCopyIfOurs(entry) }
+        case .trashCopy:
+            try trashCopyIfOurs(entry)   // the original never left; only the copy goes
+        case .removeTag(let tag, let real, let expected):
+            _ = try TagStore.remove(tag, from: real, expected: expected)
+        }
     }
 
     /// The verified copy goes to the Trash. If that fails the entry stays undoable (the original is
@@ -143,7 +175,7 @@ public struct OperationUndoer: OperationUndoing {
     }
 
     /// The object at `path` must be the one the run left there.
-    private func located(_ path: String, as result: FileSnapshot?, or original: FileIdentity?, what: String) throws -> FileIdentity {
+    private static func located(_ path: String, as result: FileSnapshot?, or original: FileIdentity?, what: String) throws -> FileIdentity {
         let spelled = Paths.standardized(path)
         guard let now = FileIdentity.of(spelled) else { throw Skip("It is no longer at \(path).") }
         let matches: Bool

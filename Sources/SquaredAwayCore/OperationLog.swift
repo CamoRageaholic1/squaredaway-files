@@ -319,6 +319,11 @@ actor OperationLog {
         return try loadRun(id: id)
     }
 
+    /// Reads a stored run without settling anything first: no lease, no write (the undo preview, S17.1a).
+    func peekRun(id: UUID) throws -> Run? {
+        try loadRun(id: id)
+    }
+
     func recentRuns(limit: Int) throws -> [Run] {
         try recoverIfIdle()
         let ids = try database().rows("SELECT id FROM runs ORDER BY seq DESC LIMIT ?", [.int(Int64(max(0, limit)))])

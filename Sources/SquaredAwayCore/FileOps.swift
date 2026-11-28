@@ -53,6 +53,24 @@ enum FileOps {
     /// Opens `path`, creating missing folders one at a time. Each new folder is checked where it really
     /// lands before it is made, and opened without following links right after.
     static func openOrCreateFolder(_ path: String, gate: SafetyGate) throws -> (Folder, created: [(String, FileIdentity)]) {
+        let (existing, missing) = try nearestExistingFolder(path)
+        var folder = existing
+        var created: [(String, FileIdentity)] = []
+        for name in missing {
+            let target = try creatableFolder(name, in: folder.realPath, gate: gate)
+            guard mkdirat(folder.fd, name, 0o777) == 0 else {
+                throw Failure("The folder \(target) could not be created: \(errnoText()).")
+            }
+            let next = openat(folder.fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard next >= 0 else { throw Failure("The new folder \(target) could not be opened: \(errnoText()).") }
+            folder = try Folder(fd: next)
+            if let id = identity(in: folder) { created.append((folder.realPath, id)) }
+        }
+        return (folder, created)
+    }
+
+    /// The deepest folder of `path` that exists (opened without following links) and the names below it that do not.
+    private static func nearestExistingFolder(_ path: String) throws -> (Folder, missing: [String]) {
         var existing = Paths.canonicalFolder(path)
         var missing: [String] = []
         var fd: Int32
@@ -65,23 +83,26 @@ enum FileOps {
             missing.insert(Paths.lastComponent(existing), at: 0)
             existing = Paths.parent(existing)
         }
-        var folder = try Folder(fd: fd)
-        var created: [(String, FileIdentity)] = []
-        for name in missing {
-            try requireOneComponent(name)
-            let target = Paths.join(folder.realPath, name)
-            guard gate.isGranted(canonical: target), !ProtectedPaths.isProtectedDestination(target) else {
-                throw Failure("\(target) is outside the added folders or protected.")
-            }
-            guard mkdirat(folder.fd, name, 0o777) == 0 else {
-                throw Failure("The folder \(target) could not be created: \(errnoText()).")
-            }
-            let next = openat(folder.fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            guard next >= 0 else { throw Failure("The new folder \(target) could not be opened: \(errnoText()).") }
-            folder = try Folder(fd: next)
-            if let id = identity(in: folder) { created.append((folder.realPath, id)) }
+        return (try Folder(fd: fd), missing)
+    }
+
+    /// Where a missing folder `name` would land under `parentReal`, refused unless it may be created there.
+    private static func creatableFolder(_ name: String, in parentReal: String, gate: SafetyGate) throws -> String {
+        try requireOneComponent(name)
+        let target = Paths.join(parentReal, name)
+        guard gate.isGranted(canonical: target), !ProtectedPaths.isProtectedDestination(target) else {
+            throw Failure("\(target) is outside the added folders or protected.")
         }
-        return (folder, created)
+        return target
+    }
+
+    /// Read-only twin of `openOrCreateFolder`: where `path` is, or would be created, after the same checks.
+    /// Creates nothing. `folder` is nil when part of the path does not exist yet.
+    static func resolveFolder(_ path: String, gate: SafetyGate) throws -> (realPath: String, folder: Folder?) {
+        let (existing, missing) = try nearestExistingFolder(path)
+        var real = existing.realPath
+        for name in missing { real = try creatableFolder(name, in: real, gate: gate) }
+        return (real, missing.isEmpty ? existing : nil)
     }
 
     static func identity(in folder: Folder, _ name: String) -> FileIdentity? {
@@ -253,15 +274,19 @@ struct Mover {
         }
     }
 
-    @discardableResult
-    func move(from: String, to: String, expected: FileIdentity, source rule: SourceRule) async throws -> String? {
-        let checkSource = rule == .granted
-        let from = Paths.standardized(from), to = Paths.standardized(to)
+    /// The source as `move` sees it, after the checks it makes before changing anything.
+    private struct Source {
+        let folder: FileOps.Folder?   // nil for the Trash, which can be renamed out of but not opened
+        let name: String
+        let real: String
+        let identity: FileIdentity
+    }
+
+    private func checkedSource(_ from: String, expected: FileIdentity, rule: SourceRule) throws -> Source {
         let srcName = Paths.lastComponent(from)
-        // Undo may restore out of the Trash, which can be renamed out of but not opened.
         var srcFolder: FileOps.Folder?
         do { srcFolder = try FileOps.openFolder(Paths.parent(from)) }
-        catch let e as FileOps.Failure where !checkSource && (e.code == EPERM || e.code == EACCES) { srcFolder = nil }
+        catch let e as FileOps.Failure where rule == .trash && (e.code == EPERM || e.code == EACCES) { srcFolder = nil }
         let srcReal = srcFolder.map { Paths.join($0.realPath, srcName) } ?? Paths.canonicalItem(from)
         let found = srcFolder.map { FileOps.identity(in: $0, srcName) } ?? FileIdentity.of(from)
         guard let current = found, current.isSameItem(expected) else {
@@ -277,6 +302,49 @@ struct Mover {
                 throw FileOps.Failure("\(from) is not in the Trash; it was left alone.")
             }
         }
+        return Source(folder: srcFolder, name: srcName, real: srcReal, identity: current)
+    }
+
+    private func checkDestination(_ to: String, real dstReal: String, source: Source) throws {
+        guard gate.isGranted(canonical: dstReal), !ProtectedPaths.isProtectedDestination(dstReal) else {
+            throw FileOps.Failure("\(to) is outside the added folders or protected.")
+        }
+        if source.identity.isDirectory, Paths.isInside(dstReal, source.real) {
+            throw FileOps.Failure("A folder cannot be moved into itself.")
+        }
+    }
+
+    /// An item already at the destination is refused unless it is the source itself under another spelling.
+    private func checkOccupant(_ existing: FileIdentity, at to: String, real dstReal: String, source: Source) throws {
+        guard existing.isSameItem(source.identity), Paths.sameKey(source.real, dstReal) else {
+            throw FileOps.Failure("\(to) already exists, and nothing is ever overwritten.")
+        }
+        if !Paths.sameBytes(source.real, dstReal), source.folder == nil {
+            throw FileOps.Failure("\(to) already exists, and nothing is ever overwritten.")
+        }
+    }
+
+    /// Read-only: every check `move` makes before it changes anything, with the same reasons, creating no
+    /// folder. Undo runs it before acting and the undo preview runs it alone, so both give the same answer
+    /// at the same moment (S17.1a). `move` still checks again at the syscall.
+    func preflight(from: String, to: String, expected: FileIdentity, source rule: SourceRule) throws {
+        let from = Paths.standardized(from), to = Paths.standardized(to)
+        let source = try checkedSource(from, expected: expected, rule: rule)
+        let (parentReal, parent) = try FileOps.resolveFolder(Paths.parent(to), gate: gate)
+        let dstName = Paths.lastComponent(to)
+        let dstReal = Paths.join(parentReal, dstName)
+        try checkDestination(to, real: dstReal, source: source)
+        if let parent, let existing = FileOps.identity(in: parent, dstName) {
+            try checkOccupant(existing, at: to, real: dstReal, source: source)
+        }
+    }
+
+    @discardableResult
+    func move(from: String, to: String, expected: FileIdentity, source rule: SourceRule) async throws -> String? {
+        let checkSource = rule == .granted
+        let from = Paths.standardized(from), to = Paths.standardized(to)
+        let source = try checkedSource(from, expected: expected, rule: rule)
+        let srcFolder = source.folder, srcName = source.name, srcReal = source.real, current = source.identity
         /// Re-checked after every journal write, right before the syscall it guards: the journal write can
         /// block (another connection holds the lock), and meanwhile the source may be swapped or its folder
         /// removed from the added folders.
@@ -303,17 +371,10 @@ struct Mover {
         for (path, id) in created { try await onCreatedFolder(path, id) }
         let dstName = Paths.lastComponent(to)
         let dstReal = Paths.join(dstFolder.realPath, dstName)
-        guard gate.isGranted(canonical: dstReal), !ProtectedPaths.isProtectedDestination(dstReal) else {
-            throw FileOps.Failure("\(to) is outside the added folders or protected.")
-        }
-        if current.isDirectory, Paths.isInside(dstReal, srcReal) {
-            throw FileOps.Failure("A folder cannot be moved into itself.")
-        }
+        try checkDestination(to, real: dstReal, source: source)
 
         if let existing = FileOps.identity(in: dstFolder, dstName) {
-            guard existing.isSameItem(current), Paths.sameKey(srcReal, dstReal) else {
-                throw FileOps.Failure("\(to) already exists, and nothing is ever overwritten.")
-            }
+            try checkOccupant(existing, at: to, real: dstReal, source: source)
             if Paths.sameBytes(srcReal, dstReal) { return nil }
             guard let srcFolder else { throw FileOps.Failure("\(to) already exists, and nothing is ever overwritten.") }
             // Same file under another case or normalization: two steps through a temporary name.

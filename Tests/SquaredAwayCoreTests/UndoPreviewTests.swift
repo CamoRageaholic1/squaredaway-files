@@ -1,0 +1,107 @@
+import Foundation
+import Testing
+@testable import SquaredAwayCore
+
+/// S17.1a: the undo preview says what undo would do right now, from the journal, without changing anything.
+@Suite(.serialized) struct UndoPreviewTests {
+    /// Every item under the fixture, by relative path, with its inode: a preview must leave this exactly as it was.
+    private func tree(_ d: TempDir) -> [String: UInt64] {
+        var out: [String: UInt64] = [:]
+        for rel in FileManager.default.enumerator(atPath: d.path)?.allObjects as? [String] ?? [] {
+            var st = stat()
+            if lstat(d.p(rel), &st) == 0 { out[rel] = UInt64(st.st_ino) }
+        }
+        return out
+    }
+
+    private func reasons(_ report: UndoReport) -> [UUID: String] {
+        Dictionary(uniqueKeysWithValues: report.skipped.map { ($0.id, $0.message ?? "") })
+    }
+
+    @Test func previewListsTheStoredStepsInUndoOrderAndAgreesWithUndo() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        for n in ["a", "b", "c", "d"] { try d.file(n, n) }
+        let run = try await r.run([
+            .rename(from: d.at("a"), to: d.at("a2")),    // comes back
+            .rename(from: d.at("b"), to: d.at("b2")),    // its old place is taken again
+            .move(from: d.at("c"), to: d.at("Sub/c")),   // the user moves it on
+            .rename(from: d.at("d"), to: d.at("d2")),    // another file now sits where it went
+        ])
+        try d.file("b", "new b")
+        try FileManager.default.moveItem(atPath: d.p("Sub/c"), toPath: d.p("c-elsewhere"))
+        try FileManager.default.removeItem(atPath: d.p("d2")); try d.file("d2", "other")
+
+        let preview = try await r.undoer.undoPreview(for: run)
+        #expect(preview.runID == run.id)
+        #expect(preview.entries.map(\.id) == run.entries.reversed().map(\.id))
+        #expect(Set(preview.blocked.keys) == Set(run.entries[1...].map(\.id)))
+        #expect(preview.blocked.values.allSatisfy { !$0.isEmpty })
+
+        let report = try await r.undoer.undo(run)
+        #expect(report.restored == preview.entries.count - preview.blocked.count)
+        #expect(reasons(report) == preview.blocked)
+        #expect(d.read("a") == "a" && d.read("b") == "new b" && d.read("d2") == "other")
+    }
+
+    @Test func aRemovedFolderBlocksEveryStepAndUndoSkipsTheSame() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        try d.file("a"); try d.file("b")
+        let run = try await r.run([.rename(from: d.at("a"), to: d.at("a2")), .rename(from: d.at("b"), to: d.at("b2"))])
+        // The same journal, read by an engine to which the folder is no longer added.
+        let removed = try Rig(d, support: r.support, grants: [])
+        let preview = try await removed.undoer.undoPreview(for: run)
+        #expect(preview.entries.count == 2 && preview.blocked.count == 2)
+        let report = try await removed.undoer.undo(run)
+        #expect(report.restored == 0)
+        #expect(reasons(report) == preview.blocked)
+        #expect(d.exists("a2") && d.exists("b2"))
+    }
+
+    @Test func previewWritesNothingTakesNoLockAndIgnoresTheCallersCopy() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        try d.file("a"); try d.file("b")
+        let run = try await r.run([.rename(from: d.at("a"), to: d.at("a2")), .move(from: d.at("b"), to: d.at("New/b"))])
+        let journal = Paths.join(Paths.canonicalFolder(r.log.folder.path), "operations.sqlite")
+        func bytes() -> [Data?] { [journal, journal + "-wal"].map { FileManager.default.contents(atPath: $0) } }
+        let before = (bytes(), tree(d))
+
+        // A run in progress elsewhere holds the lease: the preview does not need it.
+        let lease = try MutationLease.acquire(in: r.log.folder)
+        var forged = run
+        forged.entries = [forged.entries[0]]
+        forged.entries[0].fromPath = "/etc/hosts"
+        let preview = try await r.undoer.undoPreview(for: forged)
+        lease.release()
+
+        #expect(preview.entries.map(\.id) == run.entries.reversed().map(\.id))
+        #expect(preview.entries.map(\.fromPath) == run.entries.reversed().map(\.fromPath))
+        #expect(preview.blocked.isEmpty)
+        #expect(bytes() == before.0)
+        #expect(tree(d) == before.1)
+    }
+
+    @Test func aTrashedItemPreviewsAsRestorableAndAFinishedUndoLeavesNothing() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        try d.file("t", "T")
+        let run = try await r.run([.trash(url: d.at("t"))])
+        let preview = try await r.undoer.undoPreview(for: run)
+        #expect(preview.entries.count == 1 && preview.blocked.isEmpty)
+        let report = try await r.undoer.undo(run)
+        #expect(report.restored == 1 && d.read("t") == "T")
+        let after = try await r.undoer.undoPreview(for: run)
+        #expect(after.entries.isEmpty && after.blocked.isEmpty)
+    }
+
+    @Test func anUnknownRunIsNotFound() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        try d.file("a")
+        var run = try await r.run([.rename(from: d.at("a"), to: d.at("a2"))])
+        run.id = UUID()
+        await #expect(throws: SquaredAwayError.self) { try await r.undoer.undoPreview(for: run) }
+    }
+}
