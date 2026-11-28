@@ -75,6 +75,43 @@ struct FuzzTests {
         }
     }
 
+    // Property: APPLYING a hostile plan never changes anything outside the granted root (SEC-044 class).
+    // The root's parent is the fixture's own base folder, inside the jail, so an escape is seen, not suffered.
+    // Nothing is undone here, so nothing is ever sent to the Trash.
+    @Test(.timeLimit(.minutes(20)))
+    func fuzzApplyNeverChangesAnythingOutsideTheRoot() async throws {
+        let seed = fuzzSeed(); var g = FuzzGen(seed: seed)
+        let cases = Env.int("ARBOR_SEC_FUZZ_CASES", 150)
+        print("fuzz seed \(seed) (hostile apply, \(cases) cases)")
+        for c in 0..<cases {
+            let f = try SecFixture("fuzzescape"); let e = try await f.live()
+            var names: [String] = []
+            for _ in 0..<g.int(1...4) {
+                let name = g.fileName()
+                if (try? f.file(name, "fuzz")) != nil { names.append(name) }
+            }
+            if g.chance(0.5) { try? f.dir(g.fileName()) }
+            let before = try HiddenDotDotTests.outsideRoot(f)
+            let hostile = g.template(tokens: g.chance(0.5) ? FuzzGen.renameTokens : FuzzGen.moveTokens)
+            // Half through a rule (the imported-rule-set attacker), half as a manual operation on the first file.
+            do {
+                let preview: Plan
+                if g.chance(0.5) || names.isEmpty {
+                    let action: RuleAction = g.chance(0.5) ? .rename(template: hostile) : .move(toFolder: hostile)
+                    preview = try await f.plan(e, action, [.isKind(.file)])
+                } else {
+                    let source = f.root.appendingPathComponent(names[0])
+                    let target = URL(fileURLWithPath: f.root.path + "/" + hostile)
+                    preview = try await e.planner.plan(manual: [g.chance(0.5) ? .rename(from: source, to: target) : .move(from: source, to: target)],
+                                                       roots: [f.root])
+                }
+                _ = try? await e.applier.apply(preview, progress: { _ in })
+            } catch { /* refusing is fine */ }
+            let diff = snapshotDiff(before, try HiddenDotDotTests.outsideRoot(f))
+            #expect(diff.isEmpty, "seed \(seed) case \(c): template \(hostile.debugDescription) names \(names.map(\.debugDescription)) changed something OUTSIDE the root: \(diff)")
+        }
+    }
+
     // Property: apply then undo restores every pre-existing item exactly: name, bytes, xattrs (tags), mtime.
     @Test(.timeLimit(.minutes(20)))
     func fuzzApplyThenUndoRestoresTree() async throws {
