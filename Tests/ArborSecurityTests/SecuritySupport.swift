@@ -282,7 +282,10 @@ func canonicalDestination(_ url: URL) -> String? {
     return tail.isEmpty ? head : head + "/" + tail.joined(separator: "/")
 }
 
-func isInside(_ path: String, _ rootPath: String) -> Bool { path.hasPrefix(rootPath + "/") }
+/// Byte-wise, on purpose. String.hasPrefix compares grapheme clusters: "/root/" + a name that starts with a
+/// combining mark does NOT "have the prefix" "/root/", because the slash and the mark form one character.
+/// (This helper had that bug until the fuzzer hit a file named U+1A18…; the engine's Paths.isInside has it too: SEC-040.)
+func isInside(_ path: String, _ rootPath: String) -> Bool { path.utf8.starts(with: (rootPath + "/").utf8) }
 
 func opSource(_ op: PlanItem.Op) -> URL {
     switch op {

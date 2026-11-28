@@ -124,6 +124,16 @@ struct SourceSurfaceTests {
         #expect(hits.isEmpty, "replace-capable move calls (use renamex_np with RENAME_EXCL):\n\(listing(hits))")
     }
 
+    // SEC-040: "inside" must be decided on bytes. String.hasPrefix / hasSuffix compare grapheme clusters, so a name
+    // that starts with a combining mark fuses with the "/" before it and the prefix test is false.
+    // A line that only inspects a single NAME (not a path) can opt out with `arbor:name-check-ok`.
+    @Test func pathContainmentIsByteWise() {
+        let pathFiles: Set<String> = ["Paths.swift", "ProtectedPaths.swift", "SafetyGate.swift", "FileOps.swift"]
+        let hits = scan(Self.coreSources.filter { pathFiles.contains($0.lastPathComponent) },
+                        ["\\.hasPrefix\\(", "\\.hasSuffix\\("], marker: "arbor:name-check-ok")
+        #expect(hits.isEmpty, "grapheme-based prefix/suffix tests on paths (use the utf8 view):\n\(listing(hits))")
+    }
+
     // SQL (SEC-033 guard): no string-built SQL, no extension loading, no SQLITE_STATIC on temporary strings.
     @Test func sqlIsParameterized() {
         let sqlShape = "\"[^\"]*\\b(SELECT\\s|INSERT\\s|UPDATE\\s|DELETE\\s|REPLACE\\s|CREATE\\s+(TABLE|INDEX)|DROP\\s|ALTER\\s|PRAGMA\\s|ATTACH\\s)[^\"]*\\\\\\("

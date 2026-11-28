@@ -87,7 +87,7 @@ enum TrashVolume {
 }
 
 /// Source root on the test-owned volume plus a second granted root on a per-test destination image.
-private func twoVolumeFixture(_ label: String, megabytes: Int = 64) async throws -> (SecFixture, DiskImage, URL, ArborEngine) {
+func twoVolumeFixture(_ label: String, megabytes: Int = 64) async throws -> (SecFixture, DiskImage, URL, ArborEngine) {
     let source = try #require(TrashVolume.shared)
     let f = try SecFixture(label, on: source)
     // The destination image lives on the boot volume, inside the jail's temp root, next to (not inside) the fixture.

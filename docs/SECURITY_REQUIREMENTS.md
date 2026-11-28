@@ -16,7 +16,11 @@ see `PlatformHazardTests`. Contract text in `API.swift` wins where this is silen
 - **SR-B1** Compare locations by identity, not text: `(st_dev, st_ino)` from `lstat`/`fstat`. Text comparison is
   allowed only on `realpath` output with byte-exact (`utf8`) equality, plus the case/normalization key for
   collision and guard checks (as `Paths.key` does). Never `hasPrefix(root)` without the trailing `/`.
-  **Check:** `rootPrefixSiblingIsOutside`, `protectedPathSpellingsAreBlocked`, `hazardPathStringsAreNotIdentities`.
+  And never `String.hasPrefix` / `hasSuffix` on a path at all (added 2026-11-28, SEC-040): Swift compares
+  grapheme clusters, so `"/a/b/\u{0301}x".hasPrefix("/a/b/")` is false. Compare the `utf8` views:
+  `path.utf8.starts(with: (folder + "/").utf8)`, after applying the same key to both sides.
+  **Check:** `rootPrefixSiblingIsOutside`, `protectedPathSpellingsAreBlocked`, `hazardPathStringsAreNotIdentities`,
+  `CombiningMarkEngineTests.*`, `pathContainmentIsByteWise`.
 - **SR-B2** Every path handed to a mutating syscall is the canonical (`realpath` of the parent + final name) spelling,
   and the syscall carries a no-follow-anywhere flag: `RENAME_NOFOLLOW_ANY` on `renamex_np`, `O_NOFOLLOW_ANY` on `open`.
   The kernel then refuses (`ELOOP`) if any component became a symlink after the check. Note `/var` and `/tmp` are
@@ -61,8 +65,13 @@ see `PlatformHazardTests`. Contract text in `API.swift` wins where this is silen
 - **SR-D2** Create the database file first with `open(O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)`, so SQLite's
   `-wal` and `-shm` inherit 0600. Open with `sqlite3_open_v2(path, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW | SQLITE_OPEN_FULLMUTEX)`.
   **Check:** `supportDirectoryAndLogArePrivate`.
-- **SR-D3** On every open, in order: `sqlite3_db_config(SQLITE_DBCONFIG_DEFENSIVE, 1)`, `SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION 0`,
-  `SQLITE_DBCONFIG_TRUSTED_SCHEMA 0`; `sqlite3_busy_timeout(5000)`; `PRAGMA journal_mode=WAL` (check the returned
+- **SR-D3** (amended 2026-11-28) On every open, in order: `PRAGMA trusted_schema=OFF`; never enable extension loading
+  (it is off unless `sqlite3_enable_load_extension` is called; the tripwire flags any `load_extension`). The
+  `sqlite3_db_config(SQLITE_DBCONFIG_DEFENSIVE …)` call first written here is WAIVED: `sqlite3_db_config` is
+  C-variadic, Swift cannot call it, and a C shim would break "plain swiftc, no extra targets". What DEFENSIVE would
+  add (refusing writes to shadow tables and schema edits through SQL) is covered by the engine never running
+  caller-supplied SQL (SR-D6) plus the file being 0600 in a 0700 folder. Then:
+  `sqlite3_busy_timeout(5000)`; `PRAGMA journal_mode=WAL` (check the returned
   value is `wal`); `PRAGMA synchronous=FULL`; `PRAGMA fullfsync=ON`; `PRAGMA checkpoint_fullfsync=ON` (on macOS plain
   `fsync` does not flush the drive cache; without these two a power cut can lose a "durable" intent);
   `PRAGMA foreign_keys=ON`; `PRAGMA cell_size_check=ON`. **Check:** `logIsDurableAndVersioned` + source inspection.
