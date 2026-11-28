@@ -128,3 +128,63 @@ All ordinary fixtures live under unique `ArborSafety-*` temporary directories. C
 2. Replace the review risks above with confirmed implementation findings and exact file/line evidence, ranked by actual severity.
 3. Audit every filesystem mutation, no-overwrite race, grant/protected-path check, journal boundary, recursive traversal, regex call, network reference and dependency declaration.
 4. Resolve the explicit coverage gaps before claiming all ten safety invariants are cleared.
+
+## Brief 2 — app-layer preview audit (read-only source review)
+
+Scope: release-reachable event paths in `Sources/Arbor/`. The current `EngineFactory.make` still returns the in-memory mock (`AppInfo.swift:53`); these findings are integration blockers before switching to live, not reports of observed loss of real files. No app source was edited. The findings below are source-confirmed; deterministic model probes are being added separately where feasible.
+
+| UI entry point | Trace to engine | Preview / concurrency verdict |
+| --- | --- | --- |
+| Toolbar Preview / Organize > Preview Rules / cmd-R | `ContentView.swift:41`, `ArborApp.swift:69` → `AppModel.previewActiveRuleSet:242` → `planner.plan:250` → `present:284` → `ContentView` plan sheet at :20 | Rule preview is visible before apply. Captures set/root before awaiting; only this entry point reserves `isPlanning`. Pending planning is not part of `isBusy` (AS-004). |
+| Apply button / Return in preview | `PlanSheet.swift:87` → `AppModel.apply:293` → `applier.apply:299` | Requires on-screen flag, preview phase and applicable count. Phase switches synchronously before launching Task, so ordinary double-click/repeated Apply cannot start two applies from the same session. No freshness check (AS-003). |
+| Drag/drop inside tree | `TreeController.validateDrop:301` → `acceptDrop:318` → `onDropMove` → `AppModel.requestMove:270` → `ManualPlanBuilder.move:22` → `present` | Visible preview exists; does **not** call engine planner. Drop validation restricts drag source and ancestry, but app-side path checks are not engine authorization. |
+| Inline rename / Return in tree / Organize Rename | `TreeView.keyDown:75`, `ArborApp.swift:74` → `TreeController.beginRename:369`, `endRename:395` → `AppModel.requestRename:260` → `ManualPlanBuilder.rename:15` → `present` | Visible preview exists and field text is reset before callback. Does **not** call engine planner. Whitespace/colon normalization is an app policy, not the filename contract. |
+| cmd-delete / Organize Trash / context-menu Trash | `ArborApp.swift:75`, `TreeView.swift:115` → `AppModel.trashCommand:384` / `requestTrash:275` → `ManualPlanBuilder.trash:31` → `present` | Visible preview exists; text focus routes cmd-delete to text editing. Does **not** call engine planner. Manual Trash deliberately suppresses placeholder blocking (:32); needs an explicit policy decision before live. |
+| Undo Last Run toolbar / Organize menu / cmd-Z outside text | `ContentView.swift:44`, `ArborApp.swift:78` → `AppModel.requestUndoLastRun:329` → `undoer.lastRun:333` → `UndoSheet.confirm:35` → `confirmUndo:351` → `undoer.undo:356` | Uses a separate visible reverse-operation confirmation, appropriately not the forward rule planner. Pending lastRun tasks can overwrite a working confirmation (AS-004). Text cmd-Z routes to the text responder. |
+| Undo This Run on result | `PlanSheet.swift:196` → `AppModel.undoFromResult:346` → `requestUndoLastRun` | Shows confirmation, but looks up the latest run rather than passing the displayed run ID (AS-006). |
+| Double click tree / Space Quick Look | `TreeView.swift:82` / :73 → `toggleQuickLook:128` | Does not apply a plan. Quick Look uses cached placeholder/link metadata (:123); a file evicted/replaced after scanning is a remaining read-safety check for live integration. |
+| Second main window | `ArborApp.swift:10` uses `Window`, not `WindowGroup`; `AppDelegate.model` is shared at :24 | No ordinary second independent main-window model path found. Multiple processes/engine instances still require the proposed engine mutation gate. |
+
+Blocked items remain visible (red, struck-through, explicit Skipped label: `PlanSheet.swift:104,123`), and the all-blocked/no-change count disables Apply. Mixed plans pass all entries, including blockers, to the engine; the engine must honor them and recompute new blockers. `UndoSheet.swift:60` shows restored/skipped counts and lists every skipped entry with its message (:78); it does not hide partial undo behind a success-only message.
+
+No release user-file rename/move/Trash/delete call bypassing the engine was found in the app-source mutation search. The mock rule-store JSON export writes through its engine API using `.withoutOverwriting` (`MockEngine.swift:327`) after an explicit save panel; this is configuration export, not file organization. DEBUG-only screenshot writes in `Debug/DemoDriver.swift` are outside the release path and belong to Mythos's existing C-001 verification. Root bookmarks, rule saves and UserDefaults are configuration state and should be explicitly distinguished from invariant 1's organized-file mutation promise.
+
+### AS-003 — High: Apply remains enabled for stale previews
+
+**Evidence:** `PlanSheet.swift:91` disables Apply only when the sheet is not on screen or the applicable count is zero. `AppModel.swift:294` checks visibility/phase/count, then passes the captured plan straight to `applier.apply:299`. `TreeController.swift:95` refreshes tree generations but does not invalidate `planSession`; no file-change observation or source-version comparison is connected to the preview. A stale selected `FileNode` is also used for manual planning.
+
+**Reproduction:** Preview a rename/Trash operation, then replace its source or occupy its destination using another process while the sheet remains open. The app still offers Apply with the original counts and no stale warning. Current mock prevents real-file changes; whether live apply refuses the new object depends on the outstanding P0 API proposals.
+
+**Fix for sonnet:** Bind the visible preview to engine-issued source revisions/grants. Mark it stale and disable Apply when known tree/grant/scope changes occur; offer a fresh preview rather than silently updating operations under an already approved sheet. Require authoritative engine revalidation at apply regardless of UI observation. Test source replacement, newly occupied destination, root removal and changed selected scope.
+
+### AS-004 — High: pending async UI requests can replace a working undo session or overlap sheets
+
+**Evidence:** `AppModel.isBusy:97` excludes `isPlanning` and pending last-run/manual requests. `requestUndoLastRun:330` checks busy **before** launching a Task; each task awaits `lastRun` then unconditionally assigns `undoSession:338`. `confirmUndo:351` only checks the current session phase. `present:285` checks only `planSession`, not undo/editor or a request generation. Manual entry points likewise do not reserve pending state before awaiting.
+
+**Adversarial schedule:** Issue two Undo Last Run requests before either `lastRun` returns. First response creates the confirmation; confirm it, entering `.working`. The second response then replaces that working session with a new `.confirm`, making another confirm possible while undo is already in flight. Separately, start rule planning, request undo while it awaits, then complete both: both `planSession` and `undoSession` can be non-nil. No second window is required; menu/key repetition suffices for the pending-request race. This does not assert that normal double-clicking Apply bypasses its synchronous phase guard.
+
+**Fix for sonnet:** Reserve a single action state synchronously before any await; include planning/manual/last-run lookup in busy. Give requests and sessions generation IDs, discard outdated completions, require the intended session ID when applying/confirming, and never replace a working session. Disable conflicting menu commands as well as buttons. Engine-side serialization remains required independently.
+
+### AS-005 — High: quitting releases access and terminates without waiting for active mutation work
+
+**Evidence:** `AppModel.shutdown:114` calls `applyTask?.cancel()` then immediately `roots.stopAccessingAll()`, without awaiting `applyTask.value`. Undo tasks at :354 are not retained at all. `ArborApp.applicationShouldTerminate:43` approves termination as soon as that shutdown returns.
+
+**Impact:** Cancel is cooperative. A live copy, Trash move, journal checkpoint or undo can still be running when scoped access is revoked and the process exits. This converts an ordinary user Quit into an avoidable recovery/crash boundary, and makes the UI cancellation claim stronger than its actual coordination.
+
+**Fix for sonnet:** Retain both mutation tasks; request cancellation, await their safe completion/checkpoint, then stop scoped access and approve termination. Keep the app alive with a stopping state while the engine reaches a safe boundary; if forced quit is offered, disclose that recovery is required. Do not invent a timeout that implies cancellation finished.
+
+### AS-006 — Medium: “Undo This Run” resolves a different run by recency
+
+**Evidence:** `PlanSheet.swift:196` displays Undo This Run for `run`, but passes no run identity. `AppModel.undoFromResult:346` closes that result and calls `requestUndoLastRun`, which reloads whichever run is now most recent.
+
+**Impact:** With another engine/process or a delayed competing run, the action offers to reverse different work. The subsequent confirmation does show the loaded run, so this is a wrong-target handoff rather than silent undo without confirmation.
+
+**Fix for sonnet:** Pass the displayed `OperationRun.id` (or the immutable displayed run) into the undo-request method and load/validate that exact persisted run. Keep Undo Last Run as a separate recency-based action.
+
+### AS-007 — High before live integration: manual previews use a second, weaker path policy
+
+**Evidence:** `ManualPlanBuilder.swift:64` checks grants with lexical `standardizedFileURL` and `hasPrefix`; :50 checks collisions/protection without canonical parent identity; rename never runs the destination grant check used by move. :32 skips placeholder checking for Trash. `AppModel.swift:258` creates this app builder instead of using `engine.planner`.
+
+**Impact:** A folder replaced by a symlink can produce an apparently safe manual move preview whose destination resolves outside the grant. Fixing core `ProtectedPaths` does not fix this separately compiled app `ProtectedPaths` helper in `Mocks/MockEngine.swift:339`. The visible preview exists, but its blockers can disagree with the rule planner and the eventual live applier. No current real-file mutation is claimed.
+
+**Fix for sonnet/Friday:** Accept the existing manual-planning API proposal; route rename/drop/Trash through it, preserve fresh identity evidence, and retire app-owned safety decisions. Until then keep real manual mutations disabled or require live apply to reject unissued plans. Explicitly decide the placeholder Trash policy instead of bypassing the common blocker implicitly.

@@ -29,12 +29,12 @@ SwiftPM does NOT work on this Mac: the Command Line Tools `swift build` fails to
 1. Nothing changes on disk without a preview that the user applied. The planner never writes.
 2. Never delete. The only removal is moving to the Trash (`FileManager.trashItem`).
 3. Never overwrite. If the destination exists the item is blocked, not replaced.
-4. Moves use `FileManager` move on the same volume; cross-volume is flagged and handled as copy-verify-then-trash-source, never copy-then-delete.
+4. Same-volume moves, and both steps of a case-only rename, use the kernel rename with atomic no-overwrite (`renamex_np` with `RENAME_EXCL`): same inode, tags and comments kept, no check-then-act window. Cross-volume is flagged and handled as copy, verify, then trash the source; never copy-then-delete.
 5. Case-only renames go through a temporary name (two-step).
 6. Packages are single items. Symlinks are never followed. iCloud placeholders are never read.
 7. The intent is written to the operation log before the first change. Undo reverses in reverse order and never overwrites.
 8. Protected paths (`/`, `/System`, `/Library`, `/Applications`, `/usr`, `/bin`, `/private`, the home folder itself, `~/Library`) can never be a source or destination.
-9. Offline, no telemetry, no network code at all. The operation log stores paths only.
+9. Offline, no telemetry, no network code at all. The journal stores paths and the minimum identity, operation and recovery metadata, never the contents of user files.
 10. No third-party dependencies.
 
 ## Git
@@ -55,3 +55,11 @@ Nobody outside this team downloads Arbor until it is tried and true. Open source
 - No release artifacts anywhere: no tagged release, no downloadable .app, .dmg or .zip, no Homebrew cask or tap, no package registry.
 - Launch material in `docs/launch/` is draft only. Nothing is posted, announced or submitted.
 - "Tried and true" means at least: every safety and security finding closed or accepted in writing by the owner, all three test suites green, and the owner has run it on his own real folders for a stretch and is satisfied. The owner decides when that bar is met, not the team.
+
+## Ownership additions (2026-11-27)
+- sonnet also owns `Sources/ArborCore/RootAccess.swift`, `Sources/ArborCore/RuleSetStore.swift` and their two test files in `Tests/ArborCoreTests/`. Opus reviews them.
+- astra also owns `docs/SAFETY_COVERAGE.md` and `scripts/check.sh`.
+- mythos also owns `docs/SECURITY_REQUIREMENTS.md`.
+- grok also owns `docs/research/**`, `docs/launch/**`, `docs/examples/**`, `docs/USER_GUIDE.md`, `docs/FAQ.md`, `docs/TROUBLESHOOTING.md`, `docs/UX_COPY_REVIEW.md`.
+- chief owns `docs/BACKLOG.md` and `Sources/ArborCore/APIShim.swift` (temporary).
+- Work queue and the no-idle rule: `docs/BACKLOG.md`.

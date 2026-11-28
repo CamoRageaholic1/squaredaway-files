@@ -60,8 +60,9 @@ public protocol TreeScanning: Sendable {
     /// ONE level of children, lazily. Applies the ignore list (.DS_Store, ._*, Time Machine folders),
     /// marks packages, does not follow symlinks, prefetches resource keys in one pass.
     func children(of folder: URL) async throws -> [FileNode]
-    /// Recursive size + count, streamed. Cancellable by cancelling the consuming task. Skips packages' insides? No:
-    /// packages count as one item with their on-disk size; their insides are not enumerated.
+    /// Recursive size + count, streamed. Cancellable by cancelling the consuming task.
+    /// A package counts as ONE item. The walk never enters it; its size is the allocated bytes of its interior,
+    /// read from metadata only (never opened, listed into the tree, or followed). Ordinary files count byte length.
     func summarize(_ folder: URL) -> AsyncThrowingStream<FolderSummary, Error>
 }
 
@@ -118,6 +119,22 @@ public struct RuleSet: Identifiable, Codable, Hashable, Sendable {
 
 // MARK: - Plan (dry run)
 
+/// Identity of a file at preview time. Evidence the engine re-checks at apply time, never authority by itself.
+/// Cheap metadata only: it is not a content hash and does not freeze a folder's descendants.
+public struct FileSnapshot: Codable, Hashable, Sendable {
+    public let device: Int64
+    public let fileID: UInt64
+    public let size: Int64
+    public let modifiedNanoseconds: Int64
+    public let changedNanoseconds: Int64
+    public let kind: FileNode.Kind
+    public init(device: Int64, fileID: UInt64, size: Int64, modifiedNanoseconds: Int64,
+                changedNanoseconds: Int64, kind: FileNode.Kind) {
+        self.device = device; self.fileID = fileID; self.size = size
+        self.modifiedNanoseconds = modifiedNanoseconds; self.changedNanoseconds = changedNanoseconds; self.kind = kind
+    }
+}
+
 public struct PlanItem: Identifiable, Hashable, Sendable {
     public enum Op: Hashable, Sendable {
         case move(from: URL, to: URL)
@@ -134,14 +151,17 @@ public struct PlanItem: Identifiable, Hashable, Sendable {
         case protectedPath                    // system / home-root guard list
         case iCloudNotDownloaded
         case sourceMissing
+        case sourceChanged                    // the file at the source is not the one that was previewed
+        case invalidPlan                      // plan not issued by this engine, edited, already used, or expired
         // warnings
         case caseOnlyRename                   // needs the two-step rename
-        case crossVolume                      // copy-then-delete semantics, slow, can fail halfway
+        case crossVolume                      // copy, verify, then trash the source: slow, can fail halfway
         case noChange
         public var isBlocking: Bool {
             switch self {
             case .destinationExists, .destinationInsideSource, .outsideGrantedRoot,
-                 .protectedPath, .iCloudNotDownloaded, .sourceMissing: return true
+                 .protectedPath, .iCloudNotDownloaded, .sourceMissing,
+                 .sourceChanged, .invalidPlan: return true
             case .caseOnlyRename, .crossVolume, .noChange: return false
             }
         }
@@ -151,9 +171,13 @@ public struct PlanItem: Identifiable, Hashable, Sendable {
     public var ruleName: String
     public var op: Op
     public var issues: [Issue]
+    /// What the planner saw at the source. nil never authorizes a move, rename or trash.
+    public var expectedSource: FileSnapshot?
     public var isBlocked: Bool { issues.contains(where: \.isBlocking) }
-    public init(id: UUID = UUID(), ruleID: UUID, ruleName: String, op: Op, issues: [Issue] = []) {
+    public init(id: UUID = UUID(), ruleID: UUID, ruleName: String, op: Op, issues: [Issue] = [],
+                expectedSource: FileSnapshot? = nil) {
         self.id = id; self.ruleID = ruleID; self.ruleName = ruleName; self.op = op; self.issues = issues
+        self.expectedSource = expectedSource
     }
 }
 
@@ -171,6 +195,10 @@ public protocol RulePlanning: Sendable {
     /// PURE with respect to the file system: reads metadata, writes nothing, ever.
     /// Resolves conflicts between rules (first match wins) and between items (two files to one destination).
     func plan(ruleSet: RuleSet, roots: [URL]) async throws -> Plan
+    /// Same checks, same authority, for operations the user asked for directly (inline rename, drag and drop,
+    /// Move to Trash). Pure like the rule planner. Items carry a fixed manual ruleID and a ruleName of
+    /// "Rename", "Move" or "Move to Trash". The app must not keep its own safety policy for these.
+    func plan(manual ops: [PlanItem.Op], roots: [URL]) async throws -> Plan
 }
 
 // MARK: - Apply and undo
@@ -185,7 +213,8 @@ public struct ApplyProgress: Sendable {
 }
 
 public struct OperationEntry: Identifiable, Codable, Hashable, Sendable {
-    public enum Outcome: String, Codable, Hashable, Sendable { case done, skipped, failed, undone }
+    /// `pending`: intent logged, not finished. `needsRecovery`: the engine cannot prove what state the file is in.
+    public enum Outcome: String, Codable, Hashable, Sendable { case done, skipped, failed, undone, pending, needsRecovery }
     public var id: UUID
     public var kind: String                // "move" | "rename" | "addTag" | "trash"
     public var fromPath: String
@@ -193,12 +222,22 @@ public struct OperationEntry: Identifiable, Codable, Hashable, Sendable {
     public var tag: String?
     public var outcome: Outcome
     public var message: String?
+    /// Identity of the object the operation left behind, so undo restores that file and not a later replacement.
+    public var resultIdentity: FileSnapshot?
+    /// Cross-volume moves: where the ORIGINAL went in the Trash (distinct from `toPath`, the verified copy).
+    public var sourceTrashPath: String?
+    /// addTag: whether the tag was already there. nil (old records) means undo must not remove the tag.
+    public var tagWasPresent: Bool?
     public init(id: UUID = UUID(), kind: String, fromPath: String, toPath: String? = nil,
-                tag: String? = nil, outcome: Outcome, message: String? = nil) {
+                tag: String? = nil, outcome: Outcome, message: String? = nil,
+                resultIdentity: FileSnapshot? = nil, sourceTrashPath: String? = nil, tagWasPresent: Bool? = nil) {
         self.id = id; self.kind = kind; self.fromPath = fromPath; self.toPath = toPath
         self.tag = tag; self.outcome = outcome; self.message = message
+        self.resultIdentity = resultIdentity; self.sourceTrashPath = sourceTrashPath; self.tagWasPresent = tagWasPresent
     }
 }
+
+public enum RunCompletion: String, Codable, Hashable, Sendable { case completed, cancelled, needsRecovery }
 
 public struct OperationRun: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
@@ -206,10 +245,12 @@ public struct OperationRun: Identifiable, Codable, Hashable, Sendable {
     public var ruleSetName: String
     public var entries: [OperationEntry]
     public var isUndone: Bool
+    /// A cancelled run is still returned (never thrown away) so the UI can show and undo the finished part.
+    public var completion: RunCompletion
     public init(id: UUID = UUID(), date: Date = Date(), ruleSetName: String,
-                entries: [OperationEntry], isUndone: Bool = false) {
+                entries: [OperationEntry], isUndone: Bool = false, completion: RunCompletion = .completed) {
         self.id = id; self.date = date; self.ruleSetName = ruleSetName
-        self.entries = entries; self.isUndone = isUndone
+        self.entries = entries; self.isUndone = isUndone; self.completion = completion
     }
 }
 
@@ -220,9 +261,25 @@ public struct UndoReport: Sendable {
 }
 
 public protocol PlanApplying: Sendable {
-    /// Writes the intent to the operation log BEFORE touching the disk, uses FileManager moves only
-    /// (keeps tags and comments), never deletes (Trash only), skips blocked items, never stops the whole run
-    /// on one failure, and returns the finished run.
+    /// NORMATIVE (see docs/CHANGES.md, approved 2026-11-27):
+    /// - Authority: accepts only a plan this engine instance issued, matched by `plan.id` against an engine-owned
+    ///   registry of the exact operations and source snapshots. One use only, including after cancel or partial
+    ///   failure. Unknown, edited or replayed plans are rejected before any change (`invalidPlan`). A new engine
+    ///   instance needs a new preview. `plan.issues`, `plan.roots` and `expectedSource` from the caller are never
+    ///   authority: roots come from current grants.
+    /// - Re-check immediately before EACH change: source identity and existence, canonical parent identity,
+    ///   protected paths, current grants, placeholder status, self/descendant moves, destination absence. Preserve
+    ///   every preview blocker; add new ones; newly unsafe items become skipped/failed entries with a reason.
+    /// - Mutation: intent is durably logged BEFORE the first change. Same-volume moves and both steps of a
+    ///   case-only rename use the kernel rename with atomic no-overwrite (renamex_np RENAME_EXCL): same inode,
+    ///   tags and comments kept. Cross-volume: copy, verify, then TRASH the source. Never delete. Never overwrite.
+    ///   A folder or package move validates the top-level identity only; its contents move with it.
+    /// - One active mutation run (apply or undo) per support directory, across engine instances and processes.
+    ///   A second caller gets an explicit busy error, never a silent queue.
+    /// - Cancellation is checked before each new item; a started step is finished or durably checkpointed. The
+    ///   partial run is RETURNED with `completion == .cancelled`. One item failing never stops the run; losing the
+    ///   ability to log safely does (`needsRecovery`, still discoverable through `recentRuns`).
+    /// - `progress` is notification only and must not be able to re-enter the mutation gate.
     func apply(_ plan: Plan, progress: @escaping @Sendable (ApplyProgress) -> Void) async throws -> OperationRun
 }
 
@@ -230,6 +287,10 @@ public protocol OperationUndoing: Sendable {
     func lastRun() async throws -> OperationRun?
     func recentRuns(limit: Int) async throws -> [OperationRun]
     /// Reverses the run in reverse order. Never overwrites: if the original spot is occupied, the entry is reported as skipped.
+    /// Resolves the engine's own stored run by `run.id`; entries passed in by the caller are never executed.
+    /// Re-checks `resultIdentity` so it never moves a later replacement, never removes a tag that was already there,
+    /// records per-entry undo completion so a run cannot be undone twice, and fails closed (skipped, with a reason)
+    /// on records it cannot prove.
     func undo(_ run: OperationRun) async throws -> UndoReport
 }
 
@@ -246,6 +307,9 @@ public protocol RootAccessing: Sendable {
 
 // MARK: - Rule set import / export (JSON)
 
+/// One bounded validation policy is shared by import, save and plan (limits in the engine's RuleValidationLimits:
+/// import size, JSON depth, rule and condition counts, pattern and template length). Regex matching must be bounded
+/// in time, not just in pattern length. Bad input is rejected whole; nothing partial is saved.
 public protocol RuleSetStoring: Sendable {
     func loadAll() async throws -> [RuleSet]
     func save(_ ruleSet: RuleSet) async throws

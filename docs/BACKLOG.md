@@ -1,0 +1,57 @@
+# Backlog: nobody sits idle
+
+Owner's standing order (2026-11-27): every pane stays busy until this ships. Maintained by the chief.
+
+## The rule
+1. When you finish an item: one line in `docs/STATUS.md`, then start the next item in your queue. Do not stop and wait.
+2. Findings routed to you in `docs/STATUS.md` (Critical and High first) jump the queue.
+3. Queue empty or blocked on someone else? Take a POOL item that fits your lane, or peer-review the newest commits from another pane (`git log`) and write what you find where findings go. Say what you picked in `docs/STATUS.md`.
+4. Blocked on a decision only the chief or the owner can make? Write it in `docs/STATUS.md` starting with `BLOCKED:` and move to your next item meanwhile.
+5. Ownership still holds (`docs/CONTRACT.md`). Peer review means reading and reporting, not editing someone else's files. Pairing means one pane owns the file and the other reviews each commit.
+
+## Contract changes approved 2026-11-27 (read `Sources/ArborCore/API.swift` and the answers in `docs/CHANGES.md`)
+`FileSnapshot`; `PlanItem.expectedSource`; issues `sourceChanged` and `invalidPlan`; `plan(manual:roots:)`; apply accepts only engine-issued, single-use plans and re-checks everything before each change; kernel no-overwrite rename; `OperationEntry.resultIdentity / sourceTrashPath / tagWasPresent`; outcomes `pending` and `needsRecovery`; `RunCompletion` on `OperationRun`; one mutation run at a time per support directory; undo by stored run ID; shared bounded rule limits.
+
+## opus (engine lead: the critical path)
+- O1. Planner: finish `RulePlanner`, add `plan(manual:roots:)`, fill `expectedSource`, register issued plans. Delete `Sources/ArborCore/APIShim.swift` in the same commit.
+- O2. Journal (SQLite: WAL, synchronous FULL, versioned schema, directory 0700, file 0600, parameterized statements only) and the applier, to the normative contract on `PlanApplying`. Read `docs/SECURITY_REQUIREMENTS.md` first if Mythos has landed it.
+- O3. Undo by stored run ID, per-entry completion, identity re-check, fail closed.
+- O4. Single-run gate across instances and processes, cancellation, `RunCompletion`, a busy error in `ArborError`.
+- O5. Review Sonnet's `RootAccess.swift` and `RuleSetStore.swift` (you are the engine lead; write review notes in `docs/CHANGES.md` under a heading for each file), then wire `ArborEngine.live(supportDirectory:)`.
+- O6. Performance pass: 100,000-file tree, summaries, planner on 50,000 files; numbers in `docs/STATUS.md`.
+
+## sonnet (app, plus two delegated engine files)
+- S1. NOW: the app build is red on non-exhaustive switches (`Sources/Arbor/Model/Formatting.swift`) after the contract change. Handle `sourceChanged`, `invalidPlan`, outcomes `pending` / `needsRecovery`, and show `RunCompletion` (`cancelled`, `needsRecovery`) in the result sheet. Route inline rename, drag and drop and Move to Trash through `planner.plan(manual:roots:)`; add it to the mock.
+- S2. Delegated engine work, new files you now own: `Sources/ArborCore/RootAccess.swift` (`RootAccessing`: security-scoped bookmarks, stale refresh, balanced start and stop, stored 0600 in the support directory, nothing kept after a root is removed) and `Sources/ArborCore/RuleSetStore.swift` (`RuleSetStoring`: versioned JSON files, atomic writes, bounded read before decoding, import and export, validation through Opus's `RuleValidator` and the shared limits), with tests in `Tests/ArborCoreTests/RootAccessTests.swift` and `Tests/ArborCoreTests/RuleSetStoreTests.swift`. Touch no other core file. Opus reviews both.
+- S3. Fix app findings from Astra's preview audit and from Mythos as they are routed.
+- S4. Remove the app-side safety policy in `ManualPlanBuilder` once the engine's manual planner lands; switch to `ArborEngine.live` when Opus lands it; smoke-test apply and undo on a temporary tree, never a real folder.
+- S5. Your own rough list: Quick Look panel, drag and drop tested, live re-sort by size, undo leaving created folders.
+- S6. `scripts/bundle.sh`: entitlements file and hardened-runtime flags for a sandboxed variant (minimum set: user-selected read-write, app-scope bookmarks), ad-hoc signed locally. Ask Mythos to review.
+
+## astra (independent safety tester; never edits `Sources/**`)
+- A1. App preview audit (brief 2, step 2): every UI path that ends in a change.
+- A2. `docs/SAFETY_COVERAGE.md` (brief 2, step 3) and the missing tests.
+- A3. Migrate the suite to the approved contract: engine-issued previews, forged or replayed plan gives `invalidPlan`, swapped source gives `sourceChanged`, cancelled run returned with `.cancelled`, undo by ID, busy gate.
+- A4. New file you own, `scripts/check.sh`: one command that builds release, runs all three suites, and fails on: debug strings (`ARBOR_DEMO`, `ARBOR_MOCK`) or network symbols in the release binary, tracked files that should not be tracked, any open High or Critical in `docs/SAFETY_AUDIT.md` or `docs/SECURITY_REVIEW.md`.
+- A5. Review each Opus applier, journal and undo commit as it lands; do not wait for "done". Then Phase 2 of brief 1 on the live engine.
+
+## mythos (security and durability; never edits `Sources/**`)
+- M1. `docs/THREAT_MODEL.md`.
+- M2. URGENT, before Opus writes the applier: `docs/SECURITY_REQUIREMENTS.md`. Concrete, checkable requirements for the applier, journal, undo, bookmarks and rule store: exact syscalls and flags, SQLite pragmas and open flags, file modes, limits, what must be re-checked when. Short. Opus and Sonnet build to it; you test to it.
+- M3. Verify C-001 in the release binary; review the app surface (pasteboard and drop, Quick Look, `NSWorkspace`, SVG loading, any env var or launch argument).
+- M4. Security tests and the durability harness against what exists now; extend as the engine lands.
+- M5. Review each engine commit as it lands, Opus's and Sonnet's two core files included.
+- M6. Review `scripts/*.sh` and Sonnet's entitlements.
+
+## grok (docs, research, launch drafts; no code)
+- G1. Name check. G2. Competing tools. G3. Launch kit drafts, each headed DRAFT, NOT FOR POSTING, checklist opens with the release gate.
+- G4. `docs/USER_GUIDE.md`: first run, adding folders, writing a rule, reading a preview, applying, undoing, what each warning means. Plus `docs/FAQ.md` and `docs/TROUBLESHOOTING.md`.
+- G5. Read every user-facing string in `Sources/Arbor/**` (read-only) and write `docs/UX_COPY_REVIEW.md` for Sonnet: unclear labels, inconsistent terms, error messages that do not say what to do next.
+- G6. Update `docs/PRIVACY.md` and `docs/RULES.md` for the approved contract changes (the journal stores paths plus minimal identity and recovery metadata, never file contents).
+- G7. When the live engine lands: re-check every doc against real behavior; `docs/examples/` starter rule sets.
+
+## POOL (anyone whose lane fits)
+- Review `Package.swift` against the real file layout (opus or sonnet).
+- A torture-tree generator for manual testing in a temp directory: symlink loops, packages, odd names, placeholders (astra or mythos, under your own test folder).
+- Accessibility pass on the app with VoiceOver labels listed per view (sonnet builds, grok reviews wording).
+- Read another pane's newest commits and report anything wrong.
