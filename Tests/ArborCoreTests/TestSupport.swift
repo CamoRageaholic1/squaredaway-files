@@ -7,8 +7,14 @@ struct TempDir {
     let url: URL
     var path: String { Paths.standardized(url) }
 
+    struct NoTestRoot: Error, CustomStringConvertible {
+        var description: String { "ARBOR_TEST_TEMP_ROOT is not set: run the tests through scripts/test.sh (the write jail sets it)." }
+    }
+
+    /// Fixtures live under the write jail's private root; Foundation's temporary folder is outside the jail.
     init(_ label: String = "t") throws {
-        url = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        guard let root = ProcessInfo.processInfo.environment["ARBOR_TEST_TEMP_ROOT"], !root.isEmpty else { throw NoTestRoot() }
+        url = URL(fileURLWithPath: root, isDirectory: true)
             .appendingPathComponent("ArborCoreTests-\(label)-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }

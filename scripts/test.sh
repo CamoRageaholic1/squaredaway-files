@@ -54,7 +54,9 @@ for dir in $dirs; do
       $srcs $OUT/Runner.swift -o $OUT/$name; then
     echo "test.sh: $name failed to compile"; failed+=("$name (compile)"); continue
   fi
-  $OUT/$name "${runner_args[@]}" || failed+=("$name")
+  # Compiled outside, run inside Astra's write jail: writes only to a fresh test temp root, .build,
+  # ~/.Trash and /dev; no network. It fails closed if sandbox-exec is unavailable (no fallback).
+  python3 "$PWD/Tests/ArborCoreSafetyTests/write_jail.py" -- "$PWD/$OUT/$name" "${runner_args[@]}" || failed+=("$name")
 done
 
 if (( ${#failed} )); then echo "test.sh: FAILED: ${(j:, :)failed}"; exit 1; fi

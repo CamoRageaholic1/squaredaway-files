@@ -20,7 +20,8 @@ struct ItemInfo: Sendable {
     var url: URL { URL(fileURLWithPath: path, isDirectory: kind == .folder || kind == .package) }
 
     var node: FileNode {
-        FileNode(id: url.standardizedFileURL, name: name, kind: kind, size: size, modified: modified,
+        // Not standardizedFileURL: it silently drops a leading /private and so respells the path.
+        FileNode(id: url, name: name, kind: kind, size: size, modified: modified,
                  tags: tags, isICloudPlaceholder: isPlaceholder)
     }
 

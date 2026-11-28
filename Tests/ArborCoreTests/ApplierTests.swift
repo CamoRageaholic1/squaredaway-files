@@ -145,14 +145,14 @@ struct Rig {
         let r = try Rig(d); defer { r.support.remove() }
         for n in ["a", "b", "c"] { try d.file(n) }
         let plan = try await r.manual(["a", "b", "c"].map { .rename(from: d.at($0), to: d.at($0 + "2")) })
-        final class Box: @unchecked Sendable { var task: Task<OperationRun, Error>? }
-        let box = Box()
-        let gate = DispatchSemaphore(value: 0)
-        box.task = Task {
-            gate.wait()
-            return try await r.applier.apply(plan) { p in if p.completed == 0 { box.task?.cancel() } }
+        final class Box: @unchecked Sendable {
+            let lock = NSLock(); var task: Task<OperationRun, Error>?
+            func cancel() { lock.lock(); let t = task; lock.unlock(); t?.cancel() }
         }
-        gate.signal()
+        let box = Box()
+        box.lock.lock()
+        box.task = Task { try await r.applier.apply(plan) { p in if p.completed == 0 { box.cancel() } } }
+        box.lock.unlock()
         let run = try await box.task!.value
         #expect(run.completion == .cancelled)
         #expect(run.entries.map(\.outcome) == [.done, .skipped, .skipped])

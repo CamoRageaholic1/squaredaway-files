@@ -140,12 +140,13 @@ import Testing
 
     @Test func largeTreeOpensFastAndSummaryCancels() async throws {
         let d = try TempDir("large"); defer { d.remove() }
-        let fm = FileManager.default
+        // Not FileManager.createFile: it writes through the system temp folder, which the write jail denies.
+        func touch(_ path: String) { let fd = open(path, O_CREAT | O_WRONLY | O_CLOEXEC, 0o600); if fd >= 0 { close(fd) } }
         for f in 0..<20 {
             let folder = try d.folder("f\(f)")
-            for i in 0..<1_000 { fm.createFile(atPath: folder.path + "/file\(i).dat", contents: nil) }
+            for i in 0..<1_000 { touch(folder.path + "/file\(i).dat") }
         }
-        for i in 0..<20_000 { fm.createFile(atPath: d.p("top\(i).dat"), contents: nil) }
+        for i in 0..<20_000 { touch(d.p("top\(i).dat")) }
 
         let start = Date()
         let top = try await scanner.children(of: d.url)
