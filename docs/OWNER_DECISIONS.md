@@ -11,6 +11,9 @@ The local release gate (`scripts/check.sh`) passed all 21 checks for the first t
 - **Fixed and retested today:** SEC-052 / AS-028 (Medium), SEC-049, SEC-050, SEC-051, AS-024, AS-025, AS-027, AS-029.
 - **A question for you (mythos, 09:31):** the list of added folders is a file in the same support folder as the journal. In the sandboxed build only this app can mint the bookmarks in it. In a build WITHOUT the sandbox, someone who can write that folder can also add a folder. Recommendation: ship only the sandboxed build. Your call.
 
+## Suite (your decision, 2026-11-28): AI Log Analyzer and Backup Jobs join this product
+Plan: `docs/SUITE_PLAN.md`. Work happens on branch `suite` in `/Users/dosisek/Projects/squaredaway-suite`; version 1 is untouched. Calls I made that you can overrule: logs first are Linux and Proxmox, then UniFi and SRX; providers are Anthropic and a local model first, OpenAI and Gemini next; plain browsable backups to an external drive first, then the UNAS; the AI client runs in its own process so the file engine never gets network access. **One question for you:** you already run Kopia hourly from both Macs. Is Backup Jobs meant to replace it, sit beside it, or cover what it does not?
+
 ## Needs your written answer (the security review cannot close these without it)
 1. **SEC-042 (Low, residual).** Move to Trash checks the item, then trashes it. If another program swaps the parent folder in the last few microseconds, the wrong item could go to the Trash. It is detected afterwards and it is recoverable (Trash, never delete), but it cannot be fully prevented with the macOS Trash API. Accept this residual risk, yes or no? Details: `docs/SECURITY_REVIEW.md`.
 2. **SEC-043 (Info, residual).** Adding a Finder tag to a file that has hard links also tags its other names, which may sit outside the chosen folder. That is how macOS tags work (the tag is on the file, not the name). Accept, or should tagging skip hard-linked files?
