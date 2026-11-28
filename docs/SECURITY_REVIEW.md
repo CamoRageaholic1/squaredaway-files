@@ -17,7 +17,8 @@ against engine `694889c`, where the whole suite passed again: 116 tests in 25 su
 the engine of 07:05 (`b216644`: the SEC-049 fix, the release pools and the one-transaction cancel), it is 126 tests
 in 29 suites, all passing. With the undo preview and its follow-ups (`d6c82aa`, 08:25) it is 134 tests in 31 suites, all
 passing, with no known issue left: SEC-050 and SEC-051, both found in that review, are fixed and retested. Both sanitizers were rerun on that engine at 07:05 local, jailed,
-whole suite: ThreadSanitizer 126 of 126 with no race reports, AddressSanitizer 126 of 126 with no reports.
+whole suite: ThreadSanitizer 126 of 126 with no race reports, AddressSanitizer 126 of 126 with no reports; and
+again on the final engine `d6c82aa` at 08:30: 134 of 134 under each, no reports.
 
 What I would stand behind: the mutation path and the root boundary. Moves are the kernel's no-overwrite rename
 between verified folder handles, previews are bound to file identity, the journal is written and flushed before
@@ -96,8 +97,9 @@ and made read-only, are still promised and restored. Whole suite on `d6c82aa`: 1
 known issue. **The chief's closing rule (08:10), which this review now follows:** the preview is a check at one
 moment, not a guarantee (the contract in `API.swift` says so). A refusal the engine cannot see in advance (an access
 list, system protection, a disk that goes away) is a documented limit, not a finding, as long as undo skips the
-step and says why. Not established by me: what a Trash restore does inside the app sandbox (the app lead is
-checking it live; it has been on the Not-checked list since pass 2).
+step and says why. What a Trash restore does inside the app sandbox was established live by the app lead, not by me (status board,
+08:50): the sandboxed test app moved a probe file to the real Trash, the preview said 1 of 1 can be put back, undo
+brought it back and nothing was left in the Trash, the same before and after `d6c82aa`.
 
 *As found:*
 **What.** The check that undo and its preview share (`OperationUndoer.reversal`, `Mover.preflight`) asks where the
@@ -478,7 +480,10 @@ All retests ran inside the write jail against committed code (commit in the Stat
   without a trap, 5,000 tags and a 1 MB xattr do not slow the scan.
 - **Concurrency**: two applies of one plan, two engines on one support directory, a second instance refused as busy,
   cancel mid-run returns the partial run and the log matches the disk.
-- **Sanitizers on the newest engine (`b216644`, 07:05 local, whole suite, jailed, builds checked to be
+- **Sanitizers on the final engine of the night (`d6c82aa`, 08:30 local, whole suite, jailed):** ThreadSanitizer
+  134 tests in 31 suites, all pass, no reports; AddressSanitizer 134 tests, all pass, no reports. The same two runs
+  were also clean on `bfe4f63` (131 tests) and `de02c94` (133 tests), the commits that reworked undo for the preview.
+- **Sanitizers on `b216644` (07:05 local, whole suite, jailed, builds checked to be
   instrumented):** ThreadSanitizer 126 tests in 29 suites, all pass, no reports. AddressSanitizer 126 tests, all
   pass, no reports; in that build the SEC-049 memory bound is printed as not judged, because AddressSanitizer's
   allocator does not report live heap (it read 5.8 GB after 24 small previews), and the plain build judges it.
@@ -502,8 +507,10 @@ All retests ran inside the write jail against committed code (commit in the Stat
 ## Not checked yet (do not assume)
 - **The sandboxed build: launched by Sonnet, not by me.** `scripts/sandbox-test.sh` (4c08bef) reports a real
   sandboxed run: folder grant, apply, relaunch with the bookmark restored, undo, and refusal of a never-granted
-  folder. I read the script (see SEC-047) but did not run it or verify its output. The Trash and cross-volume moves
-  under the sandbox are still untested. Notarization is out of reach here (no Developer ID).
+  folder. I read the script (see SEC-047) but did not run it or verify its output. Since 08:50 the same script
+  also covers one Trash case, run by the app lead and not by me: a file moved to the real Trash by the sandboxed
+  app and brought back by undo. Cross-volume moves under the sandbox are still untested. Notarization is out of
+  reach here (no Developer ID).
 - **Soak** (now run, numbers below; it is opt-in with `SQUAREDAWAY_SEC_SOAK=1` because it takes 25 minutes). At 20,000 files in one flat folder (engine `9e290eb`, before
   Opus's performance commit 38cafdc): first level listed in 0.75 s; plan 279 s (the quadratic conflict pass that
   38cafdc replaces); apply 66.7 s (3.3 ms per file, each with fully flushed journal commits); undo 38.4 s; all
