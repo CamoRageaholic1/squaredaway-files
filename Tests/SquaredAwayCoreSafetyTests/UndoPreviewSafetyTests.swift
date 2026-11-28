@@ -181,6 +181,85 @@ struct UndoPreviewSafetyTests {
         await e.roots.stopAccessingAll()
     }
 
+    /// Undo works through a run last change first, so undoing one step can change what the next one
+    /// finds. The preview looks at every step against the disk as it is now. These two tests make runs
+    /// whose steps depend on each other and hold the preview to what undo then does. If the planner
+    /// refuses to build such a run, the test says so and checks only that nothing was lost.
+    @Test func aChainOfRenamesPreviewsAsUndoWillAct() async throws {
+        let f = try SafetyFixture(); let e = try await f.live()
+        let a = try f.file("a.txt", "A"); let c = try f.file("c.txt", "C")
+        let b = f.root.appendingPathComponent("b.txt")
+        // Step 1 frees the name a.txt; step 2 puts another file there.
+        let plan = try await e.planner.plan(manual: [.rename(from: a, to: b), .rename(from: c, to: a)], roots: [f.root])
+        let run = try await e.applier.apply(plan, progress: { _ in })
+        let done = run.entries.filter { $0.outcome == .done }.count
+        print("UNDO-PREVIEW-NOTE chain: \(done) of \(run.entries.count) steps done; blocked at plan: \(plan.items.map(\.isBlocked))")
+        guard done == 2 else {
+            let contents = try f.fm.contentsOfDirectory(atPath: f.root.path).map { try f.content(f.root.appendingPathComponent($0)) }
+            #expect(contents.sorted() == ["A", "C"])
+            await e.roots.stopAccessingAll(); return
+        }
+        let (_, report) = try await previewThenUndo(f, e, run)
+        #expect(report.restored == 2)
+        #expect(try f.content(a) == "A" && f.content(c) == "C")
+        await e.roots.stopAccessingAll()
+    }
+
+    @Test func aTagAndARenameOfTheSameFilePreviewAsUndoWillAct() async throws {
+        let f = try SafetyFixture(); let e = try await f.live()
+        let a = try f.file("a.txt", "A")
+        let b = f.root.appendingPathComponent("b.txt")
+        let plan = try await e.planner.plan(manual: [.addTag(url: a, tag: "Preview"), .rename(from: a, to: b)], roots: [f.root])
+        let run = try await e.applier.apply(plan, progress: { _ in })
+        let done = run.entries.filter { $0.outcome == .done }.count
+        print("UNDO-PREVIEW-NOTE tag+rename: \(done) of \(run.entries.count) steps done; blocked at plan: \(plan.items.map(\.isBlocked))")
+        guard done == 2 else {
+            let contents = try f.fm.contentsOfDirectory(atPath: f.root.path).map { try f.content(f.root.appendingPathComponent($0)) }
+            #expect(contents == ["A"])
+            await e.roots.stopAccessingAll(); return
+        }
+        // AS-025 (Low, open): the preview blocks the tag step, undo restores it. Recorded as a known
+        // issue so the finding stays visible without failing the suite; when the engine is fixed this
+        // wrapper fails on purpose until it is removed.
+        var restored = -1
+        await withKnownIssue("AS-025: the preview does not follow undo's order for dependent steps") {
+            restored = try await previewThenUndo(f, e, run).1.restored
+        }
+        #expect(restored == 2)
+        #expect(try f.content(a) == "A")
+        await e.roots.stopAccessingAll()
+    }
+
+    /// The same dependency through ordinary rules: a folder and a folder inside it are both added, one
+    /// rule tags a file in the inner folder and another renames the inner folder.
+    @Test func aTaggedFileInsideARenamedFolderPreviewsAsUndoWillAct() async throws {
+        let f = try SafetyFixture(); let e = try await f.live()
+        let docs = f.root.appendingPathComponent("Docs")
+        try f.fm.createDirectory(at: docs, withIntermediateDirectories: false)
+        let note = docs.appendingPathComponent("note.txt")
+        try Data("N".utf8).write(to: note)
+        do { try await e.roots.addRoot(docs) } catch {
+            print("UNDO-PREVIEW-NOTE nested: the inner folder cannot be added (\(error.localizedDescription))")
+            await e.roots.stopAccessingAll(); return
+        }
+        let rules = RuleSet(name: "Nested", rules: [
+            Rule(name: "Tag notes", conditions: [.extensionIn(["txt"])], action: .addTag("Preview")),
+            Rule(name: "Rename the folder", conditions: [.nameContains("Docs")], action: .rename(template: "{name}-renamed")),
+        ])
+        let plan = try await e.planner.plan(ruleSet: rules, roots: [docs, f.root])
+        let run = try await e.applier.apply(plan, progress: { _ in })
+        let done = run.entries.filter { $0.outcome == .done }
+        print("UNDO-PREVIEW-NOTE nested: \(done.count) of \(run.entries.count) steps done: \(run.entries.map { "\($0.kind) \($0.outcome)" }); blocked at plan: \(plan.items.map(\.isBlocked))")
+        guard done.count == 2 else { await e.roots.stopAccessingAll(); return }
+        var restored = -1   // AS-025, known issue: see the test above
+        await withKnownIssue("AS-025: the preview does not follow undo's order for dependent steps") {
+            restored = try await previewThenUndo(f, e, run).1.restored
+        }
+        #expect(restored == 2)
+        #expect(try f.content(note) == "N")
+        await e.roots.stopAccessingAll()
+    }
+
     @Test func stepsThatWereSkippedAtApplyAreNotInThePreview() async throws {
         let f = try SafetyFixture(); let e = try await f.live()
         let a = try f.file("a.txt", "A"); let b = try f.file("b.txt", "B")

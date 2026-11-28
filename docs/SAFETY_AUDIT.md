@@ -2,7 +2,9 @@
 
 ## Current verdict
 
-**NO OPEN FINDING IN THIS FILE (Fable, 2026-11-28 06:21). AS-001 to AS-024 are fixed and independently verified with their tests (AS-024 was found and fixed after the green gate). The full release check (`scripts/check.sh`, with the 100,000-file soak) was GREEN on all 21 checks at commit 7c48584 on a frozen tree (2026-11-28 04:38; tag `release-gate-green-1`): core 118/118, safety 110/110, security 123/123, app-model probes 13/13, smoke passed, both audit gates, release-binary tripwires. This is not a release clearance: the gate itself says it is not permission to distribute, the owner's trial and sign-off remain, and the limits listed in `docs/SAFETY_COVERAGE.md` stand.**
+**ONE OPEN FINDING, LOW: AS-025 (Fable, 2026-11-28 07:45), in the undo preview added after both green runs: for steps that depend on each other it says a change cannot be put back when undo then puts it back. Nothing is lost. Everything below this sentence describes the state before that feature.**
+
+**Before AS-025: no open finding (Fable, 2026-11-28 06:21). AS-001 to AS-024 are fixed and independently verified with their tests (AS-024 was found and fixed after the green gate). The full release check (`scripts/check.sh`, with the 100,000-file soak) was GREEN on all 21 checks at commit 7c48584 on a frozen tree (2026-11-28 04:38; tag `release-gate-green-1`): core 118/118, safety 110/110, security 123/123, app-model probes 13/13, smoke passed, both audit gates, release-binary tripwires. This is not a release clearance: the gate itself says it is not permission to distribute, the owner's trial and sign-off remain, and the limits listed in `docs/SAFETY_COVERAGE.md` stand.**
 
 A confirming run was GREEN again on all 21 checks at 07:02 (started at 372c851; core 118/118, safety 110/110, security 126/126, app-model 14/14), covering the changes made after the first green: opus 19e9e17 and b216644, sonnet 5dd7ec7 and 19b4181. In it the soak's judged live heap was flat (1.76 / 1.79 / 1.78 MB), which supersedes the growth noted below.
 
@@ -466,6 +468,20 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 **Failing test:** `AppModelSafetyTests.undoAfterCheckAgainListsWhatTheJournalNowHolds` (app-model probes): a run with one done and one needs-recovery step; "Check Again" settles the second in the probe journal; the confirmation then lists 1 change, the journal holds 2.
 
 **Fix:** after `checkAgain` returns, read the run again from the journal (for example from `recentRuns`, by id) and use that for the sheet and for the undo confirmation; do the same before any undo confirmation opened from a copy that may be old.
+
+### AS-025 — Low: the undo preview says a change cannot be put back when undo then puts it back (steps that depend on each other)
+
+**Severity reason:** the confirmation tells the user a wrong thing about their files ("K cannot be put back right now"), and they may decide not to undo because of it. Nothing is lost or overwritten: in every case I produced the preview errs on the careful side, and undo itself is unchanged and correct. I found no case where the preview promises more than undo does; that is not proof there is none.
+
+**Status:** OPEN — found by Fable 2026-11-28 07:45 on opus bfe4f63. **Owner:** opus (engine). **Where:** `Sources/SquaredAwayCore/UndoPreviewing.swift:18-31`. The preview runs `reversal(of:gate:)` for every entry against the disk as it is now. Undo runs the same check, but one entry at a time, last change first, after the earlier reversals have already changed the disk. When undoing one step is what makes the next one possible, the two disagree.
+
+**Failing tests** (`UndoPreviewSafetyTests`, both take a preview and then run the real undo). Both failed outright when written; they are now wrapped in `withKnownIssue("AS-025 …")` so this Low finding does not turn the suite red (the same way Mythos carries SEC-050). The run prints them as known issues, and when the engine is fixed the wrapper fails on purpose until I remove it:
+- `aTaggedFileInsideARenamedFolderPreviewsAsUndoWillAct`, ordinary rules: a folder and a folder inside it are both added; one rule tags `Docs/note.txt`, another renames `Docs`. Apply: 2 of 2 done. Preview: the tag step is blocked ("It is no longer at …/Docs/note.txt"). Undo: restores 2, skips 0, because it renames the folder back first.
+- `aTagAndARenameOfTheSameFilePreviewAsUndoWillAct`, a two-step manual plan (tag `a.txt`, rename it to `b.txt`): same result, 1 blocked in the preview, 0 skipped by undo.
+
+**Reach:** the first case needs nested added folders, with the inner one planned first; I tested it at the engine, not through the app's windows. The second cannot be built in the app today (it plans one manual change at a time) but the public API allows it. A chain of renames (`a` to `b`, then `c` to `a`) is refused at planning, so it cannot arise (`aChainOfRenamesPreviewsAsUndoWillAct` passes and records that).
+
+**Fix:** let the preview walk the entries in undo order and carry forward what each reversal it expects to succeed will change (this item will be back at this path, this path will be free), so a later entry is checked against the state undo will actually meet. If that is more than the release should take, the smaller honest fix: when an entry is blocked only because its item or place is one that another entry of the same run is about to change, do not list it as blocked with a flat "cannot"; say it depends on the other change.
 
 ### App model: read and found sound (2026-11-28)
 
