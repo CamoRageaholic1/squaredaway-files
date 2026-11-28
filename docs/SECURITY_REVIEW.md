@@ -15,8 +15,8 @@ Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT
 finding in this review is fixed and retested, the last of them (SEC-048, Medium, found and fixed after 02:00)
 against engine `694889c`, where the whole suite passed again: 116 tests in 25 suites. In Phase D, on the renamed tree with
 the engine of 07:05 (`b216644`: the SEC-049 fix, the release pools and the one-transaction cancel), it is 126 tests
-in 29 suites, all passing. With the undo preview (`bfe4f63`, 07:35) it is 131 tests in 30 suites, all passing, with
-one known issue recorded (SEC-050, Info). Both sanitizers were rerun on that engine at 07:05 local, jailed,
+in 29 suites, all passing. With the undo preview and its two follow-ups (`de02c94`, 07:55) it is 133 tests in 31 suites, all
+passing, with the five cases of one open Low recorded as known issues (SEC-051). Both sanitizers were rerun on that engine at 07:05 local, jailed,
 whole suite: ThreadSanitizer 126 of 126 with no race reports, AddressSanitizer 126 of 126 with no reports.
 
 What I would stand behind: the mutation path and the root boundary. Moves are the kernel's no-overwrite rename
@@ -45,7 +45,8 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
-| SEC-050 | Undo and its preview look at a journal-supplied path before asking whether it is inside the added folders: with a tampered journal the reason shown depends on whether an outside file exists | Info | opus | **open**, found 07:35 in the adversarial read of the undo preview (bfe4f63); nothing is changed and the entry is always blocked; proof `UndoPreviewAdversarialTests` (known issue) |
+| SEC-051 | The undo preview promises a step that undo then skips when the item is locked or a folder is read-only (the shared check does not look at whether a place may be changed) | Low | opus | **open**, found 07:55 while attacking the carry-forward (de02c94); nothing is lost, undo skips and says why; proof `UndoPreviewFuzzTests.lockedOrReadOnlyPlacesAreNotPromised` (known issue, 5 cases) |
+| SEC-050 | Undo and its preview look at a journal-supplied path before asking whether it is inside the added folders: with a tampered journal the reason shown depends on whether an outside file exists | Info | opus | **fixed** 76c2a8d, retested (same answer whether the outside file exists or not; containment is decided from the path alone, first) |
 | SEC-049 | Previews that are never applied stay in memory: the engine keeps every issued preview (up to 4,096), about 1.2 KB per file each | Low | opus | **fixed** ebf62ef, retested (`AbandonedPreviewTests`: 53 MB -> 4.8 MB for 24 abandoned previews; `PlanAuthorityFieldTests` green before and after) |
 | SEC-044 | Root escape: a `..` hidden behind a combining mark is honored by the kernel, unseen by the engine | **High** | opus (+ sonnet) | **fixed** 2377c23, retested (proofs, 3,200 fuzzed plans, apply-side fuzzer). App-side rename check: sonnet, not yet verified |
 | SEC-040 | "Inside" checks are grapheme-based: names starting with a combining mark defeat them | Medium | opus | **fixed** 2377c23, retested |
@@ -79,7 +80,34 @@ owner's trial would be well spent.
 
 ## Open findings
 
-### SEC-050 Undo and its preview look before they ask "is this inside?" — Info (OPEN, found in the undo-preview review)
+### SEC-051 The undo preview promises what a lock or a read-only folder makes undo skip — Low (OPEN)
+**What.** The check that undo and its preview share (`OperationUndoer.reversal`, `Mover.preflight`) asks where the
+item is, whether it is the same item, whether the place it goes back to is inside the added folders and free. It
+does not ask whether those places may be changed. So the preview lists a step as able to be put back, and undo,
+at the same moment, fails at the system call and skips it.
+
+**Shown** on `de02c94` (`UndoPreviewFuzzTests.lockedOrReadOnlyPlacesAreNotPromised`), each after an ordinary run:
+a renamed file with Finder's Locked box set (`uchg`): promised, then "Moving b.txt failed: Operation not
+permitted"; the folder now holding a moved file made read-only: promised, then "Permission denied"; the folder the
+file came from made read-only: the same; a tagged file made read-only: promised, then "Tags could not be changed:
+Permission denied"; and two dependent steps (a tagged file inside a renamed folder, the folder locked): both
+promised, both skipped, the second because the first never happened. Five cases, six promised steps, none restored.
+
+**Severity: Low.** Nothing is lost or moved wrongly: undo skips the step, says why, and leaves the file where the
+run put it. But the confirmation says "N of N changes can be put back" and that is not true, on the side the chief
+ruled out (the preview may be more careful than undo, never less). A locked file or a read-only folder is ordinary.
+
+**Fix (the engine lead's choice).** In the shared check, before promising: the item's and both parent folders'
+flags (`UF_IMMUTABLE`, `SF_IMMUTABLE`, append-only), write access to both parent folders (`faccessat` with
+`W_OK`, which also answers for a read-only volume), write access to the file for a tag change. It cannot be made
+exact (access lists, system protection), so anything the check cannot settle should read as blocked, and a carried
+step that depends on such a step is blocked with it. **Check:** the test above, recorded as a known issue until then.
+
+### SEC-050 Undo and its preview look before they ask "is this inside?" — Info (FIXED 76c2a8d, retested)
+**Fix and retest (07:55 local).** `reversal(of:gate:)` now asks containment of every recorded path first, from the
+path alone (canonical parent, last name byte-wise, the Trash exception decided from the path too), before anything
+looks at the item. Retested on `de02c94`: the forged outside entry gets "It is outside the folders you added."
+whether the outside file exists or not. *As found:*
 **What.** The per-entry check that undo and the new undo preview share (`OperationUndoer.reversal(of:gate:)`,
 bfe4f63) first looks for the item at the path the journal records (`located`, an `lstat`; for a tag, a `realpath`),
 and only then, inside `Mover.preflight`, asks whether that path is inside the added folders. The order was already
@@ -398,9 +426,19 @@ All retests ran inside the write jail against committed code (commit in the Stat
   the run lease held elsewhere (shown by an apply being refused as busy) it answers at once, and the lease is free
   afterwards. It is read-only: previewing an unfinished run changes no journal row (compared row by row through a
   read-only connection) and no user file, and the unproven step is listed as blocked. A forged journal entry that
-  points outside the added folders is never previewed as undoable. One thing found: SEC-050 (Info). Undo itself was
-  refactored onto the shared check in the same commit; the whole suite (SIGKILL harness, forged-journal tests,
-  cross-volume undo) passes on it. Not rerun on this commit: the sanitizers and the 100,000-file soak.
+  points outside the added folders is never previewed as undoable. Found there: SEC-050 (Info, since fixed). Undo
+  itself was refactored onto the shared check in the same commit; the whole suite (SIGKILL harness, forged-journal
+  tests, cross-volume undo) passes on it, and both sanitizers were clean on it (131 tests each, no reports).
+  **Carry-forward (`de02c94`, AS-025), attacked at 07:55.** `UndoPreviewFuzzTests.thePreviewNeverPromisesMoreThanUndoDoes`
+  builds random runs whose steps depend on each other (a file tagged or renamed inside a folder that a later step
+  renames or moves, a file moved into a folder that is then renamed), disturbs the disk in half of them, and
+  compares the preview with the real undo taken at the same moment. Before the change (bfe4f63): 119 runs, 468
+  steps, 0 over-promises, 18 careful-side misses (AS-025). After it, three seeds of 300 cases: about 900 runs, 3,600
+  steps, 0 over-promises and 0 careful-side misses. Read for it: the carried view compares paths byte for byte and
+  treats a place that matches a changed one only under another spelling (case, Unicode form) as unknown, which
+  blocks; a copy across volumes is unknown; a freed place is never promised. What the fuzzer did NOT cover, and
+  where I then found SEC-051: places that may not be changed (locks, read-only folders). Also not covered: runs on
+  two volumes, the Trash, and nested added folders.
 - **Plan authority**: forged, edited and replayed plans are refused; grants come from current bookmarks and are
   re-read before each step; a removed root stops the next change (`removedRootIsNoLongerGranted`, Astra's suite).
 - **Fuzzing**: 150 random trees x templates per run: planning never wrote to disk (several runs, seeds printed).
