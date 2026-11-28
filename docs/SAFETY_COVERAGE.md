@@ -7,7 +7,12 @@ Paths used below:
 - **M** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwaySecurityTests/` (Mythos owns these; read-only for Astra)
 - **C** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwayCoreTests/` (Opus/Sonnet)
 
-Fable, 2026-11-28 12:20 (newest; supersedes everything below where it differs):
+Fable, 2026-11-28 12:36 (newest; supersedes everything below where it differs):
+- **Safety suite on the committed engine 8017bf8, quiet tree: 163 tests in 29 suites PASS, no known issue.** Added: `aCopyFolderLeftAfterARefusalIsRemovedOnlyWhenTheProofsHold` (AS-038): after a refused cross-volume move, the copy folder goes to the Trash once the destination is added again and the proofs hold, and stays when it holds something else or the destination is still not added.
+- NO TEST of mine: the AS-038 case where the refusal came after the copy was made; undo's own copy folders after a refusal; Mythos's SEC-055 (recovery report and Check Again for places outside the added folders) is tested in M, not here.
+- Not in a full `scripts/check.sh` run: everything added after 6235db5 (the fourth green), including engine commit 8017bf8.
+
+Fable, 2026-11-28 12:20 (superseded where the paragraph above differs):
 - Added after the fourth green, engine 6b0791a, all PASS, safety suite now 162 tests: `twoFirstOpensOfAnOldJournalBothSucceed` (R12; a third connection holds the write lock so both opens arrive together; limit: it cannot prove both had read "schema 1" before either upgraded); `recoveryLeavesACopyFolderWhoseVolumeDoesNotMatch` (R13; the wrong volume is written into the journal, no second disk is swapped in); `aCreatedFolderIsNotTrashedOnceItsRootIsRemoved` (AS-035; deterministic: the grants read that follows the folder becoming empty returns nothing, and the folder stays); the F5 test now goes on to add the folder again and reports that the copy folder is still there (AS-038, Low, open as a decision).
 - These four are not in a full `scripts/check.sh` run; the fourth green (below) predates them.
 - Still NO TEST: undo's own copy folders after a refusal; a real second disk swapped in at the same place (R13's full form).

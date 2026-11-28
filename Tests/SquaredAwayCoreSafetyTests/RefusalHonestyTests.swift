@@ -295,9 +295,10 @@ struct RefusalHonestyTests {
             #expect(!f.fm.fileExists(atPath: destination.path), "\(later): nothing may appear at the destination name")
             switch later {
             case .proofsHold:
-                withKnownIssue("AS-038: a copy folder left after a refusal is never removed") {
-                    #expect(!stillThere, "the destination is back and the folder is provably the engine's own, yet it was left")
-                }
+                // AS-038: before 8017bf8 the folder stayed for good.
+                #expect(!stillThere, "the destination is back and the folder is provably the engine's own, yet it was left")
+                #expect(entry.outcome != .done, "a refused step must not turn into a done one because its leftover was cleaned")
+                #expect((entry.message ?? "").contains("moved to the Trash"), "the step must say what was done with the leftover")
             case .holdsSomethingElse:
                 #expect(stillThere, "recovery removed a copy folder that holds a file it did not put there")
                 #expect((try? String(contentsOf: stranger, encoding: .utf8)) == "not the engine's")
