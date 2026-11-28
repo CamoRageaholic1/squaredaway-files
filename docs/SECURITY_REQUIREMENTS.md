@@ -224,6 +224,21 @@ unproved. The lines below are what closed it at `2b5b775`. Checks named without 
   In v1 this refuses exFAT and FAT disks and network shares. **Check:** `theVolumeIsAskedWhereReviewedAndTheAnswerFailsClosed`;
   safety suite `ForeignVolumeTests` (exFAT and FAT images). Not tested by anyone: a network share; a volume that
   answers yes untruthfully (see the threat model).
+  **NOT MET at `2b5b775`** (the second vendor's source read, 18:56, after this section was written): the question
+  is asked in the gate and in the mover only. Undo of a tag, recovery's removal of a leftover copy folder, and
+  undo's removal of a copy and of a folder it created go to the choke point or the tag store without asking, so a
+  step stored earlier can still change something on a volume the rule refuses. The check named above lists where
+  the question IS asked; it cannot show where it is missing, and "every step" was written here on the engine
+  lead's word without walking the callers. The requirement stands and is sharpened: the question belongs at the
+  mutation boundary itself (each choke point action and the tag write), where no caller can leave it out.
+  **Check, as a known issue until fixed:** `recoveryChangesNothingOnAVolumeItCannotCheck`.
+- **SR-I11 An identity that is written down must survive the disk being unplugged** (added 18:56, from AS-051,
+  AS-052 / SEC-057 and the second vendor's read). A volume NUMBER is handed out per mount and reused; inodes
+  repeat on disks prepared alike. Every journaled identity (original, result, copy, temporary folder, created
+  folder) MUST be qualified by something that names the volume itself (its UUID), and every consumer in undo and
+  recovery MUST require it, or refuse and say where the item may be. **NOT MET at `2b5b775`.**
+  **Check, as a known issue until fixed:** `undoAfterAnotherDiskCameUpInTheSamePlaceLeavesItsFileAlone` (run
+  alone; it counts only when its note says the numbers collided); safety suite `RemountedVolumeTests`, `SwappedDiskTests`.
 - **SR-I9 A preview opens no item.** The volume question goes through the folder an item is in, never the item, and
   the helper opens only folders and otherwise asks by path without following. Extends SR-A1 and SR-C7.
   **Check:** `theVolumeIsAskedWhereReviewedAndTheAnswerFailsClosed` (source), safety suite

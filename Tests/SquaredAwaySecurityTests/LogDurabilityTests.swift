@@ -945,6 +945,68 @@ struct TamperedJournalTests {
         await fresh.roots.stopAccessingAll()
     }
 
+    // X4, the coverage gap the second vendor read out of the source at 18:56: the rule of 87e69ab is that EVERY step on
+    // a volume the engine cannot check is refused, and the volume is asked in the gate and the mover only. Recovery's
+    // removal of a leftover copy folder goes straight to the choke point. The entry here is the CONTROL of the forgery
+    // test above, the one every proof lets through (an EMPTY, engine-named, correctly journaled copy folder beside the
+    // step's destination, inside an added folder), placed on a test-owned exFAT image. The rule says nothing may be
+    // changed there: the folder stays, and the step says where it is. First the premise is shown: a move onto that
+    // volume is refused, so it IS a volume the rule covers.
+    @Test(.enabled(if: TrashVolume.available), .timeLimit(.minutes(3)))
+    func recoveryChangesNothingOnAVolumeItCannotCheck() async throws {
+        let volume = try #require(TrashVolume.shared)
+        let f = try SecFixture("uncheckable-volume", on: volume); let e = try await f.live()
+        let a = try f.file("a.txt", "inside")
+        let run = try await f.applyOps(e, [f.move(a, f.root.appendingPathComponent("b.txt"))])
+        #expect(run.entries.first?.outcome == .done)
+
+        let home = try TestTempRoot.url().appendingPathComponent("SquaredAwaySec-exfat-\(UUID().uuidString.prefix(8))")
+        let image = home.appendingPathComponent("stick.dmg"), mount = home.appendingPathComponent("mnt")
+        try f.fm.createDirectory(at: mount, withIntermediateDirectories: true)
+        try DiskImage.hdiutil(["create", "-quiet", "-size", "32m", "-fs", "ExFAT", "-volname", "SASEC", image.path])
+        try DiskImage.hdiutil(["attach", "-quiet", "-nobrowse", "-noverify", "-noautoopen", "-mountpoint", mount.path, image.path])
+        f.cleanup.append { _ = try? DiskImage.hdiutil(["detach", "-quiet", "-force", mount.path]); try? FileManager.default.removeItem(at: home) }
+        let stick = mount.appendingPathComponent("added", isDirectory: true)
+        try f.fm.createDirectory(at: stick, withIntermediateDirectories: true)
+        try await e.roots.addRoot(stick)
+
+        // The premise: the engine refuses to put a file on this volume.
+        let c = try f.file("c.txt", "stays")
+        let attempt = try? await f.applyOps(e, [f.move(c, stick.appendingPathComponent("c.txt"))], roots: [f.root, stick])
+        let said = attempt?.entries.first.map { "\($0.outcome): \($0.message ?? "")" } ?? "the plan was not applied"
+        try #require(f.content(c) == "stays" && !f.exists(stick.appendingPathComponent("c.txt")),
+                     "premise not met: a move onto the exFAT image was carried out (\(said)), so this is not a volume the rule refuses")
+        await e.roots.stopAccessingAll()
+
+        let step = try #require(run.entries.first?.id)
+        let boxName = ".squaredaway-partial-\(run.id.uuidString.prefix(8))-\(step.uuidString.prefix(8))"
+        let box = stick.appendingPathComponent(boxName, isDirectory: true)
+        try f.fm.createDirectory(at: box, withIntermediateDirectories: true)
+        let here = f.root.appendingPathComponent("b.txt")
+        var hs = stat(), bs = stat()
+        try #require(lstat(here.path, &hs) == 0 && lstat(box.path, &bs) == 0, "fixture incomplete")
+        do {
+            let db = try #require(sqliteFiles(in: f.support).first)
+            let probe = try #require(SQLiteProbe(db.path))
+            let sql = "UPDATE entries SET state='started', kind='move', cross_volume=1, copy_inode=NULL, source_trash_path=NULL, " +
+                      "from_path='\(here.path)', to_path='\(stick.appendingPathComponent("elsewhere.txt").path)', temp_path='\(box.path)', " +
+                      "temp_inode=\(Int64(bitPattern: UInt64(bs.st_ino))), temp_device=\(bs.st_dev), " +
+                      "device=\(hs.st_dev), inode=\(Int64(bitPattern: UInt64(hs.st_ino))) WHERE run_id='\(run.id.uuidString)'"
+            #expect(probe.exec(sql) == SQLITE_OK, "schema changed? could not write the interrupted step")
+            _ = probe.exec("UPDATE runs SET state='running' WHERE id='\(run.id.uuidString)'")
+        }
+        let fresh = try await f.relaunch()
+        let read = try? await fresh.undoer.recentRuns(limit: 5)
+        let settled = read?.first { $0.id == run.id }?.entries.first
+        await fresh.roots.stopAccessingAll()
+        let trash = mount.appendingPathComponent(".Trashes/\(getuid())")
+        let inTrash = ((try? f.fm.contentsOfDirectory(atPath: trash.path)) ?? []).filter { $0.hasPrefix(boxName) }
+        print("note: recovery on a volume the engine refuses (exFAT): a move onto it was answered with [\(said)]; after one read of the journal the interrupted step is \(settled.map { "\($0.outcome)" } ?? "?") (\(settled?.message ?? "")); the empty copy folder on that volume still in place: \(f.exists(box)); in that volume's Trash: \(inTrash)")
+        withKnownIssue("X4 coverage gap (the second vendor, 18:56): recovery removes a leftover copy folder on a volume the engine refuses for every other step") {
+            #expect(f.exists(box), "recovery changed something on a volume the engine cannot check: the leftover copy folder was \(inTrash.isEmpty ? "removed" : "sent to that volume's Trash")")
+        }
+    }
+
     // The one exception undo keeps is the Trash. A forged entry that CLAIMS to be a trash restore must not get
     // through with a source that is not in the Trash at all.
     @Test func forgedTrashEntryCannotPullAnOutsideFileIntoARoot() async throws {

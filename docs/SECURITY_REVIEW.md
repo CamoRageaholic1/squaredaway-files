@@ -11,7 +11,16 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, to anyone but the owner, and for him on the internal disk only.** **18:45: I
+**Would I ship today? Not yet, to anyone but the owner, and for him on the internal disk only.** **19:00: the
+second vendor has read `fa75120` to `2b5b775` (18:56): CLASS NOT CLOSED at the tagged commit. Closed by that
+read: AC8 as narrowed, the blocking open, X1, X2, X5. Open: the two mount-identity findings (AS-051; AS-052,
+which is my SEC-057); a link copy that carries an EXTRA user attribute is still taken as equal (the rest of
+AC9, a source finding); and the rule "refuse every step on a volume that cannot be checked" is not kept by
+undo of a tag, by recovery's cleanup and by undo's cleanups, which never ask the volume (a source finding).
+That last one corrects me: "refuses every change on exFAT, FAT and network disks", as I wrote below and told
+the owner, is true of previews, applies and undo of moves, and NOT of those paths. See Mistakes. Nothing in
+this changes the trial advice: internal disk only.**
+**18:45: I
 have an open Medium of my own on the tagged engine, SEC-057: with a DIFFERENT disk in the place of the one a
 file was moved to, and its folder added again, undo can send that disk's own same-named file to its Trash and
 report a clean undo (proved by test; the file is not destroyed). Together with AS-051 below this means external
@@ -150,6 +159,7 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
+| SEC-058 | The rule "every step on a volume that cannot be checked is refused" (X4) is not kept outside the gate and the mover. FOUND BY THE SECOND VENDOR in the source (18:56), not by me: recovery's removal of a leftover copy folder, undo of a tag, and undo's removal of a copy and of a folder it created never ask the volume. Reproduced by my test for the recovery path only, on a test-owned exFAT image: a move onto it is refused ("nothing was changed on it"), and one read of the journal then sends an empty, engine-named copy folder on it to that volume's Trash | Low (for the path proved: an empty folder of the engine's own; the tag path is unproved and would touch a user's item) | opus | **OPEN** at `2b5b775`; guard `recoveryChangesNothingOnAVolumeItCannotCheck` (known issue). Fix must put the question at the mutation boundary (each choke point action, the tag write), see SR-I8 |
 | SEC-057 | Undo takes a file on ANOTHER disk for this run's copy: the journal knows the copy of a cross-volume move by volume number and inode, and a different disk that comes up in the same place can carry both numbers on a file of its own. With that disk's folder added again, undo sends its file to its Trash, restores the original and reports a clean undo | Medium | opus | **OPEN**, found 18:40 on the tagged engine `2b5b775`; proof `undoAfterAnotherDiskCameUpInTheSamePlaceLeavesItsFileAlone` (known issue). Same root as the audit's AS-051, opposite direction |
 | SEC-056 | `UserFiles.makeFolder` creates a folder with `mkdirat` and then opens it by name: a directory put at that name between the two calls is adopted as the folder the engine made (the folder sibling of the second vendor's AC7). For the top of a folder copy the adopted directory is journaled as the copy target, and a failed copy then sends it, with whatever it holds, to the Trash | Low | opus | the second reader's AC8 (same finding, posted first). **Narrowed, not closed**, in fa75120: the opened handle must be an empty, new folder of this user's, which bounds the harm but does not prove the folder is the one that was made; the second vendor keeps it **open** (a fresh empty folder swapped in and then filled is still trashed by cleanup), and the mode and birth-time tests are too strict for FAT and exFAT disks. A plan is being agreed (15:30). **18:45:** done in `53d615f` and `87e69ab`: the claim is narrowed to "proved empty", and what a copy folder holds is accounted for on the child's own descriptor before it goes to the Trash; the first reader reads AC8 as closed as narrowed at `2b5b775`; the second vendor has not read those commits yet. Held here as closed as narrowed, pending that read |
 | SEC-055 | The recovery report and Check Again take a journal-named place without asking whether it is inside the added folders: for an uncertain step whose item sits outside (forged journal, or a folder since removed from the app) the sheet offers "Check again, then Undo can put it back" and Check Again records the step as done there. Undo then refuses, so nothing on disk changes | Info | opus | **fixed** 8017bf8 + 0d432c9, retested 13:00 (a place outside: not found, not offered, "not inside the folders you added", nothing recorded; the folder the item came from no longer added, the end the second reader found: not offered, the sheet names that folder and says it must be added again; once it is added again the step is offered and undo puts the item back) |
@@ -1214,6 +1224,13 @@ All retests ran inside the write jail against committed code (commit in the Stat
 - Apple's frameworks and Quick Look generators: out of scope (`THREAT_MODEL.md`).
 
 ## Mistakes of mine this pass (so nobody repeats them)
+- X4, 17:25 to 18:56. I wrote, here, in the requirements (SR-I8) and to the owner, that version 1 refuses EVERY
+  change on a volume it cannot check, and I fenced the eight places that ask the volume. The second vendor read
+  the callers at 18:56: undo of a tag, recovery's removal of a leftover copy folder, and undo's two removals never
+  ask. I had taken "every step" from the commit's own description and listed where the question is asked; I never
+  listed the mutations and looked for the question at each. A fence over call sites shows where a check is, not
+  where it is missing: for "X happens at every Y", start from the list of Y. The same lesson as SEC-048 above,
+  third time.
 - X1, 16:06 to 16:25. The first reader posted at 16:06 that on `53d615f` recovery could never pick the strict
   cleanup rule: the journal did not record what kind of item the original was, so the condition in front of that
   rule was false for every step. I did not read that line before my result of 16:19 or my text here of 16:25,
