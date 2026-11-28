@@ -108,6 +108,52 @@ struct RuleSetStoreTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir).sorted() == filesBefore)
     }
 
+    @Test func anUnreadableRulesFolderIsAnErrorNotAnEmptyList() async throws {       // AS-014
+        let t = try TempDir("rs-unreadable"); defer { chmod(folder(t), 0o700); t.remove() }
+        let s = store(t)
+        #expect(try await s.loadAll().isEmpty, "a folder that was never created means nothing is saved yet")
+        let set = sample(); try await s.save(set)
+        try #require(chmod(folder(t), 0) == 0)
+        await #expect(throws: ArborError.self) { _ = try await s.loadAll() }
+        try #require(chmod(folder(t), 0o700) == 0)
+        #expect(try await s.loadAll() == [set], "nothing was lost; the rules were only unreadable for a while")
+    }
+
+    @Test func aRulesPathThatIsAFileIsAnError() async throws {                          // AS-014
+        let t = try TempDir("rs-notfolder"); defer { t.remove() }
+        try FileManager.default.createDirectory(at: t.at("support"), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: URL(fileURLWithPath: folder(t)))
+        await #expect(throws: ArborError.self) { _ = try await store(t).loadAll() }
+    }
+
+    @Test func leftoversAndStrangersCannotCrowdOutSavedRules() async throws {          // AS-015
+        let t = try TempDir("rs-crowd"); defer { t.remove() }
+        let s = store(t)
+        let set = sample(); try await s.save(set)
+        for i in 0..<(RuleSetStore.maximumStoredFiles + 50) {
+            try Data().write(to: URL(fileURLWithPath: Paths.join(folder(t), ".orphan-\(i)")))
+        }
+        #expect(try await s.loadAll() == [set])
+    }
+
+    @Test func staleTemporaryFilesOfThisStoreAreSweptButFreshOnesAndStrangersAreNot() async throws {   // AS-015
+        let t = try TempDir("rs-sweep"); defer { t.remove() }
+        let s = store(t)
+        let set = sample(); try await s.save(set)
+        let id = UUID().uuidString.lowercased()
+        let stale = Paths.join(folder(t), ".\(id).json.tmp-\(UUID().uuidString)")
+        let fresh = Paths.join(folder(t), ".\(id).json.tmp-\(UUID().uuidString)")
+        let stranger = Paths.join(folder(t), ".notes.tmp-old")
+        for p in [stale, fresh, stranger] { try Data("x".utf8).write(to: URL(fileURLWithPath: p)) }
+        for p in [stale, stranger] {
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-7_200)], ofItemAtPath: p)
+        }
+        _ = try await s.loadAll()
+        #expect(!FileManager.default.fileExists(atPath: stale), "an hour-old leftover of this store is removed")
+        #expect(FileManager.default.fileExists(atPath: fresh), "a recent one may be a save in progress in another process")
+        #expect(FileManager.default.fileExists(atPath: stranger), "anything not shaped like this store's temp file is left alone")
+    }
+
     @Test func atomicWritesLeaveNoTempFiles() async throws {
         let t = try TempDir("rs-atomic"); defer { t.remove() }
         let s = store(t)
@@ -247,7 +293,7 @@ struct RuleSetStoreTests {
     @Test func oversizedImportIsRefusedWithoutBeingDecoded() async throws {
         let t = try TempDir("rs-big"); defer { t.remove() }
         let input = t.at("huge.json")
-        FileManager.default.createFile(atPath: input.path, contents: nil)
+        try Data().write(to: input)
         let handle = try FileHandle(forWritingTo: input)
         try handle.truncate(atOffset: 64 << 20)                      // sparse: 64 MB, instant
         try handle.close()

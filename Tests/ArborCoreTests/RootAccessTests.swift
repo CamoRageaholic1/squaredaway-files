@@ -133,6 +133,32 @@ struct RootAccessTests {
         #expect(await again.lastRestoreIssues().map(\.path) == ["/nowhere/garbage"])
     }
 
+    @Test func restoreDropsGrantsAnotherInstanceRemoved() async throws {               // AS-013
+        let t = try TempDir("roots-reconcile"); defer { t.remove() }
+        let keep = try t.folder("Keep"), drop = try t.folder("Drop")
+        let a = RootAccess(supportDirectory: support(t)), b = RootAccess(supportDirectory: support(t))
+        try await a.addRoot(keep); try await a.addRoot(drop)
+        #expect(await a.currentRoots().count == 2)
+        try await b.removeRoot(drop)                                     // another instance removes one
+        let restored = try await a.restoreRoots()
+        #expect(restored.map { Paths.standardized($0) } == [Paths.canonicalFolder(t.p("Keep"))])
+        #expect(await a.currentRoots().map { Paths.standardized($0) } == [Paths.canonicalFolder(t.p("Keep"))],
+                "after a restore, what is granted equals what was returned")
+        try await b.removeRoot(keep)
+        #expect(try await a.restoreRoots().isEmpty)
+        #expect(await a.currentRoots().isEmpty)
+    }
+
+    @Test func restoreDropsGrantsThatNoLongerResolve() async throws {                   // AS-013
+        let t = try TempDir("roots-unresolved"); defer { t.remove() }
+        let folder = try t.folder("Gone")
+        let a = RootAccess(supportDirectory: support(t))
+        try await a.addRoot(folder)
+        try FileManager.default.removeItem(at: folder)
+        #expect(try await a.restoreRoots().isEmpty)
+        #expect(await a.currentRoots().isEmpty, "a root that cannot be found must not stay granted")
+    }
+
     @Test func removingARootForgetsItCompletely() async throws {
         let t = try TempDir("roots-remove"); defer { t.remove() }
         let a = try t.folder("A"), b = try t.folder("B")

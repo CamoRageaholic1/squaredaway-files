@@ -97,6 +97,7 @@ public actor RootAccess: RootAccessing {
         var seen = Set<String>()
         var changed = false
         var dropped = Set<UUID>()
+        var grantedIDs = Set<UUID>()     // roots that resolved and passed the checks in THIS restore
         for index in stored.roots.indices {
             let root = stored.roots[index]
             guard let resolved = Self.resolve(root) else {
@@ -114,6 +115,7 @@ public actor RootAccess: RootAccessing {
                     reason: "It is now a protected place or no longer a folder, so it was removed from your folders."))
                 continue
             }
+            grantedIDs.insert(root.id)
             var entry = root
             // Access must be on before a stale scoped bookmark can be re-made.
             if let current = active[root.id], Paths.sameKey(current.path, path) {
@@ -132,6 +134,9 @@ public actor RootAccess: RootAccessing {
             }
             if seen.insert(Paths.key(path)).inserted { granted.append(URL(fileURLWithPath: path, isDirectory: true)) }
         }
+        // After a restore, what is active must equal what is returned. A root another instance removed, one that no
+        // longer resolves, and one now protected must not keep write authority from an earlier restore (AS-013).
+        for id in Array(active.keys) where !grantedIDs.contains(id) { stopIfActive(id) }
         if !dropped.isEmpty { stored.roots.removeAll { dropped.contains($0.id) } }
         if changed { try save(stored) }
         return granted

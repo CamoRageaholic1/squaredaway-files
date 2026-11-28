@@ -182,9 +182,14 @@ final class AppModel {
         do {
             roots = try await engine.roots.restoreRoots()
             restoreIssues = await engine.roots.lastRestoreIssues()
-            ruleSets = try await engine.ruleSets.loadAll()
         } catch {
             alert = Self.failure("Could not restore folders", error, next: "Add the folders again with Add Folder.")
+        }
+        do {
+            ruleSets = try await engine.ruleSets.loadAll()
+        } catch {
+            alert = Self.failure("Could not read your rules", error,
+                                 next: "They are still on disk and have not been changed. Quit and open \(AppInfo.name) again; if this keeps happening, check the permissions of its folder in Application Support.")
         }
         activeRuleSetID = ruleSets.first?.id
         if let first = roots.first { select(.root(first)) }

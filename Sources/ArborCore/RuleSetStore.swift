@@ -37,13 +37,31 @@ public actor RuleSetStore: RuleSetStoring {
     // MARK: RuleSetStoring
 
     public func loadAll() async throws -> [RuleSet] {
-        let names: [String]
-        do { names = try FileManager.default.contentsOfDirectory(atPath: folder) }
-        catch { return [] }                                     // nothing saved yet
+        // "Nothing saved yet" is ONLY a folder that does not exist. Any other failure (permissions, a damaged
+        // volume, something that is not a folder) is reported, so the user is never told "no rules" about rules
+        // that are simply unreadable (AS-014).
+        var st = stat()
+        if lstat(folder, &st) != 0 {
+            if errno == ENOENT { return [] }
+            throw ArborError.invalidRuleSet(reason: "your saved rules could not be read (\(PrivateFiles.describe(PrivateFiles.Failure.system(errno))))")
+        }
+        guard st.st_mode & S_IFMT == S_IFDIR else {
+            throw ArborError.invalidRuleSet(reason: "your saved rules could not be read (the rules folder is not a folder)")
+        }
+        let all: [String]
+        do { all = try FileManager.default.contentsOfDirectory(atPath: folder) }
+        catch {
+            throw ArborError.invalidRuleSet(reason: "your saved rules could not be read (\(error.localizedDescription))")
+        }
+        Self.sweepStaleTemporaries(in: folder, names: all)
+        // Only names that can be rule sets count toward the cap: leftovers and strangers cannot crowd real sets out (AS-015).
+        let names = all.filter { name in
+            guard name.hasSuffix(".json"), let id = UUID(uuidString: String(name.dropLast(5))) else { return false }
+            return name == Self.fileName(for: id)
+        }
         var result: [RuleSet] = []
         for name in names.sorted().prefix(Self.maximumStoredFiles) {
-            guard name.hasSuffix(".json"), let id = UUID(uuidString: String(name.dropLast(5))),
-                  name == Self.fileName(for: id) else { continue }
+            guard let id = UUID(uuidString: String(name.dropLast(5))) else { continue }
             guard let data = try? PrivateFiles.readBounded(Paths.join(folder, name),
                                                            maxBytes: RuleValidationLimits.maximumImportBytes,
                                                            followLinks: false),
@@ -121,6 +139,22 @@ public actor RuleSetStore: RuleSetStoring {
         imported.rules = imported.rules.map { var rule = $0; rule.id = UUID(); return rule }
         try await save(imported)
         return imported
+    }
+
+    /// Atomic writes leave a hidden `.<name>.tmp-<uuid>` file only if the process died mid-save. This store's own
+    /// leftovers, once they are an hour old (so a save in progress in another process is never touched), are removed.
+    /// Only names of exactly that shape, only regular files, only inside this folder.
+    private static func sweepStaleTemporaries(in folder: String, names: [String]) {
+        let cutoff = Date().addingTimeInterval(-3_600)
+        for name in names where name.hasPrefix(".") && name.contains(".json.tmp-") {
+            let stem = name.dropFirst().components(separatedBy: ".json.tmp-")
+            guard stem.count == 2, UUID(uuidString: stem[0]) != nil, UUID(uuidString: stem[1]) != nil else { continue }
+            let path = Paths.join(folder, name)
+            var st = stat()
+            guard lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFREG,
+                  Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec)) < cutoff else { continue }
+            unlink(path)
+        }
     }
 
     // MARK: Files
