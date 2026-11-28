@@ -517,7 +517,7 @@ Astra, back and read-only, posted four review cases against the undo changes. Al
 
 **Status:** OPEN. **Owner:** opus. **Where:** `Sources/SquaredAwayCore/OperationUndoer.swift:216-221` `trashCopyIfOurs` checks that the copy is the recorded one and never asks whether its folder is still added. The top of `reversal` checks only `fromPath` for these two paths.
 
-**Failing test:** `aCopyInARemovedFolderIsLeftAlone`: original back in added folder A, verified copy in folder B, B added then removed. Preview blocks 0; undo reports restored 1 and the copy is gone from B (into the test image's Trash). This exercises the "original already back" branch. The ordinary cross-volume undo (original restored from the Trash, then the copy trashed) uses the same function; that branch I read, I did not run with a removed folder.
+**Failing test:** `aCopyInARemovedFolderIsLeftAlone`: original back in added folder A, verified copy in folder B, B added then removed. Preview blocks 0; undo reports restored 1 and the copy is gone from B (into the test image's Trash). This exercises the "original already back" branch. Added 09:15, `afterACrossVolumeMoveACopyInARemovedFolderIsLeftAlone`: the ordinary path, a real cross-volume move between two test images and then the destination folder removed. Undo restores the original from its volume's Trash (restored 1, skipped 0) and then sends the copy to the Trash from the removed folder. So the finding holds on the path every cross-volume undo takes, not only at the AS-012 checkpoint.
 
 **Reach, not established:** in the sandboxed app a removed folder also loses its access grant, so the Trash step may simply fail there and be reported; I have no run that shows it.
 

@@ -416,6 +416,38 @@ struct UndoPreviewSafetyTests {
         await e.roots.stopAccessingAll()
     }
 
+    /// AS-028 on the ordinary path: a real cross-volume move (original in its volume's Trash, verified copy
+    /// on the other volume), then the folder holding the copy is removed. Whatever undo does with the
+    /// original, the copy in the removed folder must be left alone, and the preview must say what undo does.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func afterACrossVolumeMoveACopyInARemovedFolderIsLeftAlone() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume); let e = try await f.live()
+        let (image, destinationRoot) = try secondVolume()
+        defer { image.detach() }
+        let source = try f.file("moved-\(UUID().uuidString).txt", "one of two places")
+        try await e.roots.addRoot(destinationRoot)
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        let plan = try await e.planner.plan(manual: [.move(from: source, to: destination)], roots: [f.root, destinationRoot])
+        let run = try await e.applier.apply(plan, progress: { _ in })
+        let entry = try #require(run.entries.first { $0.outcome == .done })
+        try #require(volume.owns(try #require(entry.sourceTrashPath)))
+        try await e.roots.removeRoot(destinationRoot)
+
+        var report: UndoReport?
+        // AS-028 (Medium, open): known issue until the engine leaves the copy alone.
+        await withKnownIssue("AS-028: undo trashes the copy in a removed folder after restoring the original") {
+            report = try await previewThenUndo(f, e, run).1
+            #expect(f.fm.fileExists(atPath: destination.path), "undo sent the copy to the Trash from a folder that is no longer added")
+        }
+        let atSource = try? f.content(source), atCopy = try? String(contentsOf: destination, encoding: .utf8)
+        let inTrash = try? String(contentsOfFile: try #require(entry.sourceTrashPath), encoding: .utf8)
+        print("UNDO-PREVIEW-NOTE AS-028 ordinary path: undo restored \(report?.restored ?? -1), skipped \(report?.skipped.map { $0.message ?? "" } ?? []); original back: \(atSource != nil), original still in the Trash: \(inTrash != nil), copy still in the removed folder: \(atCopy != nil)")
+        #expect([atSource, atCopy, inTrash].compactMap { $0 }.allSatisfy { $0 == "one of two places" })
+        #expect(atSource != nil || atCopy != nil || inTrash != nil, "the bytes must still exist somewhere")
+        await e.roots.stopAccessingAll()
+    }
+
     /// R4: a link whose target does not exist was moved to another volume; its original is gone from the
     /// Trash, so undo has to copy the link back. Copying a link never needs its target, so neither the
     /// preview nor undo may refuse because the target cannot be read.
