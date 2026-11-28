@@ -94,12 +94,12 @@ public struct OperationUndoer: OperationUndoing {
                 throw Skip("The tag was there before the run (or the record cannot show it was not), so it stays.")
             }
             let path = Paths.standardized(entry.fromPath)
-            _ = try located(path, as: entry.resultIdentity, or: entry.original, what: "tagged")
+            let current = try located(path, as: entry.resultIdentity, or: entry.original, what: "tagged")
             let real = Paths.canonicalItem(path)
             guard gate.isGranted(canonical: real), !ProtectedPaths.isProtectedItem(real) else {
                 throw Skip("It is outside the folders you added.")
             }
-            _ = try TagStore.remove(tag, from: path)
+            _ = try TagStore.remove(tag, from: real, expected: current)
 
         default:
             throw Skip("Arbor does not know how to undo a \"\(entry.kind)\" record.")

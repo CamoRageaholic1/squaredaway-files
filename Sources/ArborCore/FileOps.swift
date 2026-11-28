@@ -33,8 +33,10 @@ enum FileOps {
 
     static func errnoText() -> String { String(cString: strerror(errno)) }
 
+    /// Opens the folder by its canonical spelling with O_NOFOLLOW_ANY: if any component became a link
+    /// after the check, the kernel refuses (ELOOP) instead of following it (SR-B2).
     static func openFolder(_ path: String) throws -> Folder {
-        let fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        let fd = open(Paths.canonicalFolder(path), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard fd >= 0 else { throw Failure("The folder \(path) cannot be opened: \(errnoText()).", code: errno) }
         return try Folder(fd: fd)
     }
@@ -42,11 +44,11 @@ enum FileOps {
     /// Opens `path`, creating missing folders one at a time. Each new folder is checked where it really
     /// lands before it is made, and opened without following links right after.
     static func openOrCreateFolder(_ path: String, gate: SafetyGate) throws -> (Folder, created: [(String, FileIdentity)]) {
-        var existing = Paths.standardized(path)
+        var existing = Paths.canonicalFolder(path)
         var missing: [String] = []
         var fd: Int32
         while true {
-            fd = open(existing, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            fd = open(existing, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
             if fd >= 0 { break }
             guard errno == ENOENT, existing != "/" else {
                 throw Failure("The folder \(existing) cannot be opened: \(errnoText()).")
@@ -88,7 +90,7 @@ enum FileOps {
 
     /// Same-volume move. The kernel refuses atomically if anything exists at the destination.
     static func renameExclusive(_ from: Folder, _ fromName: String, _ to: Folder, _ toName: String) throws {
-        guard renameatx_np(from.fd, fromName, to.fd, toName, UInt32(RENAME_EXCL)) == 0 else {
+        guard renameatx_np(from.fd, fromName, to.fd, toName, UInt32(RENAME_EXCL) | UInt32(RENAME_NOFOLLOW_ANY)) == 0 else {
             if errno == EEXIST { throw Failure("\(Paths.join(to.realPath, toName)) already exists; Arbor never overwrites.") }
             throw Failure("Moving \(fromName) failed: \(errnoText()).")
         }
@@ -97,7 +99,8 @@ enum FileOps {
     /// Same, from an absolute path, for a source folder this process may not open (the Trash, which
     /// privacy protection keeps unlistable) but may rename out of.
     static func renameExclusive(path from: String, _ to: Folder, _ toName: String) throws {
-        guard renameatx_np(AT_FDCWD, from, to.fd, toName, UInt32(RENAME_EXCL)) == 0 else {
+        guard renameatx_np(AT_FDCWD, Paths.canonicalItem(from), to.fd, toName,
+                           UInt32(RENAME_EXCL) | UInt32(RENAME_NOFOLLOW_ANY)) == 0 else {
             if errno == EEXIST { throw Failure("\(Paths.join(to.realPath, toName)) already exists; Arbor never overwrites.") }
             throw Failure("Moving \(from) failed: \(errnoText()).")
         }

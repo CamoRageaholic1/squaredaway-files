@@ -14,6 +14,7 @@ struct ItemInfo: Sendable {
     var tags: [String]
     var isPlaceholder: Bool
     var isHidden: Bool          // dot-name or the hidden flag, except iCloud stubs
+    var isSpecial: Bool         // FIFO, device or socket: never opened
     var identity: FileIdentity
     var snapshot: FileSnapshot
 
@@ -89,6 +90,7 @@ enum ItemReader {
             tags: TagStore.names(path),
             isPlaceholder: placeholder,
             isHidden: stubName == nil && (diskName.hasPrefix(".") || hiddenFlag),
+            isSpecial: type == S_IFIFO || type == S_IFCHR || type == S_IFBLK || type == S_IFSOCK,
             identity: FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino),
                                    isDirectory: type == S_IFDIR, isSymlink: type == S_IFLNK),
             snapshot: FileSnapshot(stat: st, kind: kind))

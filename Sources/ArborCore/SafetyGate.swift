@@ -49,6 +49,10 @@ struct SafetyGate: Sendable {
         case .addTag(let url, let tag):
             var v = checkSource(url, expected: expectedSource)
             if v.refusal == nil, !TagStore.isValid(tag) { v.refusal = "\"\(tag)\" is not a usable tag." }
+            // Tagging goes through a no-follow handle on the item itself: links and special files are refused.
+            if v.refusal == nil, let item = v.source, item.kind == .symlink || item.isSpecial {
+                v.refusal = "Tags are only set on files and folders, not on links or special files."
+            }
             if let item = v.source, item.tags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
                 v.add(.noChange)
             }
@@ -107,6 +111,8 @@ struct SafetyGate: Sendable {
         }
         if let destDevice = FileIdentity.device(ofNearestExisting: folderCanonical), destDevice != item.identity.device {
             v.add(.crossVolume)
+            // Copying would open it; a FIFO would block and a device would read hardware (SR-C7).
+            if item.isSpecial { v.refusal = "Special files (pipes, devices, sockets) are not copied to another disk." }
         }
         return v
     }

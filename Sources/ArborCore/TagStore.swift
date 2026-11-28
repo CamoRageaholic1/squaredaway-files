@@ -31,36 +31,68 @@ enum TagStore {
         (rawEntries(path) ?? []).map(name(of:)).filter { !$0.isEmpty }
     }
 
+    /// Opens the item itself for its metadata (SR-C3): only a regular file or a folder (never a link,
+    /// FIFO, device or socket), canonical path, O_NOFOLLOW_ANY so no link is followed anywhere, O_NONBLOCK,
+    /// and the open handle must be the expected object.
+    static func openItem(_ path: String, expected: FileIdentity) throws -> Int32 {
+        let real = Paths.canonicalItem(path)
+        var st = stat()
+        guard lstat(real, &st) == 0 else { throw TagError("\(path) is gone") }
+        let type = st.st_mode & S_IFMT
+        guard type == S_IFREG || type == S_IFDIR else { throw TagError("tags are only set on files and folders, not links or special files") }
+        let fd = open(real, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw TagError(String(cString: strerror(errno))) }
+        var fst = stat()
+        guard fstat(fd, &fst) == 0, Int64(fst.st_dev) == expected.device, UInt64(fst.st_ino) == expected.inode else {
+            close(fd)
+            throw TagError("\(path) changed just before the step")
+        }
+        return fd
+    }
+
+    private static func entries(_ fd: Int32) -> [String]? {
+        let size = fgetxattr(fd, attribute, nil, 0, 0, 0)
+        if size < 0 { return errno == ENOATTR ? [] : nil }
+        guard size < 1 << 20 else { return nil }
+        var data = Data(count: size)
+        let read = data.withUnsafeMutableBytes { fgetxattr(fd, attribute, $0.baseAddress, size, 0, 0) }
+        guard read >= 0 else { return nil }
+        if read == 0 { return [] }
+        return (try? PropertyListSerialization.propertyList(from: data.prefix(read), format: nil)) as? [String]
+    }
+
+    private static func write(_ entries: [String], to fd: Int32) throws {
+        if entries.isEmpty {
+            guard fremovexattr(fd, attribute, 0) == 0 || errno == ENOATTR else { throw TagError(String(cString: strerror(errno))) }
+            return
+        }
+        let data = try PropertyListSerialization.data(fromPropertyList: entries, format: .binary, options: 0)
+        let result = data.withUnsafeBytes { fsetxattr(fd, attribute, $0.baseAddress, $0.count, 0, 0) }
+        guard result == 0 else { throw TagError(String(cString: strerror(errno))) }
+    }
+
     /// Appends one tag, leaving every existing entry byte-identical. Returns false if it was already there.
-    static func add(_ tag: String, to path: String) throws -> Bool {
-        guard var entries = rawEntries(path) else { throw TagError("the existing tags could not be read") }
-        if entries.contains(where: { name(of: $0).caseInsensitiveCompare(tag) == .orderedSame }) { return false }
-        entries.append(tag)
-        try write(entries, to: path)
+    static func add(_ tag: String, to path: String, expected: FileIdentity) throws -> Bool {
+        let fd = try openItem(path, expected: expected)
+        defer { close(fd) }
+        guard var list = entries(fd) else { throw TagError("the existing tags could not be read") }
+        if list.contains(where: { name(of: $0).caseInsensitiveCompare(tag) == .orderedSame }) { return false }
+        list.append(tag)
+        try write(list, to: fd)
         return true
     }
 
     /// Removes the tag Arbor added. Returns false if it is no longer there.
-    static func remove(_ tag: String, from path: String) throws -> Bool {
-        guard var entries = rawEntries(path) else { throw TagError("the existing tags could not be read") }
-        guard let index = entries.firstIndex(where: { name(of: $0) == tag })
-                ?? entries.firstIndex(where: { name(of: $0).caseInsensitiveCompare(tag) == .orderedSame })
+    static func remove(_ tag: String, from path: String, expected: FileIdentity) throws -> Bool {
+        let fd = try openItem(path, expected: expected)
+        defer { close(fd) }
+        guard var list = entries(fd) else { throw TagError("the existing tags could not be read") }
+        guard let index = list.firstIndex(where: { name(of: $0) == tag })
+                ?? list.firstIndex(where: { name(of: $0).caseInsensitiveCompare(tag) == .orderedSame })
         else { return false }
-        entries.remove(at: index)
-        if entries.isEmpty {
-            guard removexattr(path, attribute, XATTR_NOFOLLOW) == 0 || errno == ENOATTR else {
-                throw TagError(String(cString: strerror(errno)))
-            }
-        } else {
-            try write(entries, to: path)
-        }
+        list.remove(at: index)
+        try write(list, to: fd)
         return true
-    }
-
-    private static func write(_ entries: [String], to path: String) throws {
-        let data = try PropertyListSerialization.data(fromPropertyList: entries, format: .binary, options: 0)
-        let result = data.withUnsafeBytes { setxattr(path, attribute, $0.baseAddress, $0.count, 0, XATTR_NOFOLLOW) }
-        guard result == 0 else { throw TagError(String(cString: strerror(errno))) }
     }
 
     struct TagError: Error, LocalizedError {

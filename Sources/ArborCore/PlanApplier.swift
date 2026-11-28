@@ -117,14 +117,18 @@ public struct PlanApplier: PlanApplying {
                 let target = try verifiedTarget(source, gate: gate)
                 try await log.markStarted(entry.id, original: source.identity)
                 let trashed = try FileOps.trash(target)
-                try await log.finish(entry.id, .done, toPath: trashed,
-                                     message: trashed == nil ? "In the Trash; the Trash did not say under which name." : nil,
-                                     result: trashed.flatMap { FileSnapshot.of($0) })
+                // SR-C4: the item the Trash reports must be the item that was trashed, or the record is unproven.
+                guard let trashed, let landed = FileSnapshot.of(trashed),
+                      landed.device == source.identity.device, landed.fileID == source.identity.inode else {
+                    return try await log.finish(entry.id, .needsRecovery, toPath: trashed,
+                                                message: "Moved to the Trash, but Arbor could not confirm which item is there, so undo leaves it alone.")
+                }
+                try await log.finish(entry.id, .done, toPath: trashed, result: landed)
 
             case .addTag(_, let tag):
                 let target = try verifiedTarget(source, gate: gate)
                 try await log.markStarted(entry.id, original: source.identity, tagWasPresent: false)
-                let added = try TagStore.add(tag, to: target)
+                let added = try TagStore.add(tag, to: target, expected: source.identity)
                 try await log.finish(entry.id, added ? .done : .skipped, message: added ? nil : "Nothing to change.",
                                      result: FileSnapshot.of(target), tagWasPresent: !added)
             }
