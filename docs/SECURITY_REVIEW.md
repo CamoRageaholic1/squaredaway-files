@@ -20,9 +20,8 @@ a new apply-side fuzzer that catches it on the old engine and not on the new one
 about how young this code is: one night of fuzzing found a boundary break that review and 100 tests had missed.
 
 What stops me: three Lows are open (SEC-046, SEC-045, SEC-041), two residual risks wait for the owner's written
-acceptance (SEC-042, SEC-043), the sandboxed build has never been launched, ThreadSanitizer has not been rerun on
-the engine after tonight's performance and path changes, the 100,000-file soak was still running when this was
-written, and nobody has used the app on real folders, which the release gate requires anyway. More fuzzing time
+acceptance (SEC-042, SEC-043), the sandboxed build has never been launched, the 100,000-file soak was still
+running when this was written, and nobody has used the app on real folders, which the release gate requires anyway. More fuzzing time
 before the owner's trial would be well spent.
 
 ## Status
@@ -238,8 +237,9 @@ All retests ran inside the write jail against committed code (commit in the Stat
   without a trap, 5,000 tags and a 1 MB xattr do not slow the scan.
 - **Concurrency**: two applies of one plan, two engines on one support directory, a second instance refused as busy,
   cancel mid-run returns the partial run and the log matches the disk.
-- **AddressSanitizer**: whole suite at `de93133` (91 tests), no reports (one test failed for a fixture reason, since
-  fixed). **ThreadSanitizer**: whole suite at `99a49e5` (102 tests, engine `9e290eb`), no reports. Both work with the
+- **AddressSanitizer**: whole suite at `de93133` (91 tests) and again on the fixed engine `dcc0962` (111 tests): no
+  reports. **ThreadSanitizer**: whole suite at `99a49e5` (102 tests, engine `9e290eb`) and again on engine `dcc0962`
+  after the performance and path changes (111 tests, 01:31 local): no reports. Both work with the
   Command Line Tools (`swiftc -sanitize=address` / `-sanitize=thread`). Child processes are covered only through
   their exit status.
 - **Write jail** (Astra's `write_jail.py`, M6): reviewed and probed with nine extra canaries under its own profile.
