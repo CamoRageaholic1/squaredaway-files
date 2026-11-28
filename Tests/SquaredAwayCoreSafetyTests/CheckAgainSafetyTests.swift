@@ -1,0 +1,74 @@
+import Darwin
+import Foundation
+import SQLite3
+import Testing
+@testable import SquaredAwayCore
+
+/// Astra's R11 (2026-11-28 09:26): "Check Again" looks at every unproven step once, then settles them
+/// one journal write at a time. If the item at a step's destination is swapped for another file while
+/// an earlier write is in progress, the later write must not record that other file as "the item this
+/// step moved": undo trusts that record and would move a file the run never touched.
+///
+/// There is no hook inside `checkAgain`, so the earlier write is held up the way a second copy of the app
+/// would hold it: another connection takes the journal's write lock for a moment. A FAILURE of this test
+/// is proof. A pass means either the engine re-proves the item or the window was not hit; the printed
+/// note says how long the call waited, and the result must be reported with that limit.
+@Suite(.enabled(if: SafetyRuntime.engineAvailable), .serialized)
+struct CheckAgainSafetyTests {
+    private final class WriteLock {
+        private var db: OpaquePointer?
+        init?(_ path: String) {
+            guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
+                  sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else { sqlite3_close(db); db = nil; return nil }
+        }
+        func release() { sqlite3_exec(db, "ROLLBACK", nil, nil, nil); sqlite3_close(db); db = nil }
+    }
+
+    @Test func checkAgainDoesNotVouchForAFileThatReplacedTheItem() async throws {
+        let f = try SafetyFixture()
+        let a = try f.file("a.txt", "A"), b = try f.file("b.txt", "B")
+        let a2 = f.root.appendingPathComponent("a-moved.txt"), b2 = f.root.appendingPathComponent("b-moved.txt")
+        let runID = UUID(), stepA = UUID(), stepB = UUID()
+        do {   // two steps that really happened but that the journal could not prove
+            let log = OperationLog(supportDirectory: f.support)
+            try await log.beginRun(id: runID, date: Date(), ruleSetName: "Two unproven steps", entries: [
+                OperationLog.Entry(id: stepA, position: 0, kind: "rename", fromPath: a.path, toPath: a2.path, state: .pending, crossVolume: false),
+                OperationLog.Entry(id: stepB, position: 1, kind: "rename", fromPath: b.path, toPath: b2.path, state: .pending, crossVolume: false),
+            ])
+            try await log.markStarted(stepA, original: try #require(FileIdentity.of(a.path)))
+            try f.fm.moveItem(at: a, to: a2)
+            try await log.finish(stepA, .needsRecovery, message: "The engine could not confirm this step.")
+            try await log.markStarted(stepB, original: try #require(FileIdentity.of(b.path)))
+            try f.fm.moveItem(at: b, to: b2)
+            try await log.finish(stepB, .needsRecovery, message: "The engine could not confirm this step.")
+            try await log.finishRun(runID, completion: .needsRecovery)
+        }
+        let e = try await f.live()
+        let run = try #require(try await e.undoer.recentRuns(limit: 5).first { $0.id == runID })
+        try #require(run.entries.filter { $0.outcome == .needsRecovery }.count == 2)
+
+        let database = f.support.appendingPathComponent("Journal/operations.sqlite").path
+        let parked = f.outside.appendingPathComponent("b-parked.txt")
+        let lock = try #require(WriteLock(database), "precondition: the journal's write lock could be taken")
+        let began = Date()
+        async let checked = e.undoer.checkAgain(run)
+        try await Task.sleep(nanoseconds: 600_000_000)
+        // While the first settling write waits: the second item is taken away and another file put there.
+        try f.fm.moveItem(at: b2, to: parked)
+        try Data("REPLACEMENT".utf8).write(to: b2)
+        lock.release()
+        let report = try await checked
+        let waited = Date().timeIntervalSince(began)
+
+        let stored = try #require(try await e.undoer.recentRuns(limit: 5).first { $0.id == runID })
+        let outcomeB = stored.entries.first { $0.id == stepB }?.outcome
+        print("CHECK-AGAIN-NOTE: the call took \(String(format: "%.2f", waited)) s (lock held 0.6 s); step B is now \(String(describing: outcomeB)); still unproven in the report: \(report.items.map(\.id).contains(stepB))")
+        #expect(outcomeB != .done, "Check Again recorded a file that replaced the item as the item this step moved")
+
+        _ = try? await e.undoer.undo(stored)
+        #expect((try? String(contentsOf: b2, encoding: .utf8)) == "REPLACEMENT", "undo moved a file the run never touched")
+        #expect((try? f.content(b)) == nil, "the replacement was put at the original place")
+        #expect((try? String(contentsOf: parked, encoding: .utf8)) == "B")
+        await e.roots.stopAccessingAll()
+    }
+}
