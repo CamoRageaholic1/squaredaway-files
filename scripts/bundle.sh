@@ -6,7 +6,8 @@
 #            read-write, app-scope bookmarks: exactly the three keys of SR-H2) and hardened runtime, then verify
 #            the signature and that no other entitlement slipped in. Ad-hoc signed: for local testing, not
 #            distribution.
-#   --sandbox-debug  TEST ONLY, never a release artifact: a DEBUG build (so the dev driver exists) signed with the
+#   --sandbox-debug  TEST ONLY, never a release artifact (bundled as "SquaredAway Files Sandbox Test.app" with its own
+#            bundle id dev.camozeroday.squaredawayfiles.sandboxtest, so it has its own container): a DEBUG build (so the dev driver exists) signed with the
 #            same minimal sandbox entitlements and hardened runtime, so the sandbox itself can be exercised by
 #            scripts/sandbox-test.sh. The plain --sandbox and --debug flags still refuse to combine.
 #   --debug  also recompile the app executable with -DDEBUG -Onone -g. Only DEBUG builds contain the
@@ -38,6 +39,14 @@ for arg in "$@"; do
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
+if (( SANDBOX_TEST )); then
+  # SEC-047: the test-only variant is a DIFFERENT app: its own name, executable, bundle id and therefore its own
+  # container, so it can never touch the real app's folders list, journal or running process.
+  NAME="SquaredAway Files Sandbox Test"
+  EXEC=SquaredAwayFilesSandboxTest
+  BUNDLE_ID=dev.camozeroday.squaredawayfiles.sandboxtest
+  APP="$OUT/$NAME.app"
+fi
 (( SANDBOX && DEBUG && !SANDBOX_TEST )) && { echo "--sandbox is a release variant; do not combine it with --debug" >&2; exit 2; }
 (( DO_BUILD || DEBUG )) && ./scripts/build.sh
 [[ -x "$OUT/$BIN" ]] || { echo "missing $OUT/$BIN; run ./scripts/build.sh first" >&2; exit 1; }

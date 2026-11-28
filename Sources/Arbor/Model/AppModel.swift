@@ -63,6 +63,14 @@ struct UndoSession: Identifiable {
     var restorable: [OperationEntry] { run.entries.filter { $0.outcome == .done } }
 }
 
+/// Where the engine says the items of a run that ended uncertain are, for the "Where are my files?" sheet.
+struct RecoverySession: Identifiable {
+    enum Phase { case loading, loaded(RecoveryReport), failed(String) }
+    let id = UUID()
+    var run: OperationRun
+    var phase: Phase = .loading
+}
+
 struct AlertInfo: Identifiable {
     let id = UUID()
     var title: String
@@ -79,6 +87,10 @@ final class AppModel {
     var roots: [URL] = []
     /// Saved folders the last launch could not bring back, with the reason. Shown in a dismissible banner.
     var restoreIssues: [RootRestoreIssue] = []
+    /// The newest run that did not finish (cut short by Quit, a crash or power loss) and that the user has not been
+    /// told about yet. Shown in a banner at launch with Review and Undo (AS-021).
+    var interruptedRun: OperationRun?
+    var recoverySession: RecoverySession?
     /// Saved rule sets that could not be loaded (for example one that no longer passes validation), with the reason.
     /// They are listed by name; the files stay on disk untouched.
     var ruleSetIssues: [RuleSetLoadIssue] = []
@@ -157,8 +169,12 @@ final class AppModel {
     /// True while any sheet is up, any request is in flight, or the app is quitting. Every command that starts
     /// something checks this first, and the buttons and menu items are disabled by it.
     var isBusy: Bool {
-        planSession != nil || undoSession != nil || editingRuleSet != nil || pending != nil || isShuttingDown
+        planSession != nil || undoSession != nil || editingRuleSet != nil || recoverySession != nil || pending != nil || isShuttingDown
     }
+
+    /// A run or an undo is going on right now. Quit asks before it interrupts one.
+    var isApplying: Bool { applyTask != nil }
+    var isUndoing: Bool { undoTask != nil }
 
     private func beginRequest(_ kind: PendingRequest) -> Int? {
         guard !isBusy else { return nil }
@@ -200,8 +216,95 @@ final class AppModel {
         activeRuleSetID = ruleSets.first?.id
         if let first = roots.first { select(.root(first)) }
         didRestore = true
+        await checkLastRun()
         if !pendingOpen.isEmpty { let urls = pendingOpen; pendingOpen = []; openFolders(urls) }
     }
+
+    // MARK: A run that did not finish (AS-021, O9-1)
+
+    private static let acknowledgedKey = "acknowledgedRuns"
+
+    private var acknowledgedRuns: Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: Self.acknowledgedKey) ?? [])
+    }
+
+    /// The user has been shown this run, so it is not announced again.
+    private func acknowledge(_ id: UUID) {
+        var ids = UserDefaults.standard.stringArray(forKey: Self.acknowledgedKey) ?? []
+        guard !ids.contains(id.uuidString) else { return }
+        ids.append(id.uuidString)
+        UserDefaults.standard.set(Array(ids.suffix(200)), forKey: Self.acknowledgedKey)
+    }
+
+    /// Reading the journal at launch is also what makes the engine settle work an interrupted run left half-done. If
+    /// the newest runs include one that did not complete and was never shown, say so: how much was done, and what
+    /// the user can do about it.
+    private func checkLastRun() async {
+        guard let runs = try? await engine.undoer.recentRuns(limit: 5) else { return }
+        let seen = acknowledgedRuns
+        interruptedRun = runs.first { $0.completion != .completed && !$0.isUndone && !seen.contains($0.id.uuidString) }
+    }
+
+    func dismissInterruptedRun() {
+        if let run = interruptedRun { acknowledge(run.id) }
+        interruptedRun = nil
+    }
+
+    // MARK: Where are my files? (the recovery report)
+
+    func reviewRecovery(_ run: OperationRun) {
+        guard recoverySession == nil, planSession == nil, undoSession == nil, editingRuleSet == nil, !isShuttingDown else { return }
+        acknowledge(run.id)
+        interruptedRun = nil
+        let session = RecoverySession(run: run)
+        recoverySession = session
+        Task {
+            do {
+                let report = try await engine.undoer.recoveryReport(for: run)
+                if recoverySession?.id == session.id { recoverySession?.phase = .loaded(report) }
+            } catch {
+                if recoverySession?.id == session.id { recoverySession?.phase = .failed(error.localizedDescription) }
+            }
+        }
+    }
+
+    /// From the result sheet of a run that ended uncertain.
+    func reviewRecoveryFromResult() {
+        var shown: OperationRun?
+        switch planSession?.phase {
+        case .finished(let run): shown = run
+        case .cancelled(let run): shown = run
+        default: break
+        }
+        closePlanSession()
+        if let shown { reviewRecovery(shown) }
+    }
+
+    /// Looks again (this writes only the journal, never a file): entries that can now be proven become undoable.
+    func checkRecoveryAgain() {
+        guard let session = recoverySession, case .loaded = session.phase, !isShuttingDown else { return }
+        recoverySession?.phase = .loading
+        Task {
+            do {
+                let report = try await engine.undoer.checkAgain(session.run)
+                if recoverySession?.id == session.id { recoverySession?.phase = .loaded(report) }
+            } catch {
+                if recoverySession?.id == session.id { recoverySession?.phase = .failed(error.localizedDescription) }
+            }
+        }
+    }
+
+    /// "Undo the finished part": the normal undo confirmation for this run (the engine only acts on what it can prove).
+    func undoFromRecovery() {
+        guard let run = recoverySession?.run else { return }
+        recoverySession = nil
+        presentUndo(run)
+    }
+
+    func closeRecovery() { recoverySession = nil }
+
+    /// "Undo the finished part" from the launch banner.
+    func presentUndoFromBanner(_ run: OperationRun) { presentUndo(run) }
 
     /// Folders handed to the app by the system: dropped on the Dock icon, or opened with "Open With". This is the
     /// same grant path as the Add Folder panel (the system gives the app access to exactly these folders, and the
@@ -443,6 +546,11 @@ final class AppModel {
             if let fresh {
                 if PlanSession.signature(fresh) != PlanSession.signature(session.plan) {
                     markStale("Files changed since this preview was made. Refresh it before applying.")
+                } else {
+                    // Same promise: keep the FRESH plan. Its source snapshots are newer, and the engine can forget the
+                    // old one (it only remembers a bounded number of previews).
+                    planSession?.plan = fresh
+                    tree.setHighlights(fresh)
                 }
             } else if case .none = session.source {
                 // No way to re-check (never happens for previews the app builds): leave it to the engine.
@@ -516,10 +624,17 @@ final class AppModel {
                     Task { @MainActor in self.updateProgress(p) }
                 }
                 planSession?.phase = .finished(run)   // PlanSheet reads run.completion
-            } catch is CancellationError {
-                planSession?.phase = .cancelled(nil)
+                if run.completion != .completed { acknowledge(run.id) }   // the result sheet is showing it
             } catch {
-                planSession?.phase = .failed(error.localizedDescription)
+                if String(describing: error) == "busy" {
+                    // ArborError.busy: another apply or undo holds the run lease. Nothing was changed and the preview is
+                    // still valid: stay on it so Apply can be pressed again (O9-3). (Matched by its case name because the
+                    // app-model probe runner compiles AppModel.swift against API.swift only.)
+                    planSession?.phase = .preview
+                    alert = AlertInfo(title: "Another run is in progress", message: "Another apply or undo is running. Try again when it finishes.")
+                } else {
+                    planSession?.phase = .failed(error.localizedDescription)
+                }
             }
             applyTask = nil
             isCancellingApply = false
@@ -528,7 +643,7 @@ final class AppModel {
     }
 
     private func updateProgress(_ p: ApplyProgress) {
-        guard case .applying = planSession?.phase else { return }
+        guard case .applying(let current) = planSession?.phase, p.completed >= current.completed else { return }   // updates can arrive out of order
         planSession?.phase = .applying(p)
     }
 

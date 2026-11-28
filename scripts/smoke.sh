@@ -7,7 +7,7 @@
 # Two parts:
 #  1. The release bundle itself: right name and bundle id, signed, hardened runtime, no debug switches or
 #     network symbols in the binary, SVG and attribution inside it.
-#  2. The engine flow in scripts/smoke/main.swift: the same ArborEngine.live(supportDirectory:) the app calls,
+#  2. (inside the write-jail) The engine flow in scripts/smoke/main.swift: the same ArborEngine.live(supportDirectory:) the app calls,
 #     on a temporary tree and a disposable support folder (plan, apply, replay refused, relaunch, undo history,
 #     undo, manual rename). It never touches a real folder and never creates a folder (nothing reaches the Trash).
 # The release app has no scripting hooks by design (no ARBOR_DEMO), so the UI itself is not driven here.
@@ -47,4 +47,7 @@ print "ok:   release bundle: name, id, signature, hardened runtime, resources, n
 mkdir -p "$OUT/smoke"
 swiftc -swift-version 5 -target arm64-apple-macosx14.0 -O -I "$OUT" -L "$OUT" -lArborCore \
   scripts/smoke/main.swift -o "$OUT/smoke/smoke"
-exec "$OUT/smoke/smoke"
+# The flow drives the live engine, so it runs inside the write-jail like every other engine test: it may write only to
+# its own unique temp root (and .build, and the real Trash, which it never uses). write_jail.py refuses to fall back to
+# running unjailed. It sets ARBOR_TEST_TEMP_ROOT and TMPDIR for the child.
+exec python3 "$PWD/Tests/ArborCoreSafetyTests/write_jail.py" -- "$PWD/$OUT/smoke/smoke"

@@ -30,6 +30,18 @@ enum DemoDriver {
                 case "snap":
                     let bits = arg.split(separator: " ").map(String.init)
                     snap(dir.appendingPathComponent(bits.first ?? "snap"), target: bits.count > 1 ? bits[1] : "", model: model)
+                case "bigtree":     // N small files in a temp root and a rule that renames them all (no folder is created)
+                    let n = Int(arg) ?? 3000
+                    let root = URL(fileURLWithPath: "/private/tmp/SquaredAwayDemo/Big", isDirectory: true)
+                    try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                    for i in 0..<n { try? Data(count: 8).write(to: root.appendingPathComponent(String(format: "f%05d.txt", i))) }
+                    try? await model.engine.roots.addRoot(root)
+                    model.roots.append(root.resolvingSymlinksInPath()); model.select(.root(root.resolvingSymlinksInPath()))
+                    model.saveRuleSet(RuleSet(name: "Rename all", rules: [Rule(name: "Rename", conditions: [.extensionIn(["txt"])], action: .rename(template: "{name}-x.{ext}"))]))
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                case "reviewlast": if let r = model.interruptedRun { model.reviewRecovery(r) }
+                case "interrupted": print("demo: interrupted run=\(model.interruptedRun.map { "\($0.ruleSetName) completion=\($0.completion.rawValue) done=\($0.entries.filter { $0.outcome == .done }.count) total=\($0.entries.count)" } ?? "none")")
+                case "crash": kill(getpid(), SIGKILL)      // a hard kill: no Quit, no cleanup, like a crash or power loss
                 case "demotree": await makeDemoTree(model: model, name: arg.isEmpty ? "Downloads" : arg)
                 case "expand": model.tree.debugExpand(named: arg)
                 case "select": model.tree.debugSelect(named: arg)

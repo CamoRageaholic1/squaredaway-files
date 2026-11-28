@@ -44,20 +44,26 @@ struct ConditionDraft: Identifiable, Hashable {
     var number: Double = 0
     var unit: SizeUnit = .mb
     var fileKind: FileNode.Kind = .file
+    /// The text this draft was opened with (nil for a new condition). An untouched stored condition must survive the
+    /// editor EXACTLY, spaces included (AS-022): the engine matches spaces as written.
+    var originalText: String?
+
+    static let maxDays = 100_000                 // the engine's RuleValidationLimits.maximumDays
+    static let maxSizeBytes = 1e15               // far beyond any file; keeps the conversion to Int64 safe
 
     init(kind: Kind = .extensionIn) { self.kind = kind }
 
     init(_ c: Condition) {
         switch c {
         case .extensionIn(let l): kind = .extensionIn; text = l.joined(separator: ", ")
-        case .nameContains(let s): kind = .nameContains; text = s
-        case .nameGlob(let s): kind = .nameGlob; text = s
+        case .nameContains(let s): kind = .nameContains; text = s; originalText = s
+        case .nameGlob(let s): kind = .nameGlob; text = s; originalText = s
         case .nameRegex(let s): kind = .nameRegex; text = s
         case .sizeAtLeast(let b): kind = .sizeAtLeast; (number, unit) = Self.split(b)
         case .sizeAtMost(let b): kind = .sizeAtMost; (number, unit) = Self.split(b)
         case .olderThan(let d): kind = .olderThan; number = Double(d)
         case .newerThan(let d): kind = .newerThan; number = Double(d)
-        case .hasTag(let t): kind = .hasTag; text = t
+        case .hasTag(let t): kind = .hasTag; text = t; originalText = t
         case .isKind(let k): kind = .isKind; fileKind = k
         }
     }
@@ -75,19 +81,32 @@ struct ConditionDraft: Identifiable, Hashable {
     }
 
     var condition: Condition {
-        let t = text.trimmingCharacters(in: .whitespaces)
+        // Trimmed only when the user changed it; an unedited stored value is kept exactly as it was.
+        let t = text == originalText ? text : text.trimmingCharacters(in: .whitespaces)
         switch kind {
         case .extensionIn: return .extensionIn(extensions)
         case .nameContains: return .nameContains(t)
         case .nameGlob: return .nameGlob(t)
         case .nameRegex: return .nameRegex(text)
-        case .sizeAtLeast: return .sizeAtLeast(Int64(number * Double(unit.rawValue)))
-        case .sizeAtMost: return .sizeAtMost(Int64(number * Double(unit.rawValue)))
-        case .olderThan: return .olderThan(days: Int(number))
-        case .newerThan: return .newerThan(days: Int(number))
+        case .sizeAtLeast: return .sizeAtLeast(Self.bytes(number, unit))
+        case .sizeAtMost: return .sizeAtMost(Self.bytes(number, unit))
+        case .olderThan: return .olderThan(days: Self.days(number))
+        case .newerThan: return .newerThan(days: Self.days(number))
         case .hasTag: return .hasTag(t)
         case .isKind: return .isKind(fileKind)
         }
+    }
+
+    /// Checked conversions: `Int64(x)` and `Int(x)` trap for values outside the range, so clamp first. Validation
+    /// refuses such values before they get here; this is the second line.
+    private static func bytes(_ number: Double, _ unit: SizeUnit) -> Int64 {
+        guard number.isFinite else { return 0 }
+        return Int64(max(0, min(number * Double(unit.rawValue), maxSizeBytes)))
+    }
+
+    private static func days(_ number: Double) -> Int {
+        guard number.isFinite else { return 0 }
+        return Int(max(0, min(number, Double(maxDays))))
     }
 
     var validationError: String? {
@@ -99,9 +118,14 @@ struct ConditionDraft: Identifiable, Hashable {
         case .nameRegex:
             if text.isEmpty { return "Enter a regular expression." }
             do { _ = try NSRegularExpression(pattern: text); return nil } catch { return "Invalid regular expression." }
-        case .sizeAtLeast, .sizeAtMost: return number < 0 ? "Size cannot be negative." : nil
+        case .sizeAtLeast, .sizeAtMost:
+            if !number.isFinite { return "Enter a number." }
+            if number < 0 { return "Size cannot be negative." }
+            return number * Double(unit.rawValue) > Self.maxSizeBytes ? "That size is too large." : nil
         case .olderThan, .newerThan:
+            if !number.isFinite { return "Enter a number." }
             if number < 0 { return "Days cannot be negative." }
+            if number > Double(Self.maxDays) { return "Use at most \(Self.maxDays.formatted()) days." }
             return number != number.rounded() ? "Use whole days." : nil
         case .isKind: return nil
         }

@@ -46,6 +46,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Release security-scoped access before quitting.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Quit used to cancel a running apply without a word. Ask first (AS-021).
+        if model.isApplying || model.isUndoing {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            if model.isApplying {
+                alert.messageText = "A run is still in progress"
+                alert.informativeText = "If you quit now, \(AppInfo.name) stops after the item it is on. Changes already made stay made and can be undone; the rest will not happen. Next time you open it, it will tell you what finished."
+                alert.addButton(withTitle: "Keep Running")
+                alert.addButton(withTitle: "Stop and Quit")
+            } else {
+                alert.messageText = "An undo is still in progress"
+                alert.informativeText = "An undo cannot be stopped half way. Quitting now waits for it to finish first."
+                alert.addButton(withTitle: "Keep Running")
+                alert.addButton(withTitle: "Wait and Quit")
+            }
+            if alert.runModal() == .alertFirstButtonReturn { return .terminateCancel }
+        }
         Task {
             await model.shutdown()
             sender.reply(toApplicationShouldTerminate: true)

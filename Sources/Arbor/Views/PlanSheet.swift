@@ -242,6 +242,9 @@ private struct ResultContent: View {
             Divider()
             HStack {
                 Spacer()
+                if run?.completion == .needsRecovery || recoveryCount > 0 {
+                    Button("Where Are My Files?") { model.reviewRecoveryFromResult() }
+                }
                 if count(.done) > 0 {
                     Button("Undo This Run\u{2026}") { model.undoFromResult() }
                 }

@@ -19,6 +19,7 @@ struct ContentView: View {
         .toolbar { toolbar }
         .sheet(item: $model.planSession) { _ in PlanSheet(model: model) }
         .sheet(item: $model.undoSession) { _ in UndoSheet(model: model) }
+        .sheet(item: $model.recoverySession) { _ in RecoverySheet(model: model) }
         .sheet(item: $model.editingRuleSet) { set in RuleEditorView(model: model, original: set) }
         .alert(item: $model.alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
         .task { await model.start() }
@@ -87,6 +88,39 @@ struct RestoreIssuesBanner: View {
     }
 }
 
+/// The last run did not finish (Quit, a crash, power loss) and the user was never told. Says how much was done and
+/// offers the two next steps: see where the items are, or undo the part that finished.
+struct InterruptedRunBanner: View {
+    let model: AppModel
+    let run: OperationRun
+
+    var body: some View {
+        let made = run.entries.filter { $0.outcome == .done }.count
+        let notDone = run.entries.count - made
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("The last run did not finish").font(.headline)
+                Text("\u{201C}\(run.ruleSetName)\u{201D}: \(made) \(made == 1 ? "change was" : "changes were") made and \(notDone) \(notDone == 1 ? "was" : "were") not. "
+                     + "Nothing was deleted.")
+                    .font(.callout).foregroundStyle(.secondary)
+                HStack {
+                    Button("Where Are My Files?") { model.reviewRecovery(run) }
+                    if made > 0 { Button("Undo the Finished Part\u{2026}") { model.dismissInterruptedRun(); model.presentUndoFromBanner(run) } }
+                }
+                .padding(.top, 2)
+            }
+            Spacer()
+            Button("Dismiss") { model.dismissInterruptedRun() }
+                .accessibilityHint("Hides this message")
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.12))
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .contain)
+    }
+}
+
 /// Saved rule sets that could not be used. Each is named, with why; the file is left on disk as it was.
 struct RuleSetIssuesBanner: View {
     let model: AppModel
@@ -123,6 +157,7 @@ struct TreePane: View {
             // SwiftUI safe-area inset, so a window-level banner would overlay the tree header instead of pushing it down.
             if !model.restoreIssues.isEmpty { RestoreIssuesBanner(model: model) }
             if !model.ruleSetIssues.isEmpty { RuleSetIssuesBanner(model: model) }
+            if let run = model.interruptedRun { InterruptedRunBanner(model: model, run: run) }
             if model.selectedRoot == nil {
                 ContentUnavailableView {
                     Label("No Folder", systemImage: "folder")

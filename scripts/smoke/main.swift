@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import ArborCore
 
@@ -21,13 +22,23 @@ func finish() -> Never {
 }
 
 let fm = FileManager.default
-let base = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-    .appendingPathComponent("SquaredAwayFilesSmoke-\(UUID().uuidString)", isDirectory: true).resolvingSymlinksInPath()
+
+/// The real canonical path (links resolved with realpath). Foundation's `resolvingSymlinksInPath()` strips "/private"
+/// from "/private/tmp/..." and so would not equal the engine's canonical path.
+func canon(_ path: String) -> String {
+    guard let resolved = realpath(path, nil) else { return path }
+    defer { free(resolved) }
+    return String(cString: resolved)
+}
+// Under the write-jail (scripts/smoke.sh) ARBOR_TEST_TEMP_ROOT is the only writable place; use it when present.
+let tempRoot = ProcessInfo.processInfo.environment["ARBOR_TEST_TEMP_ROOT"] ?? NSTemporaryDirectory()
+let base = URL(fileURLWithPath: tempRoot, isDirectory: true)
+    .appendingPathComponent("SquaredAwayFilesSmoke-\(UUID().uuidString)", isDirectory: true)
 let tree = base.appendingPathComponent("tree", isDirectory: true)
 let support = base.appendingPathComponent("support space/SquaredAway Files", isDirectory: true)   // the name has a space on purpose
 /// Only ever removes the folder this run made (checked by name). `exit()` skips `defer`, so this is explicit.
 func cleanup() {
-    if base.lastPathComponent.hasPrefix("SquaredAwayFilesSmoke-"), base.path.hasPrefix(URL(fileURLWithPath: NSTemporaryDirectory()).resolvingSymlinksInPath().path) {
+    if base.lastPathComponent.hasPrefix("SquaredAwayFilesSmoke-"), canon(base.path).hasPrefix(canon(tempRoot)) {
         try? fm.removeItem(at: base)
     }
 }
@@ -55,7 +66,7 @@ do {
     let engine = ArborEngine.live(supportDirectory: support)
     try await engine.roots.addRoot(tree)
     let granted = try await engine.roots.restoreRoots()
-    check(granted.map { $0.resolvingSymlinksInPath().path } == [tree.path], "the added folder is granted")
+    check(granted.map { canon($0.path) } == [canon(tree.path)], "the added folder is granted (granted \(granted.map(\.path)), expected \(tree.path))")
     check((await engine.roots.lastRestoreIssues()).isEmpty, "nothing failed to restore")
 
     let rules = RuleSet(name: "Smoke", rules: [
@@ -89,7 +100,7 @@ do {
     await engine.roots.stopAccessingAll()
     let relaunched = ArborEngine.live(supportDirectory: support)
     let back = try await relaunched.roots.restoreRoots()
-    check(back.map { $0.resolvingSymlinksInPath().path } == [tree.path], "after relaunch the folder is still granted")
+    check(back.map { canon($0.path) } == [canon(tree.path)], "after relaunch the folder is still granted (got \(back.map(\.path)))")
     check(try await relaunched.ruleSets.loadAll() == [rules], "after relaunch the rule set is still there")
     let last = try await relaunched.undoer.lastRun()
     check(last?.id == run.id && last?.entries.count == 4, "after relaunch the undo history still has the run")

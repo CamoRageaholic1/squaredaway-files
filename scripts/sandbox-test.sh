@@ -14,8 +14,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-BID=dev.camozeroday.squaredawayfiles
-APP="$PWD/.build/local/SquaredAway Files.app"   # absolute: open -a needs it
+BID=dev.camozeroday.squaredawayfiles.sandboxtest      # its own app and container: never the real app (SEC-047)
+APP="$PWD/.build/local/SquaredAway Files Sandbox Test.app"   # absolute: open -a needs it
 CONTAINER="$HOME/Library/Containers/$BID"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/SquaredAwayFilesSandbox.XXXXXX")
 TREE="$WORK/tree"; OUTSIDE="$WORK/outside"
@@ -25,7 +25,7 @@ bad() { print -r -- "FAIL: $1"; fail=1 }
 had_container=0; [[ -d "$CONTAINER/Data" ]] && had_container=1   # is there app data already? (the bare container skeleton does not count)
 
 cleanup() {
-  pkill -f "SquaredAway Files.app/Contents/MacOS" 2>/dev/null || true
+  pkill -x SquaredAwayFilesSandboxTest 2>/dev/null || true       # only the process this script launches
   [[ "$WORK" == */SquaredAwayFilesSandbox.* ]] && rm -rf "$WORK"
   # The container's own metadata file is protected by macOS (it cannot be removed from a shell), so only the Data
   # folder this run created is removed; a 32 KB system file stays. Never touched if the container already existed.
@@ -48,7 +48,7 @@ BEFORE=$(listing "$TREE")
 
 launch() {   # launch <label> <demo script> [folder...]
   local label=$1 script=$2; shift 2
-  pkill -f "SquaredAway Files.app/Contents/MacOS" 2>/dev/null || true
+  pkill -x SquaredAwayFilesSandboxTest 2>/dev/null || true       # only the process this script launches
   open -n -W -a "$APP" --env "ARBOR_DEMO=$script" --env "ARBOR_SNAPSHOT_DIR=$WORK" \
        --stdout "$WORK/$label.out" --stderr "$WORK/$label.err" "$@"
 }
@@ -73,17 +73,15 @@ FINAL=$(listing "$TREE")
 [[ "$FINAL" == "$BEFORE" ]] && ok "undo after relaunch restored the tree exactly" || bad "tree differs after undo"
 
 print -r -- "--- launch 3: what the sandbox must refuse"
-launch l3 "wait 3; scan $OUTSIDE; addroot $OUTSIDE; scan $HOME/Documents; scan $HOME/Desktop; scan /private/etc; where; quit"
+launch l3 "wait 3; scan $OUTSIDE; addroot $OUTSIDE; scan /private/etc; where; quit"
 grep -E "demo: (scan|addroot)" "$WORK/l3.out" | cut -c1-200
 grep -q "scan $OUTSIDE refused" "$WORK/l3.out" && ok "a never-granted folder cannot be read" || bad "sandbox let the app read a folder nobody granted"
 grep -q "addroot $OUTSIDE refused" "$WORK/l3.out" && ok "adding a never-granted folder as a root is refused, not saved" || bad "a root the sandbox never granted was accepted"
 [[ "$(cat "$OUTSIDE/private.txt")" == secret ]] && ok "the ungranted folder was not touched" || bad "ungranted file changed"
-for p in "$HOME/Documents" "$HOME/Desktop"; do
-  grep -q "scan $p refused" "$WORK/l3.out" && ok "$p is refused" || print "note: $p was readable (cannot tell whether a user grant exists)"
-done
+grep -q "scan /private/etc refused" "$WORK/l3.out" && ok "a system folder is refused" || bad "the sandbox let the app read /private/etc"
 
 print -r -- "--- what the sandbox logged for the app"
-log show --last 10m --predicate 'process == "SquaredAwayFiles" AND eventMessage CONTAINS[c] "deny"' --style compact 2>/dev/null | grep -v "^Timestamp" | sed -E 's/^[0-9-]+ [0-9:.+-]+ +//' | sort | uniq -c | sort -rn | head -12
+log show --last 10m --predicate 'process == "SquaredAwayFilesSandboxTest" AND eventMessage CONTAINS[c] "deny"' --style compact 2>/dev/null | grep -v "^Timestamp" | sed -E 's/^[0-9-]+ [0-9:.+-]+ +//' | sort | uniq -c | sort -rn | head -12
 
 print -r -- "--- support folder in the container"
 ls -la "$SUPPORT" 2>/dev/null | sed 's/^/    /'
