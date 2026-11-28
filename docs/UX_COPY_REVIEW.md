@@ -1,0 +1,95 @@
+# UX copy review
+
+For Sonnet. Read-only pass over `Sources/Arbor/**` on 2026-11-28. No Swift was edited for this note. The product name in anything a user sees is SquaredAway Files.
+
+Each item is a string that is unclear, disagrees with another string, or names a failure without saying what to do next. A "suggest" line is a direction. It is not text the app already shows.
+
+Strings the app displays from the engine are listed at the end. They live outside `Sources/Arbor`. Do not edit those files from this note.
+
+## Fix these
+
+1. The Edit menu says "Undo" and "Redo". Command-Z calls `undoCommand()` in `Sources/Arbor/ArborApp.swift`, which reverses the newest organize run unless a text field is active. The toolbar button for that same run is "Undo Last Run". The result sheet says "Undo This Run…". "Redo" is text redo and never runs a preview again. Suggest: name the menu item the way the toolbar does, and do not pair it with a Redo that means something else. `docs/KEYBOARD.md` already says Command-Shift-Z does not re-apply a run.
+
+2. Organize menu "Preview Rules" (`ArborApp.swift`) and the toolbar "Preview" (`ContentView.swift`) call the same function. The toolbar help says "Dry run: show every change before anything moves." "Dry run" is the odd phrase. Suggest one verb, Preview, and help text in the same plain words as the sheet footer ("Nothing changes until you click Apply.").
+
+3. The tree's context menu says "Quick Look" (`TreeView.swift`). The inspector button says "Show Preview" (`InspectorView.swift`). Space and Quick Look open the system panel. Show Preview renders inside the inspector. The button's help mentions Space. The menu item does not say it is the panel. Suggest keeping both actions and making the menu name say it opens the Quick Look panel.
+
+4. Ellipsis is inconsistent. The menus and the empty state use "Add Folder…". The toolbar is "Add Folder". The menu is "Edit Rules…". The toolbar is "Edit Rules". Same actions (`ContentView.swift`, `ArborApp.swift`). Suggest the ellipsis on the control that opens a panel or a sheet, in both places.
+
+5. The tree column is "Modified" (`TreeView.swift`). The sort menu item is "Date Modified" (`TreeSort.label` in `TreeController.swift`). Suggest one of those labels in both places.
+
+6. Settings says "Sort new windows by" (`SettingsView.swift`). `AppModel.init` reads `defaultSort` once, and nothing applies a later change to the open window. The app scene is a single window. The label describes a window the user does not get. Suggest either applying the choice to the open tree and renaming the label, or saying it takes effect the next time the app opens. The copy and the behavior need to match. This note does not pick which behavior.
+
+7. Settings says "Every run can be undone from the operation log." Undo Last Run uses the newest run only (`requestUndoLastRun`). Undo This Run… reverses the run that result sheet is showing. There is no list of older runs. Suggest saying that the newest run can be undone, and that the result sheet can undo the run it shows.
+
+8. The tree header says "Demo data" (`ContentView.swift`). Settings says "Demo mode" (`SettingsView.swift`). Both are `isDemoData`. Suggest one name. The Settings sentence already says the sample is in memory and real files do not change. The header help says the same. Keep that meaning.
+
+9. The inspector kind for a symlink is "Alias (not followed)" (`Formatting.swift`). The rule editor's kind picker says "Alias" (`RuleEditorView.swift`) and does not say the link is not followed. Suggest the picker use the same words as the inspector, or a caption that a matching alias is the link itself.
+
+10. A rule set row shows a bare number of enabled rules (`SidebarView.swift`). The accessibility label says "N enabled rules". The visible text does not. Suggest the word "rules" or "on" next to the number.
+
+11. "Remove from Sidebar" (`SidebarView.swift`) does not say the files stay where they are. "Delete Rule Set…" does: "This deletes the rules only. No files are touched." Suggest a confirmation, or a menu title, that says removing the folder only drops it from the sidebar.
+
+12. A blank rule-set name disables Save and shows "Fix the highlighted problems to save." (`RuleEditorView.swift`). Rule fields get their own sentences ("Give the rule a name.", and the rest in `RuleDrafts.swift`). The rule-set name does not. Suggest a sentence on the name field, in the same pattern as the rule name.
+
+13. Size units are labeled "KB", "MB", and "GB" (`RuleDrafts.SizeUnit`). The multipliers in that enum are 1,000, 1,000,000, and 1,000,000,000. The labels do not say so. Suggest "KB (1,000 bytes)" or an equivalent that matches those multipliers. Do not switch the multipliers in a copy-only change.
+
+14. "Apply 0 Changes" is what the button reads when `applicableCount` is 0 (`PlanSheet.swift`). The button is disabled. Suggest "Nothing to apply" or leaving the zero off the label while it is disabled.
+
+15. The preview header counts "N with warnings" for every row that is not blocked and has any issue (`PlanSession.warningCount`). "Already in place" is one of those issues, it is orange, and the row is not marked "Skipped". `applicableCount` leaves it out, and apply records it as skipped. The other orange notes (case-only rename, different disk) do run. One orange state means "this will still happen" and another means "this will not". Suggest marking "Already in place" the way a skip is marked, and counting it with the blocked rows, or adding the words "will not change" on that row. Do not make case-only rename or the other-disk note look blocked.
+
+16. "Different disk: copied, verified, then source trashed" (`Formatting.swift`) is accurate and hard to read. Suggest "Another disk: the file is copied, the copy is checked, then the original goes to the Trash." Keep the meaning: the original is not erased in place.
+
+17. "Case-only rename (done in two steps)" does not say why there are two steps. Suggest adding that the disk may treat the two names as the same file. The current words can stay as the start of the sentence.
+
+18. "Protected system or home location" does not say what to pick instead. The add-folder error does ("choose a folder inside it"). Suggest the preview note say to organize a folder inside that location, not the location itself.
+
+19. "N unresolved" on the result sheet (`PlanSheet.swift`) adds pending and needs-recovery counts and does not say what to do. Pending is labeled "Unfinished" and needs-recovery is "Needs recovery" (`Formatting.swift`). The sheet title "Needs recovery" already has a next step (check those items in Finder before doing anything else). The count label does not. Suggest naming the two outcomes instead of "unresolved", and pointing at that Finder check when the count is needs-recovery.
+
+20. "Nothing to undo" / "There is no applied run to reverse." (`AppModel.swift`) is what you get when the newest run was already undone or completed nothing. It does not say older runs are not listed. Suggest adding that only the newest run is offered from this command.
+
+21. "Out of date: The selected folder changed." and "Out of date: Folder access changed." (`AppModel.markStale`) are followed by "Make a fresh preview before applying." Refresh Preview replans the request the sheet already has (`refreshPreview` calls `replan` on `session.source`). It does not retarget the sheet at the folder you just selected. The reason can be read as if the sheet followed the selection. Suggest "You selected another folder. This preview is unchanged. Refresh it, or close it and preview the folder you selected." Use the matching sentence for a removed folder.
+
+22. A refused drag is silent. `TreeController` returns no drop operation for a drop onto the item itself, onto its current parent, or into its own descendant. Suggest a short status or alert that says the item is already there, or that a folder cannot be moved into itself. A drop that is accepted already opens a Move preview. Do not add a second confirmation on top of that preview.
+
+23. The tree menu item "Rename…" (`TreeView.swift`) starts an inline edit, then a preview. The ellipsis reads as a separate dialog. The Organize menu says "Rename Selected Item", which matches the inline edit better. Suggest dropping the ellipsis, or using the Organize menu's words.
+
+24. These alerts name the failure and then show the engine's sentence with no next step of their own (`AppModel.swift`): "Could not read folder", "Could not restore folders", "Could not remove folder", "Could not save rules", "Could not delete rule set", "Could not read the operation log", "Could not build the preview", "Could not add [name]", "Could not import rule set", "Could not export rule set". Where the engine sentence already says what to do, leave it. Where it does not, add one next step in the app's message. Do not hide the engine sentence. "Could not refresh the preview" / "Close this preview and make a new one." is the pattern to copy.
+
+25. About says "Open source. Local only. No third-party code." (`SettingsView.swift`). Local only and no third-party code match the app. "Open source" does not tell the user where the source is, and this repository is still private. Suggest leaving the license claim for a later decision. Do not invent a URL. If the line stays, it should not imply a public download.
+
+## Shown to the user, written outside Sources/Arbor
+
+The app puts `error.localizedDescription` and a journal `message` on screen as-is. These sentences still say "Arbor". Fixing them is an engine change, not an edit under `Sources/Arbor`, unless a later note routes it.
+
+- `ArborError.unsupportedFormatVersion`: "This rule set uses format version N, which this version of Arbor cannot read." It does not say to export a new file. The no-version refusal does say that, and it is the better pattern.
+- `IssueText` and `FileOps` when a destination exists: the path "already exists; Arbor never overwrites." The preview row in `Formatting.swift` already says "[name] already exists there" and does not say Arbor. The result line is the engine sentence.
+- Operation log, newer schema: "written by a newer version of Arbor".
+- Undo skips: "the one Arbor moved there", "which item Arbor …", "Arbor cannot prove where this item is", "Arbor does not know how to undo".
+
+`Formatting.swift` preview notes that already use SquaredAway Files, via `AppInfo.name`, should stay that way.
+
+## Leave these
+
+These already say what happened and what to do. Do not rewrite them for tone.
+
+- Empty tree: "No Folder" / "Add a folder to see it as a tree. Downloads is a good first one."
+- Open panel: "Choose folders for SquaredAway Files to organize. Nothing changes until you apply a preview."
+- Editor: "First matching rule wins for each item." and "Rules act on items directly inside a folder; subfolders are not searched."
+- Preview footer: "Nothing changes until you click Apply. Every run can be undone."
+- Preview scope line and its help, same subfolder sentence.
+- "Nothing to Change" / "No item in [folder] matches an enabled rule."
+- Delete rule set: "This deletes the rules only. No files are touched."
+- Trash action caption: items go to the Trash, Undo can restore them, nothing is deleted outright.
+- Undo confirmation: the count, last-first, and "if an original spot is taken, that item is skipped."
+- Needs-recovery sheet note: check the items marked "Needs recovery" in Finder before doing anything else.
+- Cancelled sheet note: completed changes stay; Undo Last Run reverses them.
+- Restore banner reasons (not found, or removed because it is protected or no longer a folder). Dismiss only hides the banner. A caption that says so would help, and it is optional next to item 11.
+- "Invalid name" / a name cannot contain "/" or ":".
+- "No rule set" / "Create a rule set first." and "No folder" / "Add or select a folder first."
+- Inspector empty state: "No Selection" / "Select an item in the tree to see its details."
+- Rule editor empty detail: "No Rule Selected" / "Add a rule or select one on the left."
+- Settings safety lines other than item 7: preview before a move, Trash instead of delete, offline and no telemetry.
+- Quick Look help on Show Preview, and the auto-preview caption that Show Preview or Space is required.
+- Validation sentences in `RuleDrafts.swift` ("Enter at least one extension.", "Invalid regular expression.", "Use whole days.", "Unknown token …", and the rest). They name the fix.
+- Quit overlay: "Finishing the current change before quitting…"
