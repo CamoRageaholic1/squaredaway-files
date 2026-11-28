@@ -481,24 +481,36 @@ struct SourceSurfaceTests {
         #expect(unused.isEmpty, "these reviewed lines no longer match any line; remove or update them here:\n\(unused.sorted().joined(separator: "\n"))")
     }
 
-    // A test seam inside the choke point (`UserFiles.betweenCaseSteps`, a hook called between the two renames of a
-    // case-only rename so a test can force the stranded case) is a mutable hook in the most sensitive code there is,
-    // and it is compiled into the release build too. The fence: in everything that ships it is declared once and
-    // called once, and nothing ever assigns it, so in the app it is always nil. If the seam is removed, nothing to check.
-    @Test func theTestSeamInTheChokePointIsNeverSetByShippedCode() throws {
-        var uses: [String] = []
+    // Test seams inside the choke point are mutable hooks in the most sensitive code there is, and they are compiled
+    // into the release build too: `UserFiles.betweenCaseSteps` (called between the two renames of a case-only rename,
+    // so a test can force the stranded case) and, with the AC7 fix, `UserFiles.betweenFileCreateAndIdentity` (called
+    // between the creation of a copy's target file and the reading of its identity). The fence: in everything that
+    // ships, each reviewed seam is declared once and called once, in UserFiles.swift, and nothing ever assigns it, so
+    // in the app it is always nil; and there is no other hook of that shape (a static, optional function variable)
+    // anywhere under Sources, so a third seam fails this test until someone has read it and named it here.
+    @Test func theTestSeamsInTheChokePointAreNeverSetByShippedCode() throws {
+        let reviewedSeams = ["betweenCaseSteps", "betweenFileCreateAndIdentity"]
+        let hookShape = try NSRegularExpression(pattern: "static var (\\w+): \\(\\(.*\\) (?:async )?(?:throws )?-> .*\\)\\?")
+        #expect(Self.hit([hookShape], "nonisolated(unsafe) static var afterSomething: (() -> Void)?"), "the fence does not see a hook-shaped static")
+        #expect(!Self.hit([hookShape], "nonisolated(unsafe) private static var activeRuns = Set<UUID>()"), "the fence takes an ordinary static for a hook")
+        var uses: [String: [String]] = [:], unknownHooks: [String] = []
         for url in Self.allSources {
             let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-            for (i, raw) in text.components(separatedBy: "\n").enumerated() where codePart(raw).contains("betweenCaseSteps") {
-                uses.append("\(url.lastPathComponent):\(i + 1) \(raw.trimmingCharacters(in: .whitespaces))")
+            for (i, raw) in text.components(separatedBy: "\n").enumerated() {
+                let code = codePart(raw), shown = "\(url.lastPathComponent):\(i + 1) \(code.trimmingCharacters(in: .whitespaces))"
+                for seam in reviewedSeams where code.contains(seam) { uses[seam, default: []].append(shown) }
+                if Self.hit([hookShape], code), !reviewedSeams.contains(where: { code.contains("static var \($0):") }) { unknownHooks.append(shown) }
             }
         }
-        guard !uses.isEmpty else { return }
-        let allowed = ["nonisolated(unsafe) static var betweenCaseSteps: (() -> Void)?", "betweenCaseSteps?()"]
-        let unexpected = uses.filter { use in !(use.hasPrefix("UserFiles.swift:") && allowed.contains { use.hasSuffix($0) }) }
-        print("test seam betweenCaseSteps: \(uses.count) lines in shipped code, \(unexpected.count) unexpected")
-        #expect(uses.count == 2, "the seam should be declared once and called once in shipped code:\n\(uses.joined(separator: "\n"))")
-        #expect(unexpected.isEmpty, "shipped code sets or uses the choke point's test seam:\n\(unexpected.joined(separator: "\n"))")
+        #expect(unknownHooks.isEmpty, "a hook that nobody reviewed is compiled into shipped code:\n\(unknownHooks.joined(separator: "\n"))")
+        for seam in reviewedSeams {
+            guard let lines = uses[seam] else { continue }     // not in this version of the engine
+            let allowed = ["nonisolated(unsafe) static var \(seam): (() -> Void)?", "\(seam)?()"]
+            let unexpected = lines.filter { use in !(use.hasPrefix("UserFiles.swift:") && allowed.contains { use.hasSuffix($0) }) }
+            print("test seam \(seam): \(lines.count) lines in shipped code, \(unexpected.count) unexpected")
+            #expect(lines.count == 2, "the seam \(seam) should be declared once and called once in shipped code:\n\(lines.joined(separator: "\n"))")
+            #expect(unexpected.isEmpty, "shipped code sets or uses the choke point's test seam \(seam):\n\(unexpected.joined(separator: "\n"))")
+        }
     }
 
     // The app shows names it does not control (files, folders, imported rule sets, paths, reasons) inside its own

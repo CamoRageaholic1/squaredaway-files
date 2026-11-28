@@ -713,16 +713,24 @@ struct TamperedJournalTests {
         let runs = try await fresh.undoer.recentRuns(limit: 5)
         let stored = try #require(runs.first { $0.id == run.id }, "the run is gone")
         let last = try #require(stored.entries.last { $0.fromPath == y.path }, "the step in the second folder is not in the run")
-        let reader = try #require(SQLiteProbe(db.path, readOnly: true))
-        func recorded() -> Int { Int(reader.scalar("SELECT COUNT(*) FROM entries WHERE run_id='\(run.id.uuidString)' AND state='done'") ?? "0") ?? 0 }
-
-        // Check Again starts; once it has recorded its first few steps (so its list of folders is already read),
-        // the second folder is removed from the app.
+        // Check Again starts. As soon as at least one step is recorded (so a list of folders read "once, at the start"
+        // has been read), a second connection takes the journal's write lock and holds it: Check Again then waits at
+        // its next write, with steps still ahead of it, however busy the machine is. While it waits, the second folder
+        // is removed from the app; then the lock is let go. (Watching the count and removing the folder without the
+        // lock worked on a quiet machine and missed the batch under the race detector, 2026-11-28 14:23.)
         let check = Task { try await fresh.undoer.checkAgain(stored) }
+        let locker = try #require(SQLiteProbe(db.path))
+        var atRemoval = 0
         let deadline = Date().addingTimeInterval(60)
-        while recorded() < 5 && Date() < deadline { try await Task.sleep(nanoseconds: 500_000) }
+        while Date() < deadline {
+            guard locker.exec("BEGIN IMMEDIATE") == SQLITE_OK else { usleep(200); continue }
+            atRemoval = Int(locker.scalar("SELECT COUNT(*) FROM entries WHERE run_id='\(run.id.uuidString)' AND state='done'") ?? "0") ?? 0
+            if atRemoval >= 1 { break }          // the lock stays held
+            _ = locker.exec("COMMIT")
+            usleep(200)
+        }
         try await fresh.roots.removeRoot(second)
-        let atRemoval = recorded()
+        _ = locker.exec("COMMIT")
         let report = try await check.value
 
         let after = (try? await fresh.undoer.recentRuns(limit: 5))?.first { $0.id == run.id } ?? stored
@@ -731,7 +739,7 @@ struct TamperedJournalTests {
         let preview = try? await fresh.undoer.undoPreview(for: after)
         let promised = preview.map { p in p.entries.contains { $0.id == last.id } && p.blocked[last.id] == nil } ?? false
         print("note: Check Again over 151 uncertain steps; the second folder was removed when \(atRemoval) were recorded; its step is now \(step.map { "\($0.outcome)" } ?? "?"); the sheet says: \(item?.explanation ?? "(no longer listed as uncertain)"); the undo preview promises it: \(promised)")
-        try #require(atRemoval >= 5 && atRemoval < 151, "the batch was not under way when the folder was removed (\(atRemoval) of 151 recorded): the case was not reached")
+        try #require(atRemoval >= 1 && atRemoval < 151, "the batch was not under way when the folder was removed (\(atRemoval) of 151 recorded): the case was not reached")
         #expect(f.content(arrived) == "last" && !f.exists(y), "Check Again moved something")
         #expect(!promised, "the undo preview promises to put an item back into a folder that was removed from the app")
         // As found on 0d432c9 the step was recorded done (the folder removed when 8 of 151 steps were recorded).

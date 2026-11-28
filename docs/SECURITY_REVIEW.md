@@ -11,7 +11,12 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet.** **14:05: the class is NOT closed.** The second vendor's independent read of
+**Would I ship today? Not yet.** **14:30: the three cases below are fixed in `bc8fc33` (journal schema 4) and both
+independent readers call them closed; one more of the same kind is open (AC7, the second vendor's again): the file
+made for a copy is identified by name after its descriptor is closed, so a replacement in that instant would be
+journaled as the engine's own. A small fix is with the engine lead. On `bc8fc33` my suite passes in all three
+builds (152 tests; plain, ThreadSanitizer, AddressSanitizer; no reports), including forged copy volumes and
+journals of schema 1, 2 and 3.** What follows is the 14:05 text. **14:05: the class is NOT closed.** The second vendor's independent read of
 `0d432c9`, the engine of the fifth green run, found three more cases, by source: a replacement at the destination
 can be recorded as a move's result and later trashed by undo (AC4); recovery adopts an item on another volume that
 has the same inode number as the run's copy (AC5, on a line I had read and not filed); and Check Again uses one
@@ -800,6 +805,25 @@ All retests ran inside the write jail against committed code (commit in the Stat
   issue (13:00). The data-integrity lead's fifth full run of the gate was green on that engine at 13:30, the
   security suite inside it 146 of 146. Sanitizers were last run on `8017bf8` (clean, 146 tests each); `0d432c9`
   differs from it in one reporting file.
+- **`bc8fc33` (14:30; the second vendor's AC4 to AC6 and the sweep items S1 to S3; journal schema 4).** Whole
+  suite, engine from the commit, jailed: plain 152 tests in 31 suites, pass, no known issue; AddressSanitizer 152,
+  pass, no reports; ThreadSanitizer 152, pass, no reports (its first run was 151 of 152 with no reports: the one
+  failure was my own new guard saying its case had not been reached, see Mistakes). What my suite adds for this
+  commit:
+  - **Check Again and a folder removed during the batch (AC6).** 151 uncertain steps; a second connection holds
+    the journal's write lock once the first step is recorded, the last step's folder is removed from the app, the
+    lock is let go. On `bc8fc33` that step stays uncertain and the sheet says its folder has to be added again. The
+    same test fails on `0d432c9`, where the step was recorded done: run there on purpose, to know that the test
+    still catches the fault after I rewrote it.
+  - **Forged copy volume (AC5 from the journal side).** A forged interrupted cross-volume step names a file inside
+    the added folder as its copy, by its true inode, with the copy's volume missing, a number that is no volume's,
+    or the number of another real volume: not adopted in any of the three, the undo preview promises 0, undo
+    restores 0, the file untouched. The control, with the file's true volume, is adopted, so the forged step
+    reaches the new comparison. That control is also the limit: a journal forger can name an item INSIDE the added
+    folders as a run's copy, and an undo the user then chooses sends it to the Trash.
+  - **Journals of earlier versions.** Schema 1, 2 and 3 journals (today's journal with the columns each lacked
+    removed) open, read schema 4 afterwards with every column exactly once, keep their rows, pass the integrity
+    check, keep the recorded path, and prove no copy: the old interrupted cross-volume step is not adopted.
 - **Recovery of failed steps, from the forged-journal side (`8017bf8`, AS-038).** Since that commit recovery also
   removes the copy folder of a step that FAILED, under the same proofs as for an interrupted one. Every forgery of
   `forgedInterruptedEntryCannotGetAnOutsideFolderTrashedAtLaunch` now runs twice, with the step forged "started" and
@@ -949,6 +973,14 @@ All retests ran inside the write jail against committed code (commit in the Stat
 - Apple's frameworks and Quick Look generators: out of scope (`THREAT_MODEL.md`).
 
 ## Mistakes of mine this pass (so nobody repeats them)
+- The first version of my AC6 guard depended on timing: it watched the journal for the first steps and then removed
+  the folder. On a quiet machine the folder went at step 5 to 8 of 151; under ThreadSanitizer the whole batch had
+  finished first. What saved the result was that the test checks that its case was reached and fails if not, so it
+  failed loudly instead of passing for nothing. It now holds the journal's write lock while it removes the folder.
+  After rewriting it I ran it against the engine with the fault, where it has to fail, and it does.
+- Three times today I took the machine a minute before the chief's routing line said whose turn it was (11:35,
+  11:57, 14:10). Each time nothing of mine had reached a test and I stopped at once. After an engine commit I wait
+  for the routing line.
 - I read the line behind AC5 and did not file it. At about 10:55, reading `Recovery.settle` for the F1 to F5
   commit, I noted that a cross-volume copy is recognised by its inode alone, with no volume ("a copy lives on the
   other volume"), and reasoned only about when that inode can appear at the destination. I did not ask what else
