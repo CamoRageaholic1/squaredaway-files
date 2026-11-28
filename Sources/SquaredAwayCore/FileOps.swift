@@ -41,39 +41,67 @@ enum FileOps {
 
     static func errnoText() -> String { String(cString: strerror(errno)) }
 
-    /// AS-048 (chief 15:57, for v1): on exFAT and FAT a new file's inode number changes once bytes are written and
-    /// a rename that refuses to replace is not supported, so nothing the engine proves (volume and inode, never
-    /// replacing) holds there. Such a disk is refused as a destination before anything is made on it.
-    /// The format's name for the sentence, or nil for any other volume. `fd`: a folder on that volume.
-    static func uncheckableFormat(fd: Int32) -> String? {
+    /// AS-048 and X4 (chief 15:57 and 16:10, for v1): the engine's proofs need two things from a volume, and asks
+    /// the volume for them rather than going by its format's name: identities that stay the same for the life of an
+    /// item (VOL_CAP_FMT_PERSISTENTOBJECTIDS; on exFAT and FAT a new file's number changes once bytes are written)
+    /// and a rename that refuses to replace (VOL_CAP_INT_RENAME_EXCL). A volume that lacks either, or does not say,
+    /// or cannot be asked, is refused for every step that touches it, before anything is made or changed there.
+    /// Returns the sentence for the refusal, or nil for a volume the engine can check. `fd`: anything on that volume.
+    static func uncheckableVolume(fd: Int32) -> String? {
         var volume = statfs()
-        guard fstatfs(fd, &volume) == 0 else { return nil }
-        return uncheckableFormat(volume)
+        guard fstatfs(fd, &volume) == 0 else { return volumeRefusal(nil) }
+        return capabilities(fgetattrlist, fd, volume)
     }
 
-    /// The same for a path: the nearest existing folder at or above it decides (a folder still to be made would
-    /// be made on that volume).
-    static func uncheckableFormat(atPath path: String) -> String? {
+    /// The same for a path: the nearest existing item at or above it decides (a folder still to be made would be
+    /// made on that volume).
+    static func uncheckableVolume(atPath path: String) -> String? {
         var p = Paths.standardized(path), volume = statfs()
         while statfs(p, &volume) != 0 {
-            guard p != "/", !p.isEmpty else { return nil }
+            guard p != "/", !p.isEmpty else { return volumeRefusal(nil) }
             p = Paths.parent(p)
         }
-        return uncheckableFormat(volume)
+        let fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_SYMLINK)
+        guard fd >= 0 else {
+            return p.withCString { cPath in capabilities({ _, list, buffer, size, options in getattrlist(cPath, list, buffer, size, options) }, -1, volume) }
+        }
+        defer { close(fd) }
+        var now = statfs()
+        guard fstatfs(fd, &now) == 0 else { return volumeRefusal(nil) }
+        return capabilities(fgetattrlist, fd, now)
     }
 
-    private static func uncheckableFormat(_ volume: statfs) -> String? {
+    private static func capabilities(_ ask: (Int32, UnsafeMutableRawPointer, UnsafeMutableRawPointer, Int, UInt32) -> Int32,
+                                     _ fd: Int32, _ volume: statfs) -> String? {
         var copy = volume
         let type = withUnsafePointer(to: &copy.f_fstypename) { String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self)) }
-        switch type.lowercased() {
-        case "exfat": return "exFAT"
-        case "msdos": return "FAT"
-        default: return nil
+        var list = attrlist()
+        list.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        list.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_CAPABILITIES)
+        // u_int32_t length, then vol_capabilities_attr_t: capabilities[4], valid[4].
+        var buffer = [UInt32](repeating: 0, count: 16)
+        let answered = withUnsafeMutablePointer(to: &list) { listPointer in
+            buffer.withUnsafeMutableBytes { ask(fd, UnsafeMutableRawPointer(listPointer), $0.baseAddress!, $0.count, 0) }
         }
+        guard answered == 0, buffer[0] >= 36 else { return volumeRefusal(type) }
+        let format = buffer[1 + Int(VOL_CAPABILITIES_FORMAT)], formatValid = buffer[5 + Int(VOL_CAPABILITIES_FORMAT)]
+        let interfaces = buffer[1 + Int(VOL_CAPABILITIES_INTERFACES)], interfacesValid = buffer[5 + Int(VOL_CAPABILITIES_INTERFACES)]
+        let persistent = UInt32(VOL_CAP_FMT_PERSISTENTOBJECTIDS), exclusive = UInt32(VOL_CAP_INT_RENAME_EXCL)
+        guard formatValid & persistent != 0, format & persistent != 0,
+              interfacesValid & exclusive != 0, interfaces & exclusive != 0 else { return volumeRefusal(type) }
+        return nil
     }
 
-    static func uncheckableFormatRefusal(_ format: String) -> String {
-        "This disk is formatted as \(format), which SquaredAway Files cannot check safely yet, so nothing was moved there."
+    /// The format only words the sentence; the refusal itself is decided by what the volume says it can do.
+    private static func volumeRefusal(_ type: String?) -> String {
+        switch type?.lowercased() {
+        case "exfat": return "This disk is formatted as exFAT, which SquaredAway Files cannot check safely yet, so nothing was changed on it."
+        case "msdos": return "This disk is formatted as FAT, which SquaredAway Files cannot check safely yet, so nothing was changed on it."
+        case "smbfs", "nfs", "afpfs", "webdav":
+            return "This is a network disk, which SquaredAway Files cannot check safely yet, so nothing was changed on it."
+        default:
+            return "This disk does not keep each item's identity, or cannot rename without replacing, so SquaredAway Files cannot check changes on it safely yet; nothing was changed on it."
+        }
     }
 
     /// SR-B5, the last line of defence: every name handed to a syscall relative to a folder handle must
@@ -227,7 +255,7 @@ enum FileOps {
         guard fstat(copyFD, &a) == 0, a.st_mode & S_IFMT == S_IFLNK,
               fstat(originalFD, &b) == 0, b.st_mode & S_IFMT == S_IFLNK,
               Int64(b.st_dev) == expected.device, UInt64(b.st_ino) == expected.inode,
-              let copied = linkText(copyFD), let source = linkText(originalFD), copied == source,
+              let copied = linkBytes(copyFD), let source = linkBytes(originalFD), copied == source,
               let gained = xattrs(fd: copyFD), let carried = xattrs(fd: originalFD),
               carried.allSatisfy({ gained[$0.key] == $0.value }) else {
             throw Failure("The copy of the link is not proved equal to the original link, so it was left alone.")
@@ -235,12 +263,13 @@ enum FileOps {
         return FileIdentity(device: Int64(a.st_dev), inode: UInt64(a.st_ino), isDirectory: false, isSymlink: true)
     }
 
-    static func linkText(_ fd: Int32) -> String? {
+    /// X2: a link's target exactly as the bytes freadlink returned, never as a String (String == treats different
+    /// compositions of the same letters as equal and turns every invalid byte into the same replacement).
+    static func linkBytes(_ fd: Int32) -> [UInt8]? {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) + 1)
         let n = freadlink(fd, &buffer, buffer.count - 1)
         guard n >= 0 else { return nil }
-        buffer[n] = 0
-        return String(cString: buffer)
+        return buffer[0..<n].map { UInt8(bitPattern: $0) }
     }
 
     /// The identity of what a descriptor holds.
@@ -314,7 +343,7 @@ enum FileOps {
               own.allSatisfy({ theirs[$0.key] == $0.value }) else { return false }
         switch a.st_mode & S_IFMT {
         case S_IFLNK:
-            guard let x = linkText(candidate), let y = linkText(source) else { return false }
+            guard let x = linkBytes(candidate), let y = linkBytes(source) else { return false }
             return x == y
         case S_IFREG:
             guard a.st_size <= b.st_size else { return false }
@@ -674,7 +703,9 @@ struct Mover {
         let from = Paths.standardized(from), to = Paths.standardized(to)
         let source = try checkedSource(from, expected: expected, rule: rule)
         let (parentReal, parent, device, existingReal) = try FileOps.resolveFolder(Paths.parent(to), gate: gate)
-        if let format = FileOps.uncheckableFormat(atPath: existingReal) { throw FileOps.Failure(FileOps.uncheckableFormatRefusal(format)) }
+        if let refusal = FileOps.uncheckableVolume(atPath: source.real) ?? FileOps.uncheckableVolume(atPath: existingReal) {
+            throw FileOps.Failure(refusal)
+        }
         let dstName = Paths.lastComponent(to)
         let dstReal = Paths.join(parentReal, dstName)
         try checkDestination(to, real: dstReal, source: source)
@@ -734,11 +765,15 @@ struct Mover {
         let containment: UserFiles.Containment = rule == .granted ? .added : .trash
         let sourcePlace = srcFolder.map { UserFiles.Place(in: $0, srcName) } ?? UserFiles.Place(inTrash: srcReal)
 
-        // AS-048: refused before anything is made there (no destination folder, no copy folder).
+        // AS-048/X4: a volume the engine cannot check, where the item is or where it goes, is refused before
+        // anything is made or changed (no destination folder, no copy folder).
+        if let refusal = srcFolder.map({ FileOps.uncheckableVolume(fd: $0.fd) }) ?? FileOps.uncheckableVolume(atPath: srcReal) {
+            throw FileOps.Failure(refusal)
+        }
         let (nearest, _) = try FileOps.nearestExistingFolder(Paths.parent(to))
-        if let format = FileOps.uncheckableFormat(fd: nearest.fd) { throw FileOps.Failure(FileOps.uncheckableFormatRefusal(format)) }
+        if let refusal = FileOps.uncheckableVolume(fd: nearest.fd) { throw FileOps.Failure(refusal) }
         let dstFolder = try await openOrCreateFolder(Paths.parent(to), grants: grants)
-        if let format = FileOps.uncheckableFormat(fd: dstFolder.fd) { throw FileOps.Failure(FileOps.uncheckableFormatRefusal(format)) }
+        if let refusal = FileOps.uncheckableVolume(fd: dstFolder.fd) { throw FileOps.Failure(refusal) }
         let dstName = Paths.lastComponent(to)
         let dstReal = Paths.join(dstFolder.realPath, dstName)
         try checkDestination(to, real: dstReal, source: source)

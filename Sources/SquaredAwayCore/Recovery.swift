@@ -114,10 +114,13 @@ enum Recovery {
         // file's identity came from the descriptor that made it (AC7). A folder's or a link's did not, so it goes to
         // the Trash only if, at that moment, it is proved EMPTY (a folder) or proved EQUAL to the journal's original,
         // read at the step's from_path inside the current grants (AC8, narrowed; decided in UserFiles.trash).
+        // X1: the rule is picked from the journaled kind of the original, and a record without a kind gets the strict
+        // rule (.atMostCopyOf). Either way UserFiles.trash decides again from what the child IS on its own descriptor:
+        // only a regular file passes on its journaled identity.
         let contents: UserFiles.Contents
         if let copyInode = e.copyInode, let copyDevice = e.copyDevice {
             let copyName = Paths.lastComponent(Paths.standardized(to))
-            if let original = e.original, original.isDirectory || original.isSymlink {
+            if let original = e.original, e.originalKind != "file" {
                 let child = FileIdentity(device: copyDevice, inode: copyInode, isDirectory: original.isDirectory, isSymlink: original.isSymlink)
                 let from = Paths.canonicalItem(Paths.standardized(e.fromPath))
                 contents = .atMostCopyOf(name: copyName, identity: child, source: e.fromPath, original: original,

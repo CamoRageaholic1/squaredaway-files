@@ -73,7 +73,9 @@ struct SafetyGate: Sendable {
         case .move(let from, let to), .rename(let from, let to):
             return checkMove(from: from, to: to, expected: expectedSource, current: current)
         case .trash(let url):
-            return checkSource(url, expected: expectedSource, current: current)
+            var v = checkSource(url, expected: expectedSource, current: current)
+            if v.refusal == nil, v.source != nil, let refusal = Self.uncheckableVolume(of: url) { v.refusal = refusal }   // X4
+            return v
         case .addTag(let url, let tag):
             var v = checkSource(url, expected: expectedSource, current: current)
             if v.refusal == nil, !TagStore.isValid(tag) { v.refusal = "\"\(tag)\" is not a usable tag." }
@@ -84,8 +86,14 @@ struct SafetyGate: Sendable {
             if let item = v.source, item.tags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
                 v.add(.noChange)
             }
+            if v.refusal == nil, v.source != nil, let refusal = Self.uncheckableVolume(of: url) { v.refusal = refusal }   // X4
             return v
         }
+    }
+
+    /// X4: the volume an item is on, asked through the folder it is in (never through the item, which may be a link).
+    private static func uncheckableVolume(of url: URL) -> String? {
+        FileOps.uncheckableVolume(atPath: Paths.parent(Paths.standardized(url)))
     }
 
     private func checkSource(_ url: URL, expected: FileSnapshot?, current: ItemInfo?) -> Verdict {
@@ -142,9 +150,9 @@ struct SafetyGate: Sendable {
             // Copying would open it; a FIFO would block and a device would read hardware (SR-C7).
             if item.isSpecial { v.refusal = "Special files (pipes, devices, sockets) are not copied to another disk." }
         }
-        // AS-048: the same refusal in the preview and at apply, before anything is made (FileOps.uncheckableFormat).
-        if v.refusal == nil, let format = FileOps.uncheckableFormat(atPath: folderCanonical) {
-            v.refusal = FileOps.uncheckableFormatRefusal(format)
+        // AS-048/X4: the same refusal in the preview and at apply, for the volume the item is on and the one it goes to.
+        if v.refusal == nil, let refusal = FileOps.uncheckableVolume(atPath: sourceCanonical) ?? FileOps.uncheckableVolume(atPath: folderCanonical) {
+            v.refusal = refusal
         }
         return v
     }

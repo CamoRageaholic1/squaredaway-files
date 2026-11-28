@@ -50,8 +50,10 @@ enum UserFiles {
     enum Contents: Sendable {
         case anything
         case nothingBut(Set<String>)                       // e.g. [".DS_Store"]: an empty folder in all but that
-        /// Empty, or only this child, a regular file whose identity was read from the descriptor of the O_EXCL
-        /// create that made it (AC7): the one kind of item the engine can prove it made itself.
+        /// Empty, or only this child by its journaled identity, decided from what the child IS on its own descriptor
+        /// (X1): a regular file passes on that identity (it was read from the descriptor of the O_EXCL create that made
+        /// it, AC7: the one kind of item the engine can prove it made itself); a folder only if proved EMPTY without
+        /// attributes; a link never (no source to compare it with).
         case atMost(name: String, identity: FileIdentity)
         /// Empty, or only this child, a folder or a link, which no system call returns a descriptor for when it is
         /// made. So it is never taken as the engine's because a creation call succeeded: at the moment of the
@@ -279,12 +281,27 @@ enum UserFiles {
         guard let box = FileOps.openChild(folder.fd, name) else { return false }
         defer { close(box) }
         guard FileOps.identity(ofOpened: box)?.isSameItem(expected) == true, FileOps.userAttributes(box)?.isEmpty == true else { return false }
-        guard case .atMostCopyOf(let childName, let childIdentity, let source, let original, let sourceIn) = contents, !empty else { return true }
+        let childName: String, childIdentity: FileIdentity, source: (path: String, original: FileIdentity, in: Containment)?
+        switch contents {
+        case .atMost(let name, let identity): (childName, childIdentity, source) = (name, identity, nil)
+        case .atMostCopyOf(let name, let identity, let path, let original, let sourceIn):
+            (childName, childIdentity, source) = (name, identity, (path, original, sourceIn))
+        case .anything, .nothingBut: return true
+        }
+        guard !empty else { return true }
         guard let child = FileOps.openChild(box, childName) else { return false }
         defer { close(child) }
-        guard FileOps.identity(ofOpened: child)?.isSameItem(childIdentity) == true else { return false }
-        if childIdentity.isDirectory, FileOps.listNames(child)?.isEmpty == true, FileOps.userAttributes(child)?.isEmpty == true { return true }
-        guard let original = openSource(source, expected: original, containment: sourceIn, gate: gate) else { return false }
+        // X1: which proof applies is decided HERE, from the child's own descriptor, never from a flag a caller derived.
+        var st = stat()
+        guard fstat(child, &st) == 0, FileOps.identity(ofOpened: child)?.isSameItem(childIdentity) == true else { return false }
+        switch st.st_mode & S_IFMT {
+        case S_IFREG: return true
+        case S_IFDIR:
+            if FileOps.listNames(child)?.isEmpty == true, FileOps.userAttributes(child)?.isEmpty == true { return true }
+        case S_IFLNK: break
+        default: return false
+        }
+        guard let source, let original = openSource(source.path, expected: source.original, containment: source.in, gate: gate) else { return false }
         defer { close(original) }
         return FileOps.provedCopy(child, of: original)
     }

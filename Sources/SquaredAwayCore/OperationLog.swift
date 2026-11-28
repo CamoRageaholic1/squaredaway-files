@@ -47,10 +47,18 @@ actor OperationLog {
         var copyDevice: Int64? = nil
         /// R1: set only once the copy was compared with the original (onCopied), never for the empty target.
         var copyVerified: Bool = false
+        /// X1: what the original WAS when its step started: "file", "folder" or "link" (nil in a record written
+        /// before schema 4 had it). Recovery picks the cleanup rule from it, and a record without one gets the strict
+        /// rule; the choke point decides again from what the child is on its own descriptor.
+        var originalKind: String? = nil
 
         var original: FileIdentity? {
             guard let device, let inode else { return nil }
-            return FileIdentity(device: device, inode: inode, isDirectory: false, isSymlink: false)
+            return FileIdentity(device: device, inode: inode, isDirectory: originalKind == "folder", isSymlink: originalKind == "link")
+        }
+
+        static func kind(of identity: FileIdentity) -> String {
+            identity.isSymlink ? "link" : identity.isDirectory ? "folder" : "file"
         }
 
         var publicEntry: OperationEntry {
@@ -165,6 +173,7 @@ actor OperationLog {
                     ("temp_device", "ALTER TABLE entries ADD COLUMN temp_device INTEGER;"),
                     ("copy_device", "ALTER TABLE entries ADD COLUMN copy_device INTEGER;"),
                     ("copy_verified", "ALTER TABLE entries ADD COLUMN copy_verified INTEGER;"),
+                    ("original_kind", "ALTER TABLE entries ADD COLUMN original_kind TEXT;"),
                 ]
                 for (column, statement) in added where !have.contains(column) { try db.execute(statement) }
                 if version < schemaVersion { try db.execute("PRAGMA user_version=4;") }
@@ -182,7 +191,8 @@ actor OperationLog {
           kind TEXT NOT NULL, from_path TEXT NOT NULL, to_path TEXT, tag TEXT, state TEXT NOT NULL,
           message TEXT, device INTEGER, inode INTEGER, result_identity TEXT, temp_path TEXT,
           copy_inode INTEGER, source_trash_path TEXT, cross_volume INTEGER NOT NULL DEFAULT 0,
-          tag_was_present INTEGER, temp_inode INTEGER, temp_device INTEGER, copy_device INTEGER, copy_verified INTEGER);
+          tag_was_present INTEGER, temp_inode INTEGER, temp_device INTEGER, copy_device INTEGER, copy_verified INTEGER,
+          original_kind TEXT);
         CREATE INDEX entries_by_run ON entries(run_id, position);
         CREATE TABLE created_folders (
           run_id TEXT NOT NULL REFERENCES runs(id), position INTEGER NOT NULL, path TEXT NOT NULL,
@@ -255,9 +265,9 @@ actor OperationLog {
                      tagWasPresent: Bool? = nil) throws {
         try write { db in
             try db.run("""
-                UPDATE entries SET state='started', device=?, inode=?, temp_path=?, cross_volume=?, tag_was_present=?
+                UPDATE entries SET state='started', device=?, inode=?, original_kind=?, temp_path=?, cross_volume=?, tag_was_present=?
                 WHERE id=?
-                """, [.int(original.device), .init(original.inode), .init(tempPath), .int(crossVolume ? 1 : 0),
+                """, [.int(original.device), .init(original.inode), .text(Entry.kind(of: original)), .init(tempPath), .int(crossVolume ? 1 : 0),
                       tagWasPresent.map { .int($0 ? 1 : 0) } ?? .null, .text(id.uuidString)])
         }
     }
@@ -408,14 +418,15 @@ actor OperationLog {
     private func loadRun(id: UUID, in db: SQLiteDatabase, schema: Int = schemaVersion) throws -> Run? {
         let tempInode = schema >= 2 ? "temp_inode" : "NULL", tempDevice = schema >= 3 ? "temp_device" : "NULL"
         let copyDevice = schema >= 4 ? "copy_device" : "NULL"
-        let hasVerified = schema >= 4 ? try Self.entryColumns(db).contains("copy_verified") : false
-        let copyVerified = hasVerified ? "copy_verified" : "NULL"
+        let columns = schema >= 4 ? try Self.entryColumns(db) : []
+        let copyVerified = columns.contains("copy_verified") ? "copy_verified" : "NULL"
+        let originalKind = columns.contains("original_kind") ? "original_kind" : "NULL"
         guard let row = try db.rows("SELECT date, rule_set_name, state, completion, is_undone FROM runs WHERE id=?",
                                     [.text(id.uuidString)]).first else { return nil }
         let entries = try db.rows("""
             SELECT id, position, kind, from_path, to_path, tag, state, message, device, inode, result_identity,
                    temp_path, copy_inode, source_trash_path, cross_volume, tag_was_present, \(tempInode), \(tempDevice), \(copyDevice),
-                   \(copyVerified)
+                   \(copyVerified), \(originalKind)
             FROM entries WHERE run_id=? ORDER BY position
             """, [.text(id.uuidString)]).map { r -> Entry in
             // An unreadable record must never look like something undo may act on.
@@ -427,7 +438,8 @@ actor OperationLog {
                          copyInode: r[12].int.map { UInt64(bitPattern: $0) }, sourceTrashPath: r[13].text,
                          crossVolume: (r[14].int ?? 0) != 0, tagWasPresent: r[15].int.map { $0 != 0 },
                          tempInode: r[16].int.map { UInt64(bitPattern: $0) }, tempDevice: r[17].int, copyDevice: r[18].int,
-                         copyVerified: (r[19].int ?? 0) != 0)
+                         copyVerified: (r[19].int ?? 0) != 0,
+                         originalKind: r[20].text.flatMap { ["file", "folder", "link"].contains($0) ? $0 : nil })
         }
         let finished = row[2].text == "finished"
         return Run(id: id, date: Date(timeIntervalSince1970: row[0].double ?? 0), ruleSetName: row[1].text ?? "",

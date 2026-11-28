@@ -112,6 +112,92 @@ import Testing
         #expect(!f.d.exists(".box"))
     }
 
+    // MARK: X1 (fable-review 16:06): the strict rule in recovery and in the failed-step retry
+
+    /// The child is judged by what it IS on its own descriptor, whatever rule the caller named: under the
+    /// identity-only rule a folder passes only proved empty, and a link never.
+    @Test func theIdentityOnlyRuleNeverPassesAFolderWithContentsOrALink() async throws {
+        let f = try fixture(); defer { f.d.remove() }
+        await #expect(throws: UserFiles.Refused.self) { try await f.trash(.atMost(name: "src", identity: f.child)) }
+        #expect(f.d.read(".box/src/a.txt") == "hello")
+        try FileManager.default.removeItem(atPath: f.d.p(".box/src"))
+        #expect(symlink("anywhere", f.d.p(".box/src")) == 0)
+        let link = try #require(FileIdentity.of(f.d.p(".box/src")))
+        await #expect(throws: UserFiles.Refused.self) { try await f.trash(.atMost(name: "src", identity: link)) }
+        try FileManager.default.removeItem(atPath: f.d.p(".box/src"))
+        try FileManager.default.createDirectory(atPath: f.d.p(".box/src"), withIntermediateDirectories: false)
+        let empty = try #require(FileIdentity.of(f.d.p(".box/src")))
+        try await f.trash(.atMost(name: "src", identity: empty))
+        #expect(!f.d.exists(".box"))
+    }
+
+    enum Stop: CaseIterable { case interruptedWithSentinel, interruptedCutShort, failedWithSentinel, failedCutShort }
+
+    /// A cross-volume copy of a FOLDER stopped halfway (or failed, AS-038's retry): recovery leaves the copy folder
+    /// when the copy holds something the original does not, and sends a copy cut short to the Trash, whether or not
+    /// the record has the original's kind (a record without one gets the strict rule).
+    @Test(arguments: [true, false], Stop.allCases)
+    func recoveryJudgesAFolderCopyByProofNotByItsIdentity(_ kindRecorded: Bool, _ stop: Stop) async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        let url = d.url
+        try d.file("src/a.txt", "hello world")
+        let run = UUID(), step = UUID()
+        let box = "Dest/.squaredaway-partial-\(run.uuidString.prefix(8))-\(step.uuidString.prefix(8))"
+        try FileManager.default.createDirectory(atPath: d.p(box + "/src"), withIntermediateDirectories: true)
+        try d.file(box + "/src/a.txt", "hello")
+        let withSentinel = stop == .interruptedWithSentinel || stop == .failedWithSentinel
+        if withSentinel { try d.file(box + "/src/sentinel.txt", "someone else's") }
+        let original = try #require(FileIdentity.of(d.p("src"))), boxID = try #require(FileIdentity.of(d.p(box)))
+        let top = try #require(FileIdentity.of(d.p(box + "/src")))
+        try await r.log.beginRun(id: run, date: Date(), ruleSetName: "x", entries: [
+            OperationLog.Entry(id: step, position: 0, kind: "move", fromPath: d.p("src"), toPath: d.p("Dest/src"),
+                               tag: nil, state: .pending, message: nil, device: nil, inode: nil, resultIdentity: nil,
+                               tempPath: nil, copyInode: nil, sourceTrashPath: nil, crossVolume: false, tagWasPresent: nil)])
+        try await r.log.markStarted(step, original: original, tempPath: d.p(box), crossVolume: true)
+        try await r.log.recordTempIdentity(step, device: boxID.device, inode: boxID.inode)
+        try await r.log.recordCopy(step, copyInode: top.inode, device: top.device)
+        if !kindRecorded {
+            try SQLiteDatabase(path: Paths.join(Paths.canonicalFolder(r.support.p("Journal")), "operations.sqlite"))
+                .run("UPDATE entries SET original_kind=NULL WHERE id=?", [.text(step.uuidString)])
+        }
+        if stop == .failedWithSentinel || stop == .failedCutShort {
+            try await r.log.finish(step, .failed, message: "stopped")
+            try await r.log.finishRun(run, completion: .completed)
+        }
+        try await r.log.recoverInterrupted(grants: { [url] })
+        // Read only now: reading the history first would settle the step without grants (it acts on nothing).
+        #expect(try await r.log.run(id: run)?.entries.first?.originalKind == (kindRecorded ? "folder" : nil))
+        if withSentinel {
+            #expect(d.read(box + "/src/sentinel.txt") == "someone else's", "a copy folder holding a file the original does not was sent to the Trash")
+        } else {
+            #expect(!d.exists(box), "a folder copy cut short, all of it the original's own data, was not cleaned up")
+        }
+        #expect(d.read("src/a.txt") == "hello world")
+    }
+
+    // MARK: X2: link targets as bytes
+
+    @Test func linkTargetsThatDifferOnlyInCompositionAreNotEqual() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        try FileManager.default.createDirectory(atPath: d.p("box"), withIntermediateDirectories: false)
+        let composed = "caf\u{E9}", decomposed = "cafe\u{301}"
+        #expect(composed == decomposed, "precondition: Swift calls these two spellings equal")
+        #expect(symlink(composed, d.p("l")) == 0 && symlink(decomposed, d.p("box/l")) == 0)
+        let original = try #require(FileIdentity.of(d.p("l")))
+        let (top, box) = (try FileOps.openFolder(d.path), try FileOps.openFolder(d.p("box")))
+        #expect(throws: FileOps.Failure.self) { try FileOps.linkIdentity(of: "l", in: box, sameAs: .init(in: top, "l"), expected: original) }
+    }
+
+    // MARK: X4: by capability
+
+    @Test func aVolumeThatKeepsIdentitiesAndRenamesWithoutReplacingIsAccepted() {
+        guard let d = try? TempDir() else { Issue.record("no fixture"); return }
+        defer { d.remove() }
+        #expect(FileOps.uncheckableVolume(atPath: d.path) == nil)
+        #expect(FileOps.uncheckableVolume(atPath: d.p("not/made/yet")) == nil, "the nearest existing folder decides")
+    }
+
     // MARK: AC9: the link's copy, on the descriptors whose identity is returned
 
     private func links(_ d: TempDir) throws -> (FileOps.Folder, FileOps.Folder, FileIdentity) {
