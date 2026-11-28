@@ -18,10 +18,18 @@ mkdir -p .build/local/test
 OUT=$(mktemp -d .build/local/test/run.XXXXXX)
 trap 'rm -rf "$OUT"' EXIT
 T=arm64-apple-macosx14.0
-CLT=/Library/Developer/CommandLineTools
-FW=$CLT/Library/Developer/Frameworks
-LIB=$CLT/Library/Developer/usr/lib
-PLUGINS=$CLT/usr/lib/swift/host/plugins/testing
+# Swift Testing lives in different places with the Command Line Tools and with Xcode.
+DEV=$(xcode-select -p 2>/dev/null || echo /Library/Developer/CommandLineTools)
+if [[ $DEV == *.app/Contents/Developer ]]; then
+  # Xcode layout (not verifiable on the machine this was written on, which has no Xcode).
+  FW=$DEV/Platforms/MacOSX.platform/Developer/Library/Frameworks
+  LIB=$DEV/Platforms/MacOSX.platform/Developer/usr/lib
+  PLUGINS=$DEV/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing
+else
+  FW=$DEV/Library/Developer/Frameworks
+  LIB=$DEV/Library/Developer/usr/lib
+  PLUGINS=$DEV/usr/lib/swift/host/plugins/testing
+fi
 
 dirs=(); runner_args=()
 while (( $# )); do
