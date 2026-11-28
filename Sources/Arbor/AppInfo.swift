@@ -3,10 +3,10 @@ import ArborCore
 
 /// The one place the app's name and identity live. Rename the app here.
 enum AppInfo {
-    static let name = "SquaredAway"
-    static let bundleID = "dev.camozeroday.squaredaway"
+    static let name = "SquaredAway Files"
+    static let bundleID = "dev.camozeroday.squaredawayfiles"
     /// Folder under ~/Library/Application Support (the operation journal, rule sets, saved folders).
-    static let supportFolderName = "SquaredAway"
+    static let supportFolderName = "SquaredAway Files"
     static let fallbackVersion = "0.1.0"
     static let tagline = "A local-only file organizer built around a file tree."
     static let makersMarkResource = "CamoZeroDay_Makers_Mark_Transparent"
