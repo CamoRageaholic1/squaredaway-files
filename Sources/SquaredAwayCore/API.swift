@@ -306,6 +306,23 @@ public protocol OperationUndoing: Sendable {
     /// Takes the run lease, looks again, and settles each entry that is now provable (found in exactly one place),
     /// so undo can act on it. Writes only the journal, never a user file. Undo still never acts on an unproven entry.
     func checkAgain(_ run: OperationRun) async throws -> RecoveryReport
+    /// Read-only advice for the undo confirmation (approved 2026-11-28, docs/CHANGES.md S17.1a). Takes no lease,
+    /// writes nothing (not even the journal) and never touches a user file. Resolves the STORED run by `run.id`;
+    /// entries passed in by the caller are never used. Uses the same per-entry check as `undo`, so the two cannot
+    /// disagree at the same moment; `undo` still re-checks every step when it acts.
+    func undoPreview(for run: OperationRun) async throws -> UndoPreview
+}
+
+/// What `undo` would do to a run right now. The app shows `entries`, never its own copy of the run.
+public struct UndoPreview: Sendable {
+    public var runID: UUID
+    /// The stored entries undo would act on now, in undo order (last change first).
+    public var entries: [OperationEntry]
+    /// Subset of `entries`, by entry id: one plain sentence why it cannot be put back right now.
+    public var blocked: [UUID: String]
+    public init(runID: UUID, entries: [OperationEntry], blocked: [UUID: String]) {
+        self.runID = runID; self.entries = entries; self.blocked = blocked
+    }
 }
 
 // MARK: - Recovery (runs the engine could not finish proving)
@@ -325,6 +342,9 @@ public struct RecoveryReport: Sendable {
         public var entry: OperationEntry
         public var places: [Place]     // every place the journaled identity was found; usually one
         public var explanation: String // one plain sentence: where it is and what can still be done
+        /// True when Check Again can settle this entry from the one place it was found. For `.original` it settles
+        /// as skipped (nothing happened, nothing to undo); otherwise as done, so Undo can then reverse it. Never true
+        /// for `.notFound` or for more than one place. It does NOT mean "Undo will put something back".
         public var canUndoAfterCheck: Bool
         public init(id: UUID, entry: OperationEntry, places: [Place], explanation: String, canUndoAfterCheck: Bool) {
             self.id = id; self.entry = entry; self.places = places
@@ -344,6 +364,13 @@ public extension OperationUndoing {
     }
     func checkAgain(_ run: OperationRun) async throws -> RecoveryReport {
         try await recoveryReport(for: run)
+    }
+    /// Fails closed: a double that cannot preview promises nothing (every entry is listed as blocked).
+    func undoPreview(for run: OperationRun) async throws -> UndoPreview {
+        let entries = Array(run.entries.reversed())
+        return UndoPreview(runID: run.id, entries: entries,
+                           blocked: Dictionary(entries.map { ($0.id, "Undo preview is not available.") },
+                                               uniquingKeysWith: { first, _ in first }))
     }
 }
 

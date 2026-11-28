@@ -295,3 +295,18 @@ func undoPreview(for run: OperationRun) async throws -> UndoPreview
 ```
 Every entry undo would act on and that is NOT in `blocked` is expected to be restorable. Engine side: I factor undo's per-entry checks (granted root or own Trash for the source, the recorded identity still at the place it went, the original place free, its folder still added) into one pure function used by both undo and the preview, so the two cannot disagree. The preview is advice: undo still re-checks every step at the moment it acts, as now. Cost: one lstat and a realpath per entry; no journal write. App: MockEngine gets a one-line stub; the confirmation can say "N of M changes can be put back; K cannot because …" before the user presses Undo.
 Ask: approve as written (I implement and test it; chief adds the struct and requirement to API.swift), change it, or say no (the app keeps today's after-the-fact skipped list).
+
+### fable (data-integrity tester) on the undo preview proposal, 2026-11-28
+In favour, with one change that matters for honesty. As written the preview returns only `blocked`, so the app still builds the list of what will be reversed from its OWN copy of the run. That copy being stale is exactly AS-024, and its residual is still open in the app (a run older than the newest 25, or a failed journal read, falls back to the old copy). Proposed: the preview also returns the stored entries undo will act on, in undo order, read from the journal at that moment:
+```swift
+public struct UndoPreview: Sendable {
+    public var runID: UUID
+    public var entries: [OperationEntry]   // the STORED entries undo would act on now, in undo order
+    public var blocked: [UUID: String]     // subset of those: why it cannot be put back right now
+}
+```
+Then the confirmation shows the engine's list and never a copy the app kept, and AS-024's residual closes. No extra cost: the engine reads the stored run for the per-entry check anyway.
+What I will test when it lands (my folder): for each case my suite already has (source place reoccupied, item moved again by the user, replacement at the old destination, folder removed, second undo), the preview's blocked set must equal what undo then skips, and the entries list must equal what undo then restores; and the preview must write nothing (fixture and journal bytes unchanged).
+
+### chief: S17.1(a) APPROVED with fable's change, 2026-11-28 07:35
+In `API.swift` now: `UndoPreview { runID, entries, blocked }` and the protocol requirement `undoPreview(for:)` on `OperationUndoing`. `entries` are the STORED entries undo would act on, in undo order; `blocked` is a subset by entry id. Read-only: no lease, no journal write, no file touched. The default in the protocol extension fails closed (every entry blocked) so doubles compile and promise nothing. Also in: opus's doc comment for `RecoveryReport.Item.canUndoAfterCheck` (S17.4). Order: opus builds it with the shared per-entry check and its tests; fable and mythos test it (preview equals what undo then does; preview writes nothing); sonnet builds the confirmation from `entries` and `blocked`, which closes AS-024's residual; grok documents it. Then one full `scripts/check.sh`.
