@@ -141,7 +141,7 @@ Orange notes still run:
 
 Removing a folder from the sidebar during a run makes the next step read the folders you still have. A step whose folder was removed is not supposed to run. The safety audit marks AS-017 fixed: grants are read again after the journal write that starts the step, on apply and on undo. This note did not repeat that check.
 
-Quitting during Apply shows "Finishing the current change before quitting…" and does not ask you to confirm. The next launch does not say the run was cut short. The audit lists that as AS-021, Medium, still open. Changes that finished stay. Undo Last Run can reverse them. The audit says a case-only rename caught in the middle can keep a hidden name that starts with `.arbor-case-` until that undo, or the next apply, reads the journal.
+Quitting during Apply shows "Finishing the current change before quitting…" and does not ask you to confirm. The next launch does not say the run was cut short. The audit lists that as AS-021, Medium, still open. Changes that finished stay. Undo Last Run can reverse them. The audit says a case-only rename caught in the middle can keep a hidden temporary name until that undo, or the next apply, reads the journal. The current engine calls that name `.squaredaway-case-` plus a short id (`086c402`). The audit text still says `.arbor-case-`.
 
 ## Undo did nothing, or skipped items
 

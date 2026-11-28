@@ -145,7 +145,7 @@ Undo This Run… on that sheet reverses the run the sheet is showing. Done close
 
 Only one apply or undo runs at a time. If another is still going, the message is "Another apply or undo is still running. Wait for it to finish."
 
-Quitting while a change is in progress shows "Finishing the current change before quitting…". The app finishes or cancels that work before it releases the folders. The next launch does not say the run was cut short. The safety audit lists that as AS-021, Medium, still open. Changes that finished stay. Undo Last Run can reverse them. The audit says a case-only rename caught in the middle can keep a hidden name that starts with `.arbor-case-` until that undo, or the next apply, reads the journal.
+Quitting while a change is in progress shows "Finishing the current change before quitting…". The app finishes or cancels that work before it releases the folders. The next launch does not say the run was cut short. The safety audit lists that as AS-021, Medium, still open. Changes that finished stay. Undo Last Run can reverse them. The audit says a case-only rename caught in the middle can keep a hidden temporary name until that undo, or the next apply, reads the journal. The current engine calls that name `.squaredaway-case-` plus a short id (`086c402`). The audit text still says `.arbor-case-`.
 
 A preview can be used once. Applying it again, or applying one that was edited, fails. The message says the preview cannot be applied and tells you to make a new one.
 
