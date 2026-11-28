@@ -151,6 +151,66 @@ struct MoverAuthorityTests {
         #expect(!f.fm.fileExists(atPath: destination.path))
     }
 
+    // MARK: Astra's acceptance cases on the choke point (e90f3e5, 2026-11-28 10:07)
+
+    /// AC1: both folders are removed from the added folders while the copy folder's creation is journaled.
+    /// Copying bytes into the copy folder is a change to a user's disk too: nothing may be written there
+    /// after that. (The later publish and cleanup already refuse; the copy itself must as well.)
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func noBytesAreCopiedOnceTheFoldersAreRemoved() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let (image, destinationRoot) = try secondVolume(); defer { image.detach() }
+        let source = try f.file("ac1-\(UUID().uuidString).txt", "original")
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        var mover = Mover(gate: SafetyGate(grantedRoots: [f.root, destinationRoot]))
+        let grants = Mutex<[URL]>([f.root, destinationRoot])
+        let temp = Mutex<String?>(nil)
+        mover.currentGrants = { grants.get() }
+        mover.onStart = { path, _ in temp.set(path) }
+        mover.onTempCreated = { _ in grants.set([]) }
+        var thrown: Error?
+        do { _ = try await moveAsApply(mover, from: source, to: destination, expected: try #require(FileIdentity.of(source.path))) }
+        catch { thrown = error }
+        let box = try #require(temp.get())
+        let payload = box + "/" + destination.lastPathComponent
+        let copied = f.fm.fileExists(atPath: payload)
+        print("AUTHORITY-NOTE AC1: bytes written into the copy folder after the folders were removed: \(copied); error: \(thrown.map { "\($0)" } ?? "none")")
+        #expect(thrown != nil, "the move must stop")
+        #expect(!copied, "bytes were copied into a folder that is no longer added")
+        #expect(try f.content(source) == "original")
+        #expect(!f.fm.fileExists(atPath: destination.path))
+    }
+
+    /// AC3: a rename that changes only the case of a name goes through a temporary name in two steps. The
+    /// folder is removed from the added folders after the first step. Refusing the second step is right;
+    /// leaving the file under the hidden temporary name without saying so is not.
+    @Test func aRefusedCaseOnlyRenameDoesNotStrandTheFile() async throws {
+        let f = try SafetyFixture()
+        let source = try f.file("draft.txt", "contents")
+        let destination = f.root.appendingPathComponent("Draft.txt")
+        let original = try #require(FileIdentity.of(source.path))
+        guard FileIdentity.of(destination.path)?.isSameItem(original) == true else {
+            print("AUTHORITY-NOTE AC3: this volume tells draft.txt and Draft.txt apart, so there is no case-only rename to test")
+            return
+        }
+        let root = f.root
+        var mover = Mover(gate: SafetyGate(grantedRoots: [root]))
+        mover.tempTag = "ac3fixed"
+        let hidden = ".squaredaway-case-ac3fixed"
+        let hiddenPath = root.appendingPathComponent(hidden).path
+        // The folder stays added until the file sits under the temporary name, and is gone from then on.
+        mover.currentGrants = { FileManager.default.fileExists(atPath: hiddenPath) ? [] : [root] }
+        var thrown: Error?
+        do { _ = try await moveAsApply(mover, from: source, to: destination, expected: original) } catch { thrown = error }
+        let names = try f.fm.contentsOfDirectory(atPath: root.path).sorted()
+        let saysWhere = thrown.map { "\($0)".contains(hidden) } ?? false
+        print("AUTHORITY-NOTE AC3: folder now holds \(names); the error names the temporary place: \(saysWhere); error: \(thrown.map { "\($0)" } ?? "none")")
+        #expect(names.count == 1, "the file must exist exactly once: \(names)")
+        #expect(try names.map { try f.content(root.appendingPathComponent($0)) } == ["contents"])
+        #expect(!names.contains(hidden) || saysWhere, "the file was left under its hidden temporary name and the refusal does not say so")
+    }
+
     // MARK: R6, grants after the copy is journaled
 
     /// R6: both folders are removed while the "copied" journal write is in progress. After that write the

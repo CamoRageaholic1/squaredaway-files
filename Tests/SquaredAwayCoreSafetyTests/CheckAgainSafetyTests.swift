@@ -24,6 +24,48 @@ struct CheckAgainSafetyTests {
         func release() { sqlite3_exec(db, "ROLLBACK", nil, nil, nil); sqlite3_close(db); db = nil }
     }
 
+    /// Astra's AC2 (2026-11-28 10:07): undo sends a folder the run created back to the Trash only if it
+    /// is empty. "Empty" must still be true at the moment of the Trash call. Here a file appears in the
+    /// folder while undo is asking for the current added folders; the folder and the file must stay.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aCreatedFolderThatIsNoLongerEmptyIsNotTrashedByUndo() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let made = f.root.appendingPathComponent("MadeByTheRun", isDirectory: true)
+        try f.fm.createDirectory(at: made, withIntermediateDirectories: false)
+        let source = try f.file("a.txt", "A")
+        let moved = made.appendingPathComponent("a.txt")
+        let late = made.appendingPathComponent("arrived-late.txt")
+        let runID = UUID(), step = UUID()
+        let log = OperationLog(supportDirectory: f.support)
+        try await log.beginRun(id: runID, date: Date(), ruleSetName: "A run that made a folder", entries: [
+            OperationLog.Entry(id: step, position: 0, kind: "move", fromPath: source.path, toPath: moved.path, state: .pending, crossVolume: false)])
+        try await log.recordCreatedFolder(run: runID, path: made.path, identity: try #require(FileIdentity.of(made.path)))
+        try await log.markStarted(step, original: try #require(FileIdentity.of(source.path)))
+        try f.fm.moveItem(at: source, to: moved)
+        try await log.finish(step, .done, result: FileSnapshot.of(moved.path))
+        try await log.finishRun(runID, completion: .completed)
+
+        let root = f.root
+        let asked = Mutex<Int>(0)
+        // Each time undo asks which folders are added: if the folder has just become empty, a file arrives.
+        let undoer = OperationUndoer(log: log, grantedRoots: {
+            asked.set(asked.get() + 1)
+            let contents = (try? FileManager.default.contentsOfDirectory(atPath: made.path)) ?? ["?"]
+            if contents.isEmpty { try? Data("arrived while undo was asking".utf8).write(to: late) }
+            return [root]
+        })
+        let run = try #require(try await undoer.lastRun())
+        let report = try await undoer.undo(run)
+        let folderStill = f.fm.fileExists(atPath: made.path)
+        let lateNow = try? String(contentsOf: late, encoding: .utf8)
+        print("CHECK-AGAIN-NOTE AC2: undo restored \(report.restored), removed folders \(report.removedFolders.count); grants asked \(asked.get()) times; folder still there: \(folderStill); late file: \(lateNow ?? "gone")")
+        #expect(report.restored == 1)
+        #expect(try f.content(source) == "A")
+        #expect(lateNow == nil || folderStill, "a file that arrived in the folder went to the Trash with it")
+        if lateNow != nil || !folderStill { #expect(folderStill && lateNow != nil, "the folder was trashed although it was no longer empty") }
+    }
+
     @Test func checkAgainDoesNotVouchForAFileThatReplacedTheItem() async throws {
         let f = try SafetyFixture()
         let a = try f.file("a.txt", "A"), b = try f.file("b.txt", "B")
