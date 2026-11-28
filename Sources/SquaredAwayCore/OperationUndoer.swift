@@ -118,7 +118,7 @@ public struct OperationUndoer: OperationUndoing {
             if entry.crossVolume { return try crossVolumeReversal(entry, mover: mover, gate: gate, view: view) }
             guard let toPath = entry.toPath else { throw Skip("The record has no destination.") }
             try requireInside(toPath, gate: gate, destination: false)
-            let (from, current) = try located(toPath, in: view, as: entry.resultIdentity, or: entry.original, what: "moved there")
+            let (from, current) = try located(toPath, in: view, as: try recordedResult(entry), or: entry.original, what: "moved there")
             let to = try destination(entry.fromPath, in: view)
             let same = try mover.preflight(from: from, to: to, expected: current, source: .granted)
             return .move(from: from, to: to, expected: current, source: .granted, thenTrashCopy: false,
@@ -142,7 +142,7 @@ public struct OperationUndoer: OperationUndoing {
             guard entry.tagWasPresent == false, let tag = entry.tag else {
                 throw Skip("The tag was there before the run (or the record cannot show it was not), so it stays.")
             }
-            let (path, current) = try located(entry.fromPath, in: view, as: entry.resultIdentity, or: entry.original, what: "tagged")
+            let (path, current) = try located(entry.fromPath, in: view, as: try recordedResult(entry), or: entry.original, what: "tagged")
             let real = Paths.canonicalItem(path)
             // SEC-051: changing a tag needs an unlocked item this process may write to.
             try FileOps.Changeable.requireUnlocked(real, Paths.lastComponent(real))
@@ -177,7 +177,7 @@ public struct OperationUndoer: OperationUndoing {
         }
         guard let toPath = entry.toPath else { throw Skip("The record has no destination.") }
         try requireInside(toPath, gate: gate, destination: false)
-        let (from, copy) = try located(toPath, in: view, as: entry.resultIdentity, or: nil, what: "copied there")
+        let (from, copy) = try located(toPath, in: view, as: try recordedResult(entry), or: nil, what: "copied there")
         let to = try destination(entry.fromPath, in: view)
         let same = try mover.preflight(from: from, to: to, expected: copy, source: .granted)
         return .move(from: from, to: to, expected: copy, source: .granted, thenTrashCopy: false,
@@ -192,12 +192,14 @@ public struct OperationUndoer: OperationUndoing {
     /// say the same, and the step stays exactly as the run left it, the copy where the run put it.
     private static func requireCopyRemovable(_ entry: OperationLog.Entry, gate: SafetyGate, view: UndoView,
                                              originalIsBack: Bool) throws {
-        guard let toPath = entry.toPath, let copy = entry.resultIdentity else { return }
+        guard let toPath = entry.toPath, entry.resultIdentity != nil else { return }
         let whereOriginal = originalIsBack ? "The original is back" : "The original is in the Trash"
+        // Containment first, from the path alone (SEC-050); only then is the record's claim about the copy used.
         do { try requireInside(toPath, gate: gate, destination: false) }
         catch {
             throw Skip("The copy this run made is at \(toPath), in a folder that is no longer added, so this change cannot be finished right now. \(whereOriginal). Add that folder again to undo it.")
         }
+        guard let copy = try recordedResult(entry) else { return }
         let disk: String
         switch view.place(toPath) {
         case .disk(let d): disk = Paths.standardized(d)
@@ -263,7 +265,7 @@ public struct OperationUndoer: OperationUndoing {
     /// Through the choke point, which reads the grants at that moment: a folder removed meanwhile keeps its copy
     /// (AS-028), and the copy is re-proved by volume and inode through its folder right before the Trash call.
     private func trashCopyIfOurs(_ entry: OperationLog.Entry) async throws {
-        guard let toPath = entry.toPath, let copy = entry.resultIdentity,
+        guard let toPath = entry.toPath, let copy = try Self.recordedResult(entry),
               let now = FileSnapshot.of(Paths.standardized(toPath)), now.device == copy.device, now.fileID == copy.fileID
         else { return }
         let real = Paths.canonicalItem(Paths.standardized(toPath))
@@ -279,6 +281,16 @@ public struct OperationUndoer: OperationUndoing {
 
     /// The object at `path` must be the one the run left there.
     /// `path` is the journal's; it is looked up where `view` says that place is on the disk now.
+    /// S3: the recorded result, only if it agrees with the journaled original (or, across volumes, the journaled
+    /// copy); a result that disagrees is not used as a proof and the step is left alone.
+    static func recordedResult(_ entry: OperationLog.Entry) throws -> FileSnapshot? {
+        guard entry.resultIdentity != nil else { return nil }
+        guard let proven = Recovery.provenResult(entry) else {
+            throw Skip("The record of where this item went does not match the item it was, so it was left alone.")
+        }
+        return proven
+    }
+
     private static func located(_ path: String, in view: UndoView, as result: FileSnapshot?, or original: FileIdentity?,
                                 what: String) throws -> (disk: String, identity: FileIdentity) {
         let spelled: String

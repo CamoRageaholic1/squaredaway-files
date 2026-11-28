@@ -32,11 +32,18 @@ enum Recovery {
         }
         func holds(_ path: String?, inode: UInt64? = nil) -> FileSnapshot? {
             guard let path, let snap = FileSnapshot.of(Paths.standardized(path)) else { return nil }
-            if let inode { return snap.fileID == inode ? snap : nil }   // a copy lives on the other volume
+            // AC5: a copy lives on the other volume and is proved by ITS journaled volume AND inode; a record
+            // without the copy's volume (older journal, or never written) proves nothing.
+            if let inode {
+                guard let device = e.copyDevice, snap.device == device, snap.fileID == inode else { return nil }
+                return snap
+            }
             return snap.device == original.device && snap.fileID == original.inode ? snap : nil
         }
         let unproven = Settled(state: .needsRecovery,
-                               message: "Interrupted mid-step; where this item is cannot be proven, so undo leaves it alone.")
+                               message: e.crossVolume
+                                   ? "Interrupted mid-step; where this item and its copy are cannot be proven (a disk may have been mounted again, or the record is from an older version), so undo leaves it alone."
+                                   : "Interrupted mid-step; where this item is cannot be proven, so undo leaves it alone.")
 
         switch e.kind {
         case "move", "rename":
@@ -99,9 +106,13 @@ enum Recovery {
         let expected = FileIdentity(device: device, inode: inode, isDirectory: true, isSymlink: false)
         guard let now = FileIdentity.of(real), now.isDirectory, !now.isSymlink, now.isSameItem(expected) else { return (nil, left) }
         // What it may hold: nothing, or the one copy this step made, by volume and inode journaled for it.
-        let contents: UserFiles.Contents = e.copyInode.map {
-            .atMost(name: Paths.lastComponent(Paths.standardized(to)), identity: FileIdentity(device: device, inode: $0, isDirectory: false, isSymlink: false))
-        } ?? .nothingBut([])
+        let contents: UserFiles.Contents
+        if let copyInode = e.copyInode, let copyDevice = e.copyDevice {
+            contents = .atMost(name: Paths.lastComponent(Paths.standardized(to)),
+                               identity: FileIdentity(device: copyDevice, inode: copyInode, isDirectory: false, isSymlink: false))
+        } else {
+            contents = .nothingBut([])
+        }
         return (Cleanup(temp: temp, destinationFolder: destinationFolder, name: name, identity: expected, contents: contents), "")
     }
 
@@ -123,10 +134,23 @@ enum Recovery {
 
     /// An undo step interrupted mid-way: back at the original location means it finished (undone); still
     /// where the run left it means it never ran (done, so undo can try again); anything else is unproven.
+    /// S3: a recorded result is trusted only if it agrees with what the journal recorded BEFORE the step: for a
+    /// rename, a move on one volume, a tag or a Trash step it IS the original (they keep the item's identity); for
+    /// a move to another volume it IS the journaled copy (its volume and inode). Anything else proves nothing.
+    static func provenResult(_ e: OperationLog.Entry) -> FileSnapshot? {
+        guard let r = e.resultIdentity else { return nil }
+        if e.crossVolume {
+            guard let device = e.copyDevice, let inode = e.copyInode, r.device == device, r.fileID == inode else { return nil }
+            return r
+        }
+        guard let o = e.original, r.device == o.device, r.fileID == o.inode else { return nil }
+        return r
+    }
+
     static func settleUndo(_ e: OperationLog.Entry) -> OperationLog.State {
         func isOurs(_ path: String?) -> Bool {
             guard let path, let now = FileIdentity.of(Paths.standardized(path)) else { return false }
-            if let r = e.resultIdentity, now.device == r.device, now.inode == r.fileID { return true }
+            if let r = provenResult(e), now.device == r.device, now.inode == r.fileID { return true }
             if let o = e.original, now.isSameItem(o) { return true }
             return false
         }
@@ -139,9 +163,11 @@ enum Recovery {
             // Undo of a cross-volume move has two parts: the original comes back, then the copy goes to
             // the Trash. While the verified copy is still there, the undo is not finished (retry does it).
             let copyRemains: Bool = {
-                guard let r = e.resultIdentity, let path = e.toPath, let now = FileIdentity.of(Paths.standardized(path)) else { return false }
+                guard let r = provenResult(e), let path = e.toPath, let now = FileIdentity.of(Paths.standardized(path)) else { return false }
                 return now.device == r.device && now.inode == r.fileID
             }()
+            // S3: a recorded copy that cannot be proven is not taken as gone: the undo stays uncertain and visible.
+            if e.resultIdentity != nil, provenResult(e) == nil { return .needsRecovery }
             if isOurs(e.fromPath) { return copyRemains ? .done : .undone }
             if copyRemains || isOurs(e.sourceTrashPath) { return .done }
             return .needsRecovery

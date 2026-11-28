@@ -7,7 +7,7 @@ import SQLite3
 /// recovery metadata, never file contents (invariant 9). SQLite in WAL mode with synchronous=FULL: a
 /// commit is durable when the call returns. Folder 0700, database 0600, every value bound.
 actor OperationLog {
-    static let schemaVersion = 3
+    static let schemaVersion = 4
 
     /// SEC-045 retention (chief's policy, the owner may override): every run from the last 90 days and at
     /// least the newest 200 are kept; a run that is unfinished or holds an uncertain step is never pruned.
@@ -42,6 +42,9 @@ actor OperationLog {
         /// copied into it. Recovery may remove a leftover only when it is that folder.
         var tempInode: UInt64? = nil
         var tempDevice: Int64? = nil
+        /// AC5: the volume of the cross-volume copy itself (copy_inode's volume). Its own column: temp_device is
+        /// the copy FOLDER's, and undo rewrites the temp columns with its own folder.
+        var copyDevice: Int64? = nil
 
         var original: FileIdentity? {
             guard let device, let inode else { return nil }
@@ -151,8 +154,10 @@ actor OperationLog {
             switch version {
             case 0: try db.execute(schema)
             // Schema 2 and 3 (SEC-053): the identity (inode, then volume) of a cross-volume copy's own folder.
-            case 1: try db.execute("ALTER TABLE entries ADD COLUMN temp_inode INTEGER; ALTER TABLE entries ADD COLUMN temp_device INTEGER; PRAGMA user_version=3;")
-            case 2: try db.execute("ALTER TABLE entries ADD COLUMN temp_device INTEGER; PRAGMA user_version=3;")
+            // Schema 4 (AC5): the copy's own volume.
+            case 1: try db.execute("ALTER TABLE entries ADD COLUMN temp_inode INTEGER; ALTER TABLE entries ADD COLUMN temp_device INTEGER; ALTER TABLE entries ADD COLUMN copy_device INTEGER; PRAGMA user_version=4;")
+            case 2: try db.execute("ALTER TABLE entries ADD COLUMN temp_device INTEGER; ALTER TABLE entries ADD COLUMN copy_device INTEGER; PRAGMA user_version=4;")
+            case 3: try db.execute("ALTER TABLE entries ADD COLUMN copy_device INTEGER; PRAGMA user_version=4;")
             default: break
             }
         }
@@ -168,12 +173,12 @@ actor OperationLog {
           kind TEXT NOT NULL, from_path TEXT NOT NULL, to_path TEXT, tag TEXT, state TEXT NOT NULL,
           message TEXT, device INTEGER, inode INTEGER, result_identity TEXT, temp_path TEXT,
           copy_inode INTEGER, source_trash_path TEXT, cross_volume INTEGER NOT NULL DEFAULT 0,
-          tag_was_present INTEGER, temp_inode INTEGER, temp_device INTEGER);
+          tag_was_present INTEGER, temp_inode INTEGER, temp_device INTEGER, copy_device INTEGER);
         CREATE INDEX entries_by_run ON entries(run_id, position);
         CREATE TABLE created_folders (
           run_id TEXT NOT NULL REFERENCES runs(id), position INTEGER NOT NULL, path TEXT NOT NULL,
           device INTEGER NOT NULL, inode INTEGER NOT NULL);
-        PRAGMA user_version=3;
+        PRAGMA user_version=4;
         """
 
     /// SR-D1: a real folder (not a link) owned by this user and closed to everyone else.
@@ -258,8 +263,12 @@ actor OperationLog {
         }
     }
 
-    func recordCopy(_ id: UUID, copyInode: UInt64) throws {
-        try write { db in try db.run("UPDATE entries SET copy_inode=? WHERE id=?", [.init(copyInode), .text(id.uuidString)]) }
+    /// `device`: the copy's own volume (AC5); a record without it never proves a copy.
+    func recordCopy(_ id: UUID, copyInode: UInt64, device: Int64? = nil) throws {
+        try write { db in
+            try db.run("UPDATE entries SET copy_inode=?, copy_device=? WHERE id=?",
+                       [.init(copyInode), device.map { .int($0) } ?? .null, .text(id.uuidString)])
+        }
     }
 
     func recordSourceTrash(_ id: UUID, path: String) throws {
@@ -383,11 +392,12 @@ actor OperationLog {
     /// `schema`: the journal's version; columns a step gained in a later schema read as empty.
     private func loadRun(id: UUID, in db: SQLiteDatabase, schema: Int = schemaVersion) throws -> Run? {
         let tempInode = schema >= 2 ? "temp_inode" : "NULL", tempDevice = schema >= 3 ? "temp_device" : "NULL"
+        let copyDevice = schema >= 4 ? "copy_device" : "NULL"
         guard let row = try db.rows("SELECT date, rule_set_name, state, completion, is_undone FROM runs WHERE id=?",
                                     [.text(id.uuidString)]).first else { return nil }
         let entries = try db.rows("""
             SELECT id, position, kind, from_path, to_path, tag, state, message, device, inode, result_identity,
-                   temp_path, copy_inode, source_trash_path, cross_volume, tag_was_present, \(tempInode), \(tempDevice)
+                   temp_path, copy_inode, source_trash_path, cross_volume, tag_was_present, \(tempInode), \(tempDevice), \(copyDevice)
             FROM entries WHERE run_id=? ORDER BY position
             """, [.text(id.uuidString)]).map { r -> Entry in
             // An unreadable record must never look like something undo may act on.
@@ -398,7 +408,7 @@ actor OperationLog {
                          resultIdentity: r[10].text.flatMap(Self.decode), tempPath: r[11].text,
                          copyInode: r[12].int.map { UInt64(bitPattern: $0) }, sourceTrashPath: r[13].text,
                          crossVolume: (r[14].int ?? 0) != 0, tagWasPresent: r[15].int.map { $0 != 0 },
-                         tempInode: r[16].int.map { UInt64(bitPattern: $0) }, tempDevice: r[17].int)
+                         tempInode: r[16].int.map { UInt64(bitPattern: $0) }, tempDevice: r[17].int, copyDevice: r[18].int)
         }
         let finished = row[2].text == "finished"
         return Run(id: id, date: Date(timeIntervalSince1970: row[0].double ?? 0), ruleSetName: row[1].text ?? "",

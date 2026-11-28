@@ -17,9 +17,14 @@ extension OperationUndoer {
         defer { lease.release() }
         try await log.recoverInterrupted(grants: grantedRoots)
         guard let stored = try await log.run(id: run.id) else { throw SquaredAwayError.runNotFound(run.id) }
-        let gate = SafetyGate(grantedRoots: await grantedRoots())
-        for item in Self.report(stored, gate: gate).items where item.canUndoAfterCheck {
-            guard let entry = stored.entries.first(where: { $0.id == item.id }), item.places.count == 1 else { continue }
+        let uncertain = stored.entries.filter { [.needsRecovery, .pending, .started, .undoing].contains($0.state) }
+        for entry in uncertain {
+            // AC6: per entry, after the previous entry's awaited journal write, the grants are read again and this
+            // entry's eligibility (the place found AND the place it came from) decided with them, as the last step
+            // before it is recorded.
+            let gate = SafetyGate(grantedRoots: await grantedRoots())
+            let item = Self.item(entry, gate: gate)
+            guard item.canUndoAfterCheck, item.places.count == 1 else { continue }
             switch item.places[0] {
             case .original:
                 try await log.finish(entry.id, .skipped, message: "Checked again: it is still where it was; this step did not happen.")
@@ -35,7 +40,7 @@ extension OperationUndoer {
             }
         }
         guard let after = try await log.run(id: run.id) else { throw SquaredAwayError.runNotFound(run.id) }
-        return Self.report(after, gate: gate)
+        return Self.report(after, gate: SafetyGate(grantedRoots: await grantedRoots()))
     }
 
     /// `gate`: the folders added right now; a place outside them is never looked at or offered (SEC-055).
@@ -52,7 +57,7 @@ extension OperationUndoer {
         return gate.isGranted(canonical: real) && !ProtectedPaths.isProtectedItem(real)
     }
 
-    private static func item(_ e: OperationLog.Entry, gate: SafetyGate) -> RecoveryReport.Item {
+    static func item(_ e: OperationLog.Entry, gate: SafetyGate) -> RecoveryReport.Item {
         guard let original = e.original else {
             return RecoveryReport.Item(id: e.id, entry: e.publicEntry, places: [.notFound],
                                        explanation: "This step never recorded which item it was about, so there is nothing to look for; it did not start.",
@@ -76,8 +81,9 @@ extension OperationUndoer {
         if e.kind == "trash", let to = e.toPath, isOriginal(to, inTrash: true) { places.append(.trash(to)) }
         if places.isEmpty, let trashed = Recovery.findInTrash(original, near: e.fromPath) { places.append(.trash(trashed)) }
         var copyNote = ""
-        if e.crossVolume, let to = e.toPath, mayLook(to, inTrash: false, gate: gate), let copy = e.copyInode,
-           let now = FileIdentity.of(Paths.standardized(to)), now.inode == copy {
+        // AC5: a verified copy only by the copy's own journaled volume AND inode.
+        if e.crossVolume, let to = e.toPath, mayLook(to, inTrash: false, gate: gate), let copy = e.copyInode, let copyDevice = e.copyDevice,
+           let now = FileIdentity.of(Paths.standardized(to)), now.inode == copy, now.device == copyDevice {
             copyNote = " A verified copy is at \(to)."
         }
         if places.isEmpty { places = [.notFound] }

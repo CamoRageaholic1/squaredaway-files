@@ -141,12 +141,18 @@ public struct PlanApplier: PlanApplying {
                     try await log.markStarted(entry.id, original: source.identity, tempPath: temp, crossVolume: cross)
                 }
                 mover.onTempCreated = { box in try await log.recordTempIdentity(entry.id, device: box.device, inode: box.inode) }
-                mover.onCopyTarget = { inode in try await log.recordCopy(entry.id, copyInode: inode) }
-                mover.onCopied = { inode in try await log.recordCopy(entry.id, copyInode: inode) }
+                mover.onCopyTarget = { copy in try await log.recordCopy(entry.id, copyInode: copy.inode, device: copy.device) }
+                mover.onCopied = { copy in try await log.recordCopy(entry.id, copyInode: copy.inode, device: copy.device) }
                 mover.onSourceTrashed = { path in try await log.recordSourceTrash(entry.id, path: path) }
-                let note = try await mover.move(from: Paths.standardized(from), to: Paths.standardized(to),
-                                                expected: source.identity, source: .granted)
-                try await finish(entry.id, .done, message: note, result: FileSnapshot.of(Paths.standardized(to)))
+                let (note, placed) = try await mover.moveProving(from: Paths.standardized(from), to: Paths.standardized(to),
+                                                                 expected: source.identity, source: .granted)
+                // AC4/S1: the result recorded is the object the mover proved, or nothing: what is at the destination
+                // now must be that volume and inode, else the step stays unproven and nothing found there is adopted.
+                if let landed = FileSnapshot.of(Paths.standardized(to)), landed.device == placed.device, landed.fileID == placed.inode {
+                    try await finish(entry.id, .done, message: note, result: landed)
+                } else {
+                    try await finish(entry.id, .needsRecovery, message: [note, "Moved, but what is at \(to.path) now is not the item that was moved there, so undo leaves it alone."].compactMap { $0 }.joined(separator: " "))
+                }
 
             case .trash:
                 _ = try verifiedTarget(source, gate: gate)
@@ -172,8 +178,14 @@ public struct PlanApplier: PlanApplying {
                 let fresh = SafetyGate(grantedRoots: await grantedRoots())   // the last await before the change
                 let target = try verifiedTarget(source, gate: fresh)
                 let added = try TagStore.add(tag, to: target, expected: source.identity)
+                // S2: the result recorded is the item the tag step proved by its handle, or the step stays unproven.
+                guard let tagged = FileSnapshot.of(target), tagged.device == source.identity.device, tagged.fileID == source.identity.inode else {
+                    return try await finish(entry.id, added ? .needsRecovery : .skipped,
+                                            message: added ? "Tagged, but the item at \(target) is no longer the one tagged, so undo leaves it alone." : "Nothing to change.",
+                                            tagWasPresent: !added)
+                }
                 try await finish(entry.id, added ? .done : .skipped, message: added ? nil : "Nothing to change.",
-                                     result: FileSnapshot.of(target), tagWasPresent: !added)
+                                 result: tagged, tagWasPresent: !added)
             }
         } catch let error as UserFiles.Stranded {
             // AC3: never an ordinary failure: the item is under a temporary name, and the journal says where.
