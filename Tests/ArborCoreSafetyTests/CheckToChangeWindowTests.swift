@@ -107,7 +107,7 @@ struct CheckToChangeWindowTests {
             if rename(source.path, parked.path) == 0 { try? Data("replacement".utf8).write(to: source) }
             return [root]
         }
-        do { _ = try await mover.move(from: source.path, to: destination.path, expected: expected, checkSource: true) }
+        do { _ = try await moveAsApply(mover, from: source, to: destination, expected: expected) }
         catch { /* refusing is the safe outcome */ }
         let atSource = try? f.content(source), atDestination = try? f.content(destination)
         #expect(atSource == "replacement",
@@ -134,6 +134,38 @@ struct JournalFailureHonestyTests {
         }
         func begin() -> Bool { sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK }
         func release() { sqlite3_exec(db, "ROLLBACK", nil, nil, nil); sqlite3_close(db); db = nil }
+    }
+
+    /// Deterministic form of AS-018 (the end-to-end test below depends on a race and can be
+    /// inconclusive): the Mover's own "source trashed" journal hook throws. The error must come out
+    /// of the move; it must never be turned into the "still at" note.
+    @Test func moverPropagatesAJournalFailureAfterTheSourceWasTrashed() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let image = try SafetyDiskImage(megabytes: 64)
+        defer { image.detach() }
+        let made = image.mount.appendingPathComponent("ArborSafety-cross-\(UUID().uuidString)")
+        try f.fm.createDirectory(at: made, withIntermediateDirectories: false)
+        let destinationRoot = URL(fileURLWithPath: made.resolvingSymlinksInPath().path, isDirectory: true)
+        let source = try f.file("original-\(UUID().uuidString).txt", "contents")
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        let expected = try #require(FileIdentity.of(source.path))
+        var mover = Mover(gate: SafetyGate(grantedRoots: [f.root, destinationRoot]))
+        let trashedTo = Mutex<String?>(nil)
+        mover.onSourceTrashed = { path in
+            trashedTo.set(path)
+            throw ArborError.operationLog(reason: "injected journal failure")
+        }
+        var thrown: Error?
+        var note: String?
+        do { note = try await moveAsApply(mover, from: source, to: destination, expected: expected) }
+        catch { thrown = error }
+        let trash = try #require(trashedTo.get(), "precondition: the original reached the Trash step")
+        #expect(volume.owns(trash), "the original must be in the test volume's Trash: \(trash)")
+        #expect(!f.exists(source))
+        #expect(thrown != nil, "the journal failure was swallowed; note: \(String(describing: note))")
+        #expect(note?.contains("still at") != true)
+        #expect(try f.content(destination) == "contents")
     }
 
     @Test func failedTrashLocationWriteIsNotReportedAsOriginalStillInPlace() async throws {

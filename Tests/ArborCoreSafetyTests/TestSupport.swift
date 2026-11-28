@@ -108,6 +108,12 @@ final class SafetyFixture: @unchecked Sendable {
     }
 }
 
+/// The one place the safety tests call the engine-internal Mover the way apply does (source must be
+/// inside a granted root), so an internal signature change is a one-line fix here.
+func moveAsApply(_ mover: Mover, from: URL, to: URL, expected: FileIdentity) async throws -> String? {
+    try await mover.move(from: from.path, to: to.path, expected: expected, source: .granted)
+}
+
 /// A child process started with posix_spawn and observed with waitpid only. No run loop and no
 /// Foundation task monitoring are involved, so a missed termination notice cannot hang a test
 /// (seen 2026-11-28: `Process.waitUntilExit` never returned for an already-exited child when the

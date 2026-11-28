@@ -69,7 +69,10 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         journalReads += 1
         return try await withCheckedThrowingContinuation { lookupWaiters.append($0) }
     }
-    func recentRuns(limit: Int) async throws -> [OperationRun] { journalReads += 1; return [] }
+    /// What the journal holds, newest first, for launch-time checks.
+    var recent: [OperationRun] = []
+    func setRecent(_ runs: [OperationRun]) { recent = runs }
+    func recentRuns(limit: Int) async throws -> [OperationRun] { journalReads += 1; return Array(recent.prefix(limit)) }
     func undo(_ run: OperationRun) async throws -> UndoReport {
         undoCalls += 1
         return try await withCheckedThrowingContinuation { undoWaiters.append($0) }
@@ -121,6 +124,26 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         #expect(await service.journalReads > 0, "launch never asked the journal about the last run")
         await service.drain()
         await launch.value
+    }
+
+    /// AS-021, second half: a run that did not complete is surfaced at launch; a completed one is not.
+    @Test(arguments: [RunCompletion.cancelled, .needsRecovery, .completed])
+    func launchReportsOnlyARunThatDidNotFinish(completion: RunCompletion) async throws {
+        let (model, service) = fixture()
+        let run = OperationRun(ruleSetName: "probe", entries: [OperationEntry(kind: "rename",
+            fromPath: ModelProbeEngine.root.path + "/a", toPath: ModelProbeEngine.root.path + "/b", outcome: .done)],
+            completion: completion)
+        await service.setRecent([run])
+        let launch = Task { await model.start() }
+        let deadline = Date().addingTimeInterval(1)
+        while await service.journalReads == 0 && Date() < deadline { try await Task.sleep(nanoseconds: 1_000_000) }
+        await service.drain()
+        await launch.value
+        if completion == .completed {
+            #expect(model.interruptedRun == nil)
+        } else {
+            #expect(model.interruptedRun?.id == run.id, "a \(completion) run was not reported at launch")
+        }
     }
 
     /// AS-022: opening a rule in the editor and saving it unchanged must not change what it matches.
