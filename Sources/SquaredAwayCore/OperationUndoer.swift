@@ -152,6 +152,7 @@ public struct OperationUndoer: OperationUndoing {
         guard let original = entry.original else { throw Skip("The record has no identity for the original.") }
         if let trashed = entry.sourceTrashPath, isInTrash(trashed), view.isUntouched(trashed),
            let t = FileIdentity.of(Paths.standardized(trashed)), t.isSameItem(original) {
+            try requireCopyRemovable(entry, gate: gate, view: view, originalIsBack: false)   // it ends by trashing the copy
             let to = try destination(entry.fromPath, in: view)
             let same = try mover.preflight(from: trashed, to: to, expected: t, source: .trash)
             return .move(from: trashed, to: to, expected: t, source: .trash, thenTrashCopy: true,
@@ -164,6 +165,7 @@ public struct OperationUndoer: OperationUndoing {
         case .unknown: throw Skip(UndoView.dependsReason)
         }
         if !originalHere.isEmpty, let here = FileIdentity.of(Paths.standardized(originalHere)), here.isSameItem(original) {
+            try requireCopyRemovable(entry, gate: gate, view: view, originalIsBack: true)
             return .trashCopy
         }
         guard let toPath = entry.toPath else { throw Skip("The record has no destination.") }
@@ -173,6 +175,37 @@ public struct OperationUndoer: OperationUndoing {
         let same = try mover.preflight(from: from, to: to, expected: copy, source: .granted)
         return .move(from: from, to: to, expected: copy, source: .granted, thenTrashCopy: false,
                      sameVolume: same, recordedFrom: toPath)
+    }
+
+    /// The verified copy a cross-volume undo sends to the Trash at the end (AS-027, AS-028). Its place is
+    /// asked like every other: inside the added folders first, before anything looks at it. Then, if it is
+    /// still the copy this run made, whether it may be moved: no lock on it, and its folder unlocked and
+    /// writable. A copy that is gone, or is no longer ours, is not touched, as `trashCopyIfOurs` does.
+    /// The whole step is refused (chief's decision pending, opus 09:2x recommends this): preview and undo then
+    /// say the same, and the step stays exactly as the run left it, the copy where the run put it.
+    private static func requireCopyRemovable(_ entry: OperationLog.Entry, gate: SafetyGate, view: UndoView,
+                                             originalIsBack: Bool) throws {
+        guard let toPath = entry.toPath, let copy = entry.resultIdentity else { return }
+        let whereOriginal = originalIsBack ? "The original is back" : "The original is in the Trash"
+        do { try requireInside(toPath, gate: gate, destination: false) }
+        catch {
+            throw Skip("The copy this run made is at \(toPath), in a folder that is no longer added, so this change cannot be finished right now. \(whereOriginal). Add that folder again to undo it.")
+        }
+        let disk: String
+        switch view.place(toPath) {
+        case .disk(let d): disk = Paths.standardized(d)
+        case .vacated: return
+        case .unknown: throw Skip(UndoView.dependsReason)
+        }
+        guard let now = FileSnapshot.of(disk), now.device == copy.device, now.fileID == copy.fileID else { return }
+        let real = Paths.canonicalItem(disk), folder = Paths.parent(real)
+        do {
+            try FileOps.Changeable.requireUnlocked(real, Paths.lastComponent(real))
+            try FileOps.Changeable.requireUnlocked(folder, "The folder \(folder)")
+            try FileOps.Changeable.requireWritable(folder, "The folder \(folder)")
+        } catch {
+            throw Skip("The copy this run made cannot be moved to the Trash right now (\(error.localizedDescription)), so this change cannot be finished. \(whereOriginal).")
+        }
     }
 
     /// Where a reversal may put its item back, in terms of the disk as it is now. A place that an earlier
@@ -203,9 +236,9 @@ public struct OperationUndoer: OperationUndoing {
         switch reversal {
         case .move(let from, let to, let expected, let source, let thenTrashCopy, _, _):
             try await mover.move(from: from, to: to, expected: expected, source: source)
-            if thenTrashCopy { try trashCopyIfOurs(entry) }
+            if thenTrashCopy { try trashCopyIfOurs(entry, gate: SafetyGate(grantedRoots: await grantedRoots())) }
         case .trashCopy:
-            try trashCopyIfOurs(entry)   // the original never left; only the copy goes
+            try trashCopyIfOurs(entry, gate: SafetyGate(grantedRoots: await grantedRoots()))   // the original never left; only the copy goes
         case .removeTag(let tag, let real, let expected):
             _ = try TagStore.remove(tag, from: real, expected: expected)
         }
@@ -213,10 +246,15 @@ public struct OperationUndoer: OperationUndoing {
 
     /// The verified copy goes to the Trash. If that fails the entry stays undoable (the original is
     /// already back), so the failure is reported and a later undo finishes the cleanup.
-    private func trashCopyIfOurs(_ entry: OperationLog.Entry) throws {
+    /// `gate` is read just before: a folder removed meanwhile keeps its copy (AS-028).
+    private func trashCopyIfOurs(_ entry: OperationLog.Entry, gate: SafetyGate) throws {
         guard let toPath = entry.toPath, let copy = entry.resultIdentity,
               let now = FileSnapshot.of(Paths.standardized(toPath)), now.device == copy.device, now.fileID == copy.fileID
         else { return }
+        let real = Paths.canonicalItem(Paths.standardized(toPath))
+        guard gate.isGranted(canonical: real), !ProtectedPaths.isProtectedItem(real) else {
+            throw Skip("The original is back, but the copy at \(toPath) is outside the folders you added, so it was left there.")
+        }
         do { _ = try FileOps.trash(Paths.canonicalItem(toPath)) }
         catch { throw Skip("The original is back, but the copy at \(toPath) could not be moved to the Trash (\(error.localizedDescription)). Undo again to finish.") }
     }

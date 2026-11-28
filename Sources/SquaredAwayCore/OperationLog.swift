@@ -100,7 +100,7 @@ actor OperationLog {
     /// The journal lives in its own folder inside the support directory.
     init(supportDirectory: URL) { folder = supportDirectory.appendingPathComponent("Journal", isDirectory: true) }
 
-    private func database() throws -> SQLiteDatabase {
+    private func database(setAsideDamaged: Bool = true) throws -> SQLiteDatabase {
         if let db { return db }
         do {
             try Self.ensurePrivateFolder(folder.deletingLastPathComponent().path, mayAlreadyExist: true)
@@ -113,6 +113,7 @@ actor OperationLog {
                 db = try SQLiteDatabase(path: path)
                 try Self.configure(db)
             } catch let e as SQLiteDatabase.Failure where e.isDamaged {
+                guard setAsideDamaged else { throw SquaredAwayError.operationLog(reason: "the operation log cannot be read (it was left as it is)") }
                 throw SquaredAwayError.operationLog(reason: Self.setAside(path))
             }
             self.db = db
@@ -320,8 +321,16 @@ actor OperationLog {
     }
 
     /// Reads a stored run without settling anything first: no lease, no write (the undo preview, S17.1a).
+    /// AS-026: a look creates and repairs nothing. With no connection open yet, a journal that does not exist
+    /// means there is no such run (no folder or file is made), and a damaged one is reported, not set aside
+    /// (undo and apply do that, under the lease).
     func peekRun(id: UUID) throws -> Run? {
-        try loadRun(id: id)
+        if db == nil {
+            let path = Paths.join(Paths.canonicalFolder(folder.path), "operations.sqlite")
+            guard FileIdentity.exists(path) else { return nil }
+            _ = try database(setAsideDamaged: false)
+        }
+        return try loadRun(id: id)
     }
 
     func recentRuns(limit: Int) throws -> [Run] {

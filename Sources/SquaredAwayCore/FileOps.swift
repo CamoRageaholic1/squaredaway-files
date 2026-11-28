@@ -407,7 +407,8 @@ struct Mover {
             // Not asked of a folder still in the Trash either: only its lock flags are (see above).
             if source.identity.isDirectory, rule == .granted { try FileOps.Changeable.requireWritable(source.real, source.name) }
         }
-        if !sameVolume { try FileOps.Changeable.requireReadable(source.real, source.name) }
+        // A link is copied as its text, which needs no read access to anything it may point at (AS-029).
+        if !sameVolume, !source.identity.isSymlink { try FileOps.Changeable.requireReadable(source.real, source.name) }
     }
 
     @discardableResult
