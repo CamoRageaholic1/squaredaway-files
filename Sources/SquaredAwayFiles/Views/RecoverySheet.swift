@@ -89,8 +89,15 @@ private struct RecoveryRow: View {
                 Label(text(place), systemImage: symbol(place)).font(.caption).foregroundStyle(.secondary)
                     .lineLimit(2).truncationMode(.middle)
             }
+            // canUndoAfterCheck means "Check Again can settle this entry", not "Undo will put something back": for an item
+            // still at its original place it settles as "nothing happened", so there is nothing to undo.
             if item.canUndoAfterCheck {
-                Label("Can be undone once checked", systemImage: "arrow.uturn.backward").font(.caption).foregroundStyle(.secondary)
+                if case .original = item.places.first, item.places.count == 1 {
+                    Label("Nothing happened to it. Check Again clears this.", systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Label("Check Again can settle this; then Undo can reverse it with the rest", systemImage: "arrow.uturn.backward")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         .padding(.vertical, 3)
