@@ -590,6 +590,111 @@ struct SourceSurfaceTests {
         #expect(miscounted.isEmpty, "a reviewed line moved, changed, or was copied:\n\(miscounted.joined(separator: "\n"))")
     }
 
+    /// The trimmed code lines of one engine file.
+    private static func code(of file: String) -> [String] {
+        coreLines().filter { $0.file == file }.map { $0.code.trimmingCharacters(in: .whitespaces) }
+    }
+
+    // X1 (the first reader, 16:06, on 53d615f): recovery could never pick the strict cleanup rule, because the journal
+    // did not record what kind of item the original was; my fence above had pinned that line as reviewed and I had
+    // not read what selects it. In 87e69ab the choice no longer rests on a caller: UserFiles.trash decides from what
+    // the child IS on its own descriptor. This pins that, so that it cannot quietly go back: the choke point reads no
+    // kind flag from an identity it was handed except on the two reviewed lines of the copy; the decision lines are
+    // there; recovery takes the strict rule for everything but a journaled "file"; a kind read from the journal is
+    // one of three words or nothing. X2: a link's target is read on one line, as bytes, and never made a String.
+    @Test func theCleanupProofIsDecidedOnTheChildsOwnDescriptor() throws {
+        let flag = try Self.regexes(["\\.isDirectory\\b", "\\.isSymlink\\b"])
+        let chokePoint = Self.code(of: "UserFiles.swift")
+        let flagged = chokePoint.filter { Self.hit(flag, $0) }
+        #expect(flagged.sorted() == ["if let target, target.isDirectory {", "} else if expected.isSymlink {"].sorted(),
+                "the choke point reads the kind of an item from an identity it was handed, outside the two reviewed lines of the copy:\n\(flagged.joined(separator: "\n"))")
+        let pins: [(String, String)] = [
+            ("UserFiles.swift", "guard fstat(child, &st) == 0, FileOps.identity(ofOpened: child)?.isSameItem(childIdentity) == true else { return false }"),
+            ("UserFiles.swift", "case S_IFREG: return true"),
+            ("UserFiles.swift", "case S_IFLNK: break"),
+            ("UserFiles.swift", "guard let source, let original = openSource(source.path, expected: source.original, containment: source.in, gate: gate) else { return false }"),
+            ("Recovery.swift", "if let original = e.original, e.originalKind != \"file\" {"),
+            ("OperationLog.swift", "originalKind: r[20].text.flatMap { [\"file\", \"folder\", \"link\"].contains($0) ? $0 : nil })"),
+            ("FileOps.swift", "let n = freadlink(fd, &buffer, buffer.count - 1)"),
+        ]
+        for (file, line) in pins {
+            let found = Self.code(of: file).filter { $0 == line }.count
+            #expect(found == 1, "\(file): a line this proof rests on moved or changed (found \(found) time(s)): \(line)")
+        }
+        let links = try Self.regexes([call("readlink"), call("readlinkat"), call("freadlink"), "linkText"])
+        #expect(Self.hit(links, "let n = Darwin.readlink(path, &buffer, size)") && Self.hit(links, "guard let x = linkText(candidate) else { return false }"),
+                "the fence does not see another way of reading a link")
+        let read = Self.coreLines().filter { Self.hit(links, $0.code) }.map { "\($0.file):\($0.number) \($0.code.trimmingCharacters(in: .whitespaces))" }
+        #expect(read.count == 1, "a link's target is read somewhere else than the one reviewed line, or as text:\n\(read.joined(separator: "\n"))")
+    }
+
+    // X4 (87e69ab): a volume that cannot keep an item's identity, or cannot rename without replacing, is refused for
+    // every step on it, and the volume is ASKED (its capabilities), not guessed from its format's name. Two things
+    // can quietly undo that, and both are fenced: a step that stops asking (every call is a reviewed line, with its
+    // count), and an answer that stops failing closed (the lines that refuse when the volume cannot be asked, does
+    // not answer, or does not say "yes" to both, are pinned; the sentence function cannot return "fine").
+    // X5 (the first reader, 16:32): at 87e69ab three of those calls passed the ITEM's own path, so a preview opened
+    // every source item, a placeholder and a special file included, which the contract says never happens. Fixed
+    // in 2b5b775 at both ends, and both are held here: no call passes anything but the item's folder or a folder
+    // the caller already resolved, and the helper itself opens only a folder (O_DIRECTORY) and otherwise asks by
+    // path without following and without opening.
+    @Test func theVolumeIsAskedWhereReviewedAndTheAnswerFailsClosed() throws {
+        let patterns = ["(?<!func )uncheckableVolume\\("]
+        let reviewed = [
+            Reviewed("SafetyGate.swift", "if v.refusal == nil, v.source != nil, let refusal = Self.uncheckableVolume(of: url) { v.refusal = refusal }", 2),   // Trash step, tag step
+            Reviewed("SafetyGate.swift", "FileOps.uncheckableVolume(atPath: Paths.parent(Paths.standardized(url)))"),
+            Reviewed("SafetyGate.swift", "if v.refusal == nil, let refusal = Self.uncheckableVolume(of: from) ?? FileOps.uncheckableVolume(atPath: folderCanonical) {"),   // move, rename: preview and apply
+            Reviewed("FileOps.swift", "if let refusal = FileOps.uncheckableVolume(atPath: Paths.parent(source.real)) ?? FileOps.uncheckableVolume(atPath: existingReal) {"),              // undo and its preview
+            Reviewed("FileOps.swift", "if let refusal = srcFolder.map({ FileOps.uncheckableVolume(fd: $0.fd) }) ?? FileOps.uncheckableVolume(atPath: Paths.parent(srcReal)) {"),          // the mover, before anything is made
+            Reviewed("FileOps.swift", "if let refusal = FileOps.uncheckableVolume(fd: nearest.fd) { throw FileOps.Failure(refusal) }"),
+            Reviewed("FileOps.swift", "if let refusal = FileOps.uncheckableVolume(fd: dstFolder.fd) { throw FileOps.Failure(refusal) }"),
+        ]
+        let (outside, miscounted) = try Self.audit(patterns, reviewed: reviewed)
+        print("volume checks asked where nobody reviewed them: \(outside.count)")
+        #expect(outside.isEmpty, "the volume check is called on a line nobody has read:\n\(outside.joined(separator: "\n"))")
+        #expect(miscounted.isEmpty, "a reviewed volume check moved, changed, or is gone (a step may have stopped asking):\n\(miscounted.joined(separator: "\n"))")
+
+        let failsClosed = [
+            "guard fstatfs(fd, &volume) == 0 else { return volumeRefusal(nil) }",
+            "guard p != \"/\", !p.isEmpty else { return volumeRefusal(nil) }",
+            "guard fstatfs(fd, &now) == 0 else { return volumeRefusal(nil) }",
+            "guard answered == 0, buffer[0] >= 36 else { return volumeRefusal(type) }",
+            "let persistent = UInt32(VOL_CAP_FMT_PERSISTENTOBJECTIDS), exclusive = UInt32(VOL_CAP_INT_RENAME_EXCL)",
+            "guard formatValid & persistent != 0, format & persistent != 0,",
+            "interfacesValid & exclusive != 0, interfaces & exclusive != 0 else { return volumeRefusal(type) }",
+            "private static func volumeRefusal(_ type: String?) -> String {",
+            "let fd = open(p, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC)",                                                   // X5: only a folder is ever opened
+            "capabilities({ _, list, buffer, size, _ in getattrlist(cPath, list, buffer, size, UInt32(FSOPT_NOFOLLOW)) }, -1, volume)",   // X5: anything else by path, not followed
+        ]
+        let primitives = Self.code(of: "FileOps.swift")
+        for line in failsClosed {
+            let found = primitives.filter { $0 == line }.count
+            #expect(found == 1, "FileOps.swift: a line that makes the volume check fail closed moved or changed (found \(found) time(s)): \(line)")
+        }
+        let byName = Self.coreLines().filter { $0.code.contains("uncheckableFormat") }.map { "\($0.file):\($0.number)" }
+        #expect(byName.isEmpty, "the check that went by the format's name is back: \(byName.joined(separator: ", "))")
+
+        // X5: what is passed as the path must be a folder: the item's parent, or a folder the caller already resolved.
+        let argument = try NSRegularExpression(pattern: "uncheckableVolume\\(atPath:\\s*([A-Za-z_.]+\\(?)")
+        func notAFolder(_ code: String) -> [String] {
+            let text = code as NSString
+            return argument.matches(in: code, range: NSRange(location: 0, length: text.length)).map { text.substring(with: $0.range(at: 1)) }
+                .filter { !["Paths.parent(", "folderCanonical", "existingReal"].contains($0) }
+        }
+        // The three lines of 87e69ab, as they were: the guard has to name each of them.
+        for was in ["if v.refusal == nil, let refusal = FileOps.uncheckableVolume(atPath: sourceCanonical) ?? FileOps.uncheckableVolume(atPath: folderCanonical) {",
+                    "if let refusal = FileOps.uncheckableVolume(atPath: source.real) ?? FileOps.uncheckableVolume(atPath: existingReal) {",
+                    "if let refusal = srcFolder.map({ FileOps.uncheckableVolume(fd: $0.fd) }) ?? FileOps.uncheckableVolume(atPath: srcReal) {"] {
+            #expect(notAFolder(was).count == 1, "the X5 guard does not see the line it was written for: \(was)")
+        }
+        var throughTheItem: [String] = []
+        for line in Self.coreLines() where !line.code.contains("func uncheckableVolume") {
+            for passed in notAFolder(line.code) { throughTheItem.append("\(line.file):\(line.number) passes \(passed)") }
+        }
+        print("volume checks asked through the item itself: \(throughTheItem.count)")
+        #expect(throughTheItem.isEmpty, "the volume is asked through the item itself, which opens it (a placeholder, a special file):\n\(throughTheItem.joined(separator: "\n"))")
+    }
+
     // Test seams inside the choke point are mutable hooks in the most sensitive code there is, and they are compiled
     // into the release build too: `UserFiles.betweenCaseSteps` (called between the two renames of a case-only rename,
     // so a test can force the stranded case) and, with the AC7 fix, `UserFiles.betweenFileCreateAndIdentity` (called

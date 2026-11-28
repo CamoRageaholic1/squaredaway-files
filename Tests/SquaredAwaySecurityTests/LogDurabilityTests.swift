@@ -469,6 +469,72 @@ struct TamperedJournalTests {
         #expect(!f.exists(control), "control: recovery did not remove an empty folder that passes every proof, so the forged \(state) entry does not reach the removal and the refusals above prove nothing")
         #expect(f.exists(control) || inTrash, "control: the folder left its place and is not in the test-owned Trash")
         #expect(fifth?.message?.contains("was moved to the Trash") == true, "control: the folder was removed and the step does not say so")
+
+        // X1 (87e69ab): the journal now also says what KIND of item the original was, and recovery picks the cleanup
+        // rule from it, so the forger writes the kind too. The copy folder here is real in every way (name, place,
+        // identity) and its one child, journaled by its true volume and inode, is a FOLDER holding a file the step's
+        // original does not have. Whatever the journal claims the original was, that folder must stay: the choke point
+        // decides from what the child is on its own descriptor, and a filled folder passes only if proved equal.
+        func inTestTrash() -> Int { ((try? f.fm.contentsOfDirectory(atPath: trash.path)) ?? []).filter { $0.hasPrefix(boxName) }.count }
+        /// One more launch with the entry forged to name `box` (true identity) as the copy folder of a step that was
+        /// moving `from` to `box`'s folder, its child `copy` (true identity) as the copy, and `kind` as the original's.
+        func launchCopy(kind: String, from: URL, box: URL, copy: URL, _ label: String) async throws -> OperationEntry? {
+            var os = stat(), bs = stat(), cs = stat()
+            #expect(lstat(from.path, &os) == 0 && lstat(box.path, &bs) == 0 && lstat(copy.path, &cs) == 0, "fixture incomplete (\(label))")
+            do {
+                let db = try #require(sqliteFiles(in: f.support).first)
+                let probe = try #require(SQLiteProbe(db.path))
+                let to = box.deletingLastPathComponent().appendingPathComponent(copy.lastPathComponent)
+                let sql = "UPDATE entries SET state='\(state)', kind='move', cross_volume=1, source_trash_path=NULL, original_kind=\(kind), " +
+                          "from_path='\(from.path)', to_path='\(to.path)', temp_path='\(box.path)', " +
+                          "temp_inode=\(Int64(bitPattern: UInt64(bs.st_ino))), temp_device=\(bs.st_dev), " +
+                          "copy_inode=\(Int64(bitPattern: UInt64(cs.st_ino))), copy_device=\(cs.st_dev), " +
+                          "device=\(os.st_dev), inode=\(Int64(bitPattern: UInt64(os.st_ino))) WHERE run_id='\(run.id.uuidString)'"
+                #expect(probe.exec(sql) == SQLITE_OK, "schema changed? could not forge the kind of the original (\(label))")
+                _ = probe.exec("UPDATE runs SET state='running' WHERE id='\(run.id.uuidString)'")
+            }
+            let engine = try await f.relaunch()
+            let read = try? await engine.undoer.recentRuns(limit: 5)
+            await engine.roots.stopAccessingAll()
+            return read?.first { $0.id == run.id }?.entries.first
+        }
+        let album = try f.dir("album")
+        try f.file("album/a.txt", "the original's")
+        let kinds = try f.dir("kinds")
+        let kindBox = kinds.appendingPathComponent(boxName, isDirectory: true)
+        try f.file("kinds/\(boxName)/album/a.txt", "the original's")
+        let extra = try f.file("kinds/\(boxName)/album/extra.txt", "put there by someone else")
+        let childFolder = kindBox.appendingPathComponent("album", isDirectory: true)
+        for (kind, label) in [("'file'", "the journal says the original was a file"), ("NULL", "no kind recorded"),
+                              ("'pipe'", "a kind that is none of the three"), ("'link'", "the journal says a link"), ("'folder'", "the true kind")] {
+            let settled = try await launchCopy(kind: kind, from: album, box: kindBox, copy: childFolder, label)
+            print("note: forged \(state) entry, copy folder holding a FOLDER with a file the original lacks (\(label)): step is now \(settled.map { "\($0.outcome)" } ?? "?") (\(settled?.message ?? "")); folder still in place: \(f.exists(kindBox))")
+            #expect(f.exists(kindBox) && f.content(extra) == "put there by someone else",
+                    "recovery sent a copy folder to the Trash with a file in it that the original does not have (\(label))")
+        }
+        // The control for those: the same folder without the extra file is a copy of the original and nothing more,
+        // so with the true kind it MUST go to the (test-owned) Trash; otherwise the five cases above never reached
+        // the question they are about.
+        try f.fm.removeItem(at: extra)
+        var before = inTestTrash()
+        let equal = try await launchCopy(kind: "'folder'", from: album, box: kindBox, copy: childFolder, "control: the child is equal to the original")
+        print("note: forged \(state) entry, CONTROL (the child folder equal to the original, true kind): step is now \(equal.map { "\($0.outcome)" } ?? "?") (\(equal?.message ?? "")); folder still in place: \(f.exists(kindBox)); in the test-owned Trash: \(inTestTrash() - before)")
+        #expect(!f.exists(kindBox) && inTestTrash() == before + 1, "control: a copy folder whose child is proved equal to the original was not removed, so the cases above prove nothing")
+        #expect(f.content(album.appendingPathComponent("a.txt")) == "the original's", "control: the original was touched")
+
+        // What a journal forger can still reach, stated as a test so that it is not overstated anywhere: beside the
+        // empty folder of the control above, a folder with the engine's name for this run and step, in the
+        // destination's own folder inside the added folders, holding exactly ONE REGULAR FILE whose true volume and
+        // inode the forger wrote as the copy's. A regular file passes on its journaled identity (AC7: an honest
+        // journal read it from the descriptor that made the file; a forged one did not). It goes to the Trash, not
+        // away, and whoever can put a file into such a folder can already move that file. By design; kept visible.
+        let files = try f.dir("files")
+        let fileBox = files.appendingPathComponent(boxName, isDirectory: true)
+        let only = try f.file("files/\(boxName)/only.txt", "one file")
+        before = inTestTrash()
+        let reach = try await launchCopy(kind: "'file'", from: here, box: fileBox, copy: only, "one regular file named as the copy")
+        print("note: forged \(state) entry naming the ONE regular file in an engine-named folder as the copy (by design it goes): step is now \(reach.map { "\($0.outcome)" } ?? "?") (\(reach?.message ?? "")); folder still in place: \(f.exists(fileBox)); in the test-owned Trash: \(inTestTrash() - before)")
+        #expect(!f.exists(fileBox) && inTestTrash() == before + 1, "the file rule changed: an engine-named folder holding the one journaled regular file is no longer removed; update the review's statement of what a forger can reach")
     }
 
     // The rest of the class (chief, 2026-11-28): every other journal field that leads to an action on a path, each
@@ -844,7 +910,8 @@ struct TamperedJournalTests {
             _ = probe.exec("UPDATE runs SET state='running' WHERE id='\(run.id.uuidString)'")
             // What each earlier version did not have: the first schema 4 lacks copy_verified; 3 also copy_device;
             // 2 also temp_device; 1 also temp_inode. (The copy's true volume written above goes with its column.)
-            let missing = ["copy_verified"] + (schema <= 3 ? ["copy_device"] : []) + (schema <= 2 ? ["temp_device"] : []) + (schema <= 1 ? ["temp_inode"] : [])
+            // Since 87e69ab (X1) schema 4 also has original_kind; no earlier journal has it, so it goes in every case.
+            let missing = ["original_kind", "copy_verified"] + (schema <= 3 ? ["copy_device"] : []) + (schema <= 2 ? ["temp_device"] : []) + (schema <= 1 ? ["temp_inode"] : [])
             for column in missing {
                 #expect(probe.exec("ALTER TABLE entries DROP COLUMN \(column)") == SQLITE_OK, "could not remove \(column) to make a schema \(schema) journal")
             }
@@ -865,7 +932,7 @@ struct TamperedJournalTests {
         let version = reader.scalar("PRAGMA user_version") ?? "?"
         print("note: a schema \(schema) journal opened by this version: now schema \(version); rows \(rowsBefore ?? "?") -> \(reader.scalar("SELECT COUNT(*) FROM entries") ?? "?"); the old interrupted step is \(step.map { "\($0.outcome)" } ?? "?") (\(step?.message ?? ""))")
         #expect(version == "\(OperationLog.schemaVersion)", "a schema \(schema) journal was not upgraded: it reads version \(version)")
-        for column in ["temp_inode", "temp_device", "copy_device", "copy_verified"] {
+        for column in ["temp_inode", "temp_device", "copy_device", "copy_verified", "original_kind"] {
             #expect(reader.scalar("SELECT COUNT(*) FROM pragma_table_info('entries') WHERE name='\(column)'") == "1",
                     "after upgrading from schema \(schema) the column \(column) is missing or doubled")
         }
