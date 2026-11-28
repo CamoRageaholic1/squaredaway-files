@@ -63,8 +63,9 @@ private func codePart(_ line: String) -> String {
 }
 
 private func literal(_ s: String) -> String { NSRegularExpression.escapedPattern(for: s) }
-/// A call site: not a member access (`x.unlink(`), not part of a longer name, not an enum case declaration.
-private func call(_ name: String) -> String { "(?<![\\w.])(?<!case )" + literal(name) + "\\(" }
+/// A call site: not a member access (`x.unlink(`), not part of a longer name, not an enum case declaration and
+/// not a function declaration (`func rename(` declares a function of the engine's own; it calls nothing).
+private func call(_ name: String) -> String { "(?<![\\w.])(?<!case )(?<!func )" + literal(name) + "\\(" }
 
 private func scan(_ files: [URL], _ patterns: [String], caseInsensitive: Bool = false, marker: String? = nil,
                   exemptFiles: Set<String> = []) -> [Hit] {
