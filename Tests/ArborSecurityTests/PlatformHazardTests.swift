@@ -30,6 +30,7 @@ private func raceAgainstExclusiveCreate(iterations: Int, stopAfterFirstLoss: Boo
             let fd = open(dst.path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
             if fd >= 0 { _ = "RACER".withCString { write(fd, $0, 5) }; close(fd); state.racerCreated = true }
             state.sink = sink
+            done.leave()
         }
         go.signal(); go.signal()
         done.wait()
@@ -120,7 +121,8 @@ struct PlatformHazardTests {
 
     // SEC-006 evidence: setting tags through a URL that is a symlink. If this follows the link, the engine must
     // never tag through a path it has not verified is the planned, non-link item.
-    @Test func taggingThroughSymlinkURL() throws {
+    @Test(.timeLimit(.minutes(1)))
+    func taggingThroughSymlinkURL() throws {
         let f = try SecFixture("taglink")
         let target = try f.file("target.pdf", "target", in: f.outside)
         let link = try f.link("link.pdf", to: target.path)

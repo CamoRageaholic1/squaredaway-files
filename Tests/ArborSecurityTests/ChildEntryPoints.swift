@@ -43,13 +43,12 @@ struct ChildEntryPoints {
         let f = self.f
         let e = try await f.relaunch()
         let names = try f.fm.contentsOfDirectory(atPath: f.root.path).filter { $0.hasPrefix("CASE-") }.sorted()
-        let items = names.map { n in
-            f.item(.rename(from: f.root.appendingPathComponent(n), to: f.root.appendingPathComponent(n.lowercased())),
-                   issues: [.caseOnlyRename])
+        let ops: [PlanItem.Op] = names.map { n in
+            .rename(from: f.root.appendingPathComponent(n), to: f.root.appendingPathComponent(n.lowercased()))
         }
         let killAt = Env.int("ARBOR_SEC_KILL_AT", -1)
         childMark("apply-start")
-        _ = try await f.apply(e, items) { p in
+        _ = try await f.applyOps(e, ops) { p in
             if killAt >= 0 && p.completed >= killAt { kill(getpid(), SIGKILL) }
         }
         childMark("apply-end")

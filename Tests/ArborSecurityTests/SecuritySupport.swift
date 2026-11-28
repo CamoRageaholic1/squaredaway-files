@@ -131,14 +131,25 @@ final class SecFixture: @unchecked Sendable {
         try await e.planner.plan(ruleSet: ruleSet(action, conditions), roots: roots ?? [root])
     }
 
+    /// A hand-built item. Under the approved contract a plan made of these is forged and must be rejected
+    /// (`invalidPlan`); use it only to test that rejection. Real manual changes go through `applyOps`.
     func item(_ op: PlanItem.Op, issues: [PlanItem.Issue] = []) -> PlanItem {
         PlanItem(ruleID: UUID(), ruleName: "Security manual item", op: op, issues: issues)
     }
 
-    func apply(_ e: ArborEngine, _ items: [PlanItem], roots: [URL]? = nil,
-               progress: @escaping @Sendable (ApplyProgress) -> Void = { _ in }) async throws -> OperationRun {
+    func applyRaw(_ e: ArborEngine, _ items: [PlanItem], roots: [URL]? = nil,
+                  progress: @escaping @Sendable (ApplyProgress) -> Void = { _ in }) async throws -> OperationRun {
         try await e.applier.apply(Plan(roots: roots ?? [root], items: items), progress: progress)
     }
+
+    /// The real manual path: the engine plans the operations (and registers the plan), then applies it.
+    func applyOps(_ e: ArborEngine, _ ops: [PlanItem.Op], roots: [URL]? = nil,
+                  progress: @escaping @Sendable (ApplyProgress) -> Void = { _ in }) async throws -> OperationRun {
+        let plan = try await e.planner.plan(manual: ops, roots: roots ?? [root])
+        return try await e.applier.apply(plan, progress: progress)
+    }
+
+    func move(_ from: URL, _ to: URL) -> PlanItem.Op { .move(from: from, to: to) }
 
     // MARK: Snapshots (no link following; includes xattrs, so Finder tags are covered)
 

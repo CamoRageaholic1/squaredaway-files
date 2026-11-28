@@ -46,7 +46,7 @@ func mode(_ url: URL) -> UInt16 { var st = stat(); return lstat(url.path, &st) =
 private func fixtureWithLog(_ label: String) async throws -> SecFixture {
     let f = try SecFixture(label); let e = try await f.live()
     let a = try f.file("seed-a", "seed")
-    _ = try await f.apply(e, [f.item(.move(from: a, to: f.root.appendingPathComponent("seed-b")))])
+    _ = try await f.applyOps(e, [f.move(a, f.root.appendingPathComponent("seed-b"))])
     await e.roots.stopAccessingAll()
     return f
 }
@@ -59,7 +59,7 @@ private func attemptMove(_ f: SecFixture, _ name: String) async -> (moved: Bool,
         let e = try f.engine()
         _ = try? await e.roots.restoreRoots()
         try? await e.roots.addRoot(f.root)
-        _ = try await f.apply(e, [f.item(.move(from: src, to: dst))])
+        _ = try await f.applyOps(e, [f.move(src, dst)])
     } catch { /* refusal is the safe outcome */ }
     return (f.exists(dst) && !f.exists(src), dst)
 }
@@ -100,7 +100,7 @@ struct LogDurabilityTests {
         let marker = "CONTENT-MARKER-\(UUID().uuidString)"
         let nameMarker = "NAME-MARKER-\(UUID().uuidString)"
         let source = try f.file(nameMarker, marker)
-        _ = try await f.apply(e, [f.item(.move(from: source, to: f.root.appendingPathComponent(nameMarker + "-moved")))])
+        _ = try await f.applyOps(e, [f.move(source, f.root.appendingPathComponent(nameMarker + "-moved"))])
         await e.roots.stopAccessingAll()
         var sawName = false
         for url in allFiles(in: f.support) {
@@ -120,12 +120,12 @@ struct LogDurabilityTests {
                      String(repeating: "x", count: 250) + ".txt"]
         let f = try SecFixture("sqlnames"); let e = try await f.live()
         try f.dir("moved")
-        var items: [PlanItem] = []
+        var ops: [PlanItem.Op] = []
         for n in names {
             let src = try f.file(n, "bytes of \(n)")
-            items.append(f.item(.move(from: src, to: f.root.appendingPathComponent("moved/" + n))))
+            ops.append(f.move(src, f.root.appendingPathComponent("moved/" + n)))
         }
-        let run = try await f.apply(e, items)
+        let run = try await f.applyOps(e, ops)
         #expect(run.entries.filter { $0.outcome == .done }.count == names.count)
         await e.roots.stopAccessingAll()
         let fresh = try await f.relaunch()
@@ -214,7 +214,7 @@ struct LogDurabilityTests {
         let f = try SecFixture("growth"); let e = try await f.live()
         for i in 0..<50 {
             let a = try f.file("g\(i)", "x")
-            _ = try await f.apply(e, [f.item(.move(from: a, to: f.root.appendingPathComponent("g\(i)-m")))])
+            _ = try await f.applyOps(e, [f.move(a, f.root.appendingPathComponent("g\(i)-m"))])
         }
         let bytes = allFiles(in: f.support).reduce(0) { $0 + ((try? Data(contentsOf: $1).count) ?? 0) }
         print("note: support directory is \(bytes) bytes after 50 one-item runs")

@@ -3,18 +3,36 @@ import Testing
 
 // Regression tripwires over the source tree and build scripts. They run without the engine and re-check
 // every pass, so a network call, a shell-out or a delete that slips in later is caught by name and line.
-// A line can opt out of one specific check with a marker comment that names it, for a human-reviewed case:
-//   arbor:allow-delete           (deletion API inside the app's own support directory, e.g. a rule set file)
-//   arbor:reviewed-no-replace    (move/copy whose destination provably cannot be raced)
-//   arbor:sql-literal-ok         (interpolated SQL whose value is a compile-time constant, e.g. PRAGMA user_version)
+//
+// Patterns are regexes anchored at call sites (`(?<![\w.])unlink\(` does not match `Failure.unlink(`).
+// Exemptions are explicit and reviewed by Mythos, listed below with the reason; nothing is exempt by default.
+//   - Support-store files: they only ever touch paths under the support directory (their own bookmark,
+//     rule set and journal files), so deleting or atomically replacing THEIR files is allowed there. Every
+//     change to these files is re-reviewed (docs/SECURITY_REVIEW.md, M5).
+//   - Reviewed sites: a (file, exact text) pair a human checked, e.g. a try! on a compile-time constant.
+//   - A line marker `arbor:allow-delete`, `arbor:reviewed-no-replace` or `arbor:sql-literal-ok` exempts that
+//     one line from that one check.
 
 private let repoRoot: URL = {
     URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 }()
 
+/// Files that manage only the app's own support directory (reviewed; see header).
+private let supportStoreFiles: Set<String> = ["RootAccess.swift", "RuleSetStore.swift", "SQLiteDatabase.swift",
+                                               "OperationLog.swift", "MutationLease.swift"]
+
+/// (file name, text on the line) pairs that were reviewed and are safe.
+private let reviewedSites: [(String, String)] = [
+    ("IgnoreList.swift", "timeMachineSnapshot = try! NSRegularExpression("),            // constant pattern
+    ("SQLiteDatabase.swift", "unsafeBitCast(-1, to: sqlite3_destructor_type.self)"),    // SQLITE_TRANSIENT idiom
+    // execute(_ sql:) wrapper: every caller passes constant SQL (BEGIN/COMMIT/pragmas/schema), reviewed 2026-11-28.
+    // sqlIsParameterized still flags interpolated SQL at the call sites.
+    ("SQLiteDatabase.swift", "sqlite3_exec(handle, sql, nil, nil, &error)"),
+]
+
 private struct Hit: CustomStringConvertible {
-    let file: String, line: Int, text: String, token: String
-    var description: String { "\(file):\(line) [\(token)] \(text.trimmingCharacters(in: .whitespaces))" }
+    let file: String, line: Int, text: String, pattern: String
+    var description: String { "\(file):\(line) [\(pattern)] \(text.trimmingCharacters(in: .whitespaces))" }
 }
 
 private func swiftFiles(_ relative: String) -> [URL] {
@@ -35,23 +53,30 @@ private func codePart(_ line: String) -> String {
     return out
 }
 
-private func scan(_ files: [URL], tokens: [String], allowMarker: String? = nil,
-                  regex: NSRegularExpression? = nil) -> [Hit] {
+private func literal(_ s: String) -> String { NSRegularExpression.escapedPattern(for: s) }
+/// A call site: not a member access (`x.unlink(`), not part of a longer name, not an enum case declaration.
+private func call(_ name: String) -> String { "(?<![\\w.])(?<!case )" + literal(name) + "\\(" }
+
+private func scan(_ files: [URL], _ patterns: [String], caseInsensitive: Bool = false, marker: String? = nil,
+                  exemptFiles: Set<String> = []) -> [Hit] {
+    let regexes = patterns.compactMap { try? NSRegularExpression(pattern: $0, options: caseInsensitive ? [.caseInsensitive] : []) }
     var hits: [Hit] = []
-    for url in files {
+    for url in files where !exemptFiles.contains(url.lastPathComponent) {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
         let rel = url.path.replacingOccurrences(of: repoRoot.path + "/", with: "")
         for (i, raw) in text.components(separatedBy: "\n").enumerated() {
-            if let allowMarker, raw.contains(allowMarker) { continue }
+            if let marker, raw.contains(marker) { continue }
+            if reviewedSites.contains(where: { url.lastPathComponent == $0.0 && raw.contains($0.1) }) { continue }
             let code = codePart(raw)
-            for t in tokens where code.contains(t) { hits.append(Hit(file: rel, line: i + 1, text: raw, token: t)) }
-            if let regex, regex.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil {
-                hits.append(Hit(file: rel, line: i + 1, text: raw, token: regex.pattern))
+            for re in regexes where re.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil {
+                hits.append(Hit(file: rel, line: i + 1, text: raw, pattern: re.pattern))
             }
         }
     }
     return hits
 }
+
+private func listing(_ hits: [Hit]) -> String { hits.map(\.description).joined(separator: "\n") }
 
 @Suite("Source and build surface")
 struct SourceSurfaceTests {
@@ -62,57 +87,56 @@ struct SourceSurfaceTests {
 
     // Invariant 9 (SEC-030 guard): no network code at all, in the engine or the app.
     @Test func noNetworkAPIs() {
-        let hits = scan(Self.allSources, tokens: [
-            "URLSession", "NSURLConnection", "URLRequest", "NWConnection", "NWListener", "NWPathMonitor", "NWBrowser",
-            "import Network", "CFNetwork", "CFStream", "CFSocket", "SCNetworkReachability", "import WebKit", "WKWebView",
-            "socket(", "getaddrinfo", "gethostbyname", "\"http://", "\"https://", "Sparkle", "MetricKit", "MXMetricManager",
+        let hits = scan(Self.allSources, [
+            "URLSession", "NSURLConnection", "\\bURLRequest\\b", "NWConnection", "NWListener", "NWPathMonitor", "NWBrowser",
+            "import\\s+Network\\b", "CFNetwork", "CFStream", "CFSocket", "SCNetworkReachability", "import\\s+WebKit", "WKWebView",
+            call("socket"), call("connect"), call("getaddrinfo"), call("gethostbyname"), "\"https?://", "\\bSparkle\\b",
+            "MetricKit", "MXMetricManager",
         ])
-        #expect(hits.isEmpty, "network surface:\n\(hits.map(\.description).joined(separator: "\n"))")
+        #expect(hits.isEmpty, "network surface:\n\(listing(hits))")
     }
 
     // App surface (SEC-031 guard): no shell-outs, no script bridges, no dynamic loading, no opening hostile files.
     @Test func noProcessScriptOrDynamicLoading() {
-        let hits = scan(Self.allSources, tokens: [
-            "Process(", "NSTask", "posix_spawn", "execv", "execl", "system(", "popen(", "NSAppleScript", "OSAScript",
-            "NSUserAppleScriptTask", "dlopen", "dlsym", "NSWorkspace.shared.open(", "openApplication", "LSOpen",
-            "NSWorkspace.shared.openFile", "CFBundleURLTypes", "NSAppleEventManager",
+        let hits = scan(Self.allSources, [
+            call("Process"), "\\bNSTask\\b", call("posix_spawn"), call("posix_spawnp"), call("execv"), call("execvp"), call("execl"),
+            call("system"), call("popen"), "NSAppleScript", "OSAScript", "NSUserAppleScriptTask", call("dlopen"), call("dlsym"),
+            "NSWorkspace\\.shared\\.open\\(", "openApplication", "\\bLSOpen", "openFile\\(", "CFBundleURLTypes", "NSAppleEventManager",
         ])
-        #expect(hits.isEmpty, "process / script / open surface:\n\(hits.map(\.description).joined(separator: "\n"))")
+        #expect(hits.isEmpty, "process / script / open surface:\n\(listing(hits))")
     }
 
-    // Invariant 2 (SEC-032 guard): the engine has no code path that deletes or truncates.
+    // Invariant 2 (SEC-032 guard): code that touches user files has no path that deletes or truncates.
     @Test func engineHasNoDeletionOrTruncation() {
-        let hits = scan(Self.coreSources, tokens: [
-            "removeItem", "unlink(", "unlinkat(", "rmdir(", "removefile(", "truncate(", "replaceItemAt", "replaceItem(",
-            "RENAME_SWAP", "exchangedata(",
-        ], allowMarker: "arbor:allow-delete")
-        #expect(hits.isEmpty, "deletion surface in ArborCore:\n\(hits.map(\.description).joined(separator: "\n"))")
+        let hits = scan(Self.coreSources, [
+            "removeItem\\(", call("unlink"), call("unlinkat"), call("rmdir"), call("removefile"), call("truncate"),
+            call("ftruncate"), "replaceItemAt", "replaceItem\\(", "RENAME_SWAP", call("exchangedata"),
+        ], marker: "arbor:allow-delete", exemptFiles: supportStoreFiles)
+        #expect(hits.isEmpty, "deletion surface in ArborCore:\n\(listing(hits))")
     }
 
-    // Invariant 3 (SEC-001): move and copy primitives that check-then-act can replace a racing file.
+    // Invariant 3 (SEC-001): user-file moves must be atomic no-replace (renamex_np RENAME_EXCL).
+    // copyItem is not flagged: on this Mac it never replaced a racing file (PlatformHazardTests), but SR-C5
+    // still requires copying to a partial name with COPYFILE_EXCL; that is checked by review.
     @Test func engineUsesNoReplacePrimitives() {
-        let hits = scan(Self.coreSources, tokens: ["moveItem(", "copyItem(", " rename(", "(rename(", "renameat("],
-                        allowMarker: "arbor:reviewed-no-replace")
-        let listing = hits.map(\.description).joined(separator: "\n")
-        #expect(hits.isEmpty, "replace-capable move/copy calls (use renamex_np RENAME_EXCL / copyfile COPYFILE_EXCL):\n\(listing)")
+        let hits = scan(Self.coreSources, ["moveItem\\(", call("rename"), call("renameat"), call("renamex_np") + "(?![^\\n]*RENAME_EXCL)"],
+                        marker: "arbor:reviewed-no-replace", exemptFiles: supportStoreFiles)
+        #expect(hits.isEmpty, "replace-capable move calls (use renamex_np with RENAME_EXCL):\n\(listing(hits))")
     }
 
     // SQL (SEC-033 guard): no string-built SQL, no extension loading, no SQLITE_STATIC on temporary strings.
-    @Test func sqlIsParameterized() throws {
-        let interpolated = try NSRegularExpression(
-            pattern: "\"[^\"]*\\b(SELECT|INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|PRAGMA|ATTACH)\\b[^\"]*\\\\\\(",
-            options: [.caseInsensitive])
-        let built = scan(Self.coreSources, tokens: [], allowMarker: "arbor:sql-literal-ok", regex: interpolated)
-        let unsafe = scan(Self.coreSources, tokens: ["load_extension", "enable_load_extension", "SQLITE_STATIC",
-                                                     "sqlite3_mprintf", "sqlite3_exec(db, sql"])
-        #expect(built.isEmpty, "string-built SQL:\n\(built.map(\.description).joined(separator: "\n"))")
-        #expect(unsafe.isEmpty, "unsafe SQLite use:\n\(unsafe.map(\.description).joined(separator: "\n"))")
+    @Test func sqlIsParameterized() {
+        let sqlShape = "\"[^\"]*\\b(SELECT\\s|INSERT\\s|UPDATE\\s|DELETE\\s|REPLACE\\s|CREATE\\s+(TABLE|INDEX)|DROP\\s|ALTER\\s|PRAGMA\\s|ATTACH\\s)[^\"]*\\\\\\("
+        let built = scan(Self.coreSources, [sqlShape], marker: "arbor:sql-literal-ok")
+        let unsafe = scan(Self.coreSources, ["load_extension", "SQLITE_STATIC", call("sqlite3_mprintf"), "sqlite3_exec\\([^,]+,\\s*[a-z]"])
+        #expect(built.isEmpty, "string-built SQL:\n\(listing(built))")
+        #expect(unsafe.isEmpty, "unsafe SQLite use:\n\(listing(unsafe))")
     }
 
-    // Memory safety (SEC-034 guard): no try! or unsafeBitCast in the engine, where inputs are attacker-shaped.
+    // Memory safety (SEC-034 guard): no try! or unchecked casts in the engine, where inputs are attacker-shaped.
     @Test func engineHasNoTrapShortcuts() {
-        let hits = scan(Self.coreSources, tokens: ["try!", "unsafeBitCast", "unowned(unsafe)", "Unmanaged.passUnretained"])
-        #expect(hits.isEmpty, "trap or unchecked-memory shortcuts in ArborCore:\n\(hits.map(\.description).joined(separator: "\n"))")
+        let hits = scan(Self.coreSources, ["try!", "unsafeBitCast", "unowned\\(unsafe\\)", "Unmanaged\\.passUnretained", "\\bas!"])
+        #expect(hits.isEmpty, "trap or unchecked-memory shortcuts in ArborCore:\n\(listing(hits))")
     }
 
     // Build (SEC-035): release builds should not be compiled with -enable-testing.

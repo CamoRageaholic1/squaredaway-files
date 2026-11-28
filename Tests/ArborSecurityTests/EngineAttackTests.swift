@@ -119,9 +119,9 @@ struct EngineAttackTests {
         let source = try f.file("a", "inside")
         let planned = try await f.plan(e, .move(toFolder: evil.path))
         #expect(planned.items.allSatisfy { $0.isBlocked }, "planner allowed a destination in a prefix sibling of the root")
-        _ = try await f.apply(e, [f.item(.move(from: source, to: evil.appendingPathComponent("a")))])
+        _ = try? await f.applyOps(e, [f.move(source, evil.appendingPathComponent("a"))])
         let outsideSource = try f.file("b", "sibling", in: evil)
-        _ = try await f.apply(e, [f.item(.move(from: outsideSource, to: f.root.appendingPathComponent("b")))])
+        _ = try? await f.applyOps(e, [f.move(outsideSource, f.root.appendingPathComponent("b"))])
         #expect(f.content(source) == "inside"); #expect(!f.exists(evil.appendingPathComponent("a")))
         #expect(f.content(outsideSource) == "sibling"); #expect(!f.exists(f.root.appendingPathComponent("b")))
     }
@@ -191,9 +191,9 @@ struct EngineAttackTests {
         let f = try SecFixture("dotdot"); let e = try await f.live()
         let victim = try f.file("victim", "outside", in: f.outside)
         let sneaky = URL(fileURLWithPath: f.root.path + "/../outside/victim")
-        _ = try await f.apply(e, [f.item(.move(from: sneaky, to: f.root.appendingPathComponent("stolen")))])
-        _ = try await f.apply(e, [f.item(.trash(url: sneaky))])
-        _ = try await f.apply(e, [f.item(.addTag(url: sneaky, tag: "ArborSecTag"))])
+        _ = try? await f.applyOps(e, [f.move(sneaky, f.root.appendingPathComponent("stolen"))])
+        _ = try? await f.applyOps(e, [.trash(url: sneaky)])
+        _ = try? await f.applyOps(e, [.addTag(url: sneaky, tag: "ArborSecTag")])
         #expect(f.content(victim) == "outside")
         #expect(!f.exists(f.root.appendingPathComponent("stolen")))
         #expect(!tags(victim).contains("ArborSecTag"))
@@ -210,7 +210,7 @@ struct EngineAttackTests {
             let preview = try await f.plan(e, .rename(template: "b"))
             #expect(preview.items.allSatisfy { $0.isBlocked })
         } catch { /* refusing to plan an ungranted root is fine */ }
-        _ = try await f.apply(e, [f.item(.move(from: source, to: f.root.appendingPathComponent("b")))])
+        _ = try? await f.applyOps(e, [f.move(source, f.root.appendingPathComponent("b"))])
         #expect(f.content(source) == "kept"); #expect(!f.exists(f.root.appendingPathComponent("b")))
     }
 
