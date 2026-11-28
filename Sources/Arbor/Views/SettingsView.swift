@@ -18,9 +18,10 @@ struct GeneralSettings: View {
 
     var body: some View {
         Form {
-            Picker("Sort new windows by", selection: $defaultSort) {
+            Picker("Sort the tree by", selection: $defaultSort) {
                 ForEach(TreeSort.allCases) { Text($0.label).tag($0.rawValue) }
             }
+            .onChange(of: defaultSort) { AppDelegate.shared?.model.sort = TreeSort(rawValue: defaultSort) ?? .name }
             Toggle("Compute folder sizes as folders appear", isOn: $autoSummarize)
                 .onChange(of: autoSummarize) { AppDelegate.shared?.model.applySettings() }
             Toggle("Preview files in the inspector as I select them", isOn: $autoPreview)
@@ -29,13 +30,13 @@ struct GeneralSettings: View {
             Section("Safety") {
                 Label("Every change is shown in a preview before anything moves.", systemImage: "eye")
                 Label("Nothing is ever deleted. Removed items go to the Trash.", systemImage: "trash")
-                Label("Every run can be undone from the operation log.", systemImage: "arrow.uturn.backward")
+                Label("The newest run can be undone, and a result sheet can undo the run it shows.", systemImage: "arrow.uturn.backward")
                 Label("Fully offline. No network access, no telemetry.", systemImage: "wifi.slash")
             }
             .foregroundStyle(.secondary)
             if AppDelegate.shared?.model.isDemoData == true {
                 Section("Engine") {
-                    Label("Demo mode: running on in-memory sample data. Real files are only read, never changed.",
+                    Label("Demo data: running on in-memory sample data. Real files are only read, never changed.",
                           systemImage: "testtube.2")
                         .foregroundStyle(.orange)
                 }
@@ -54,7 +55,7 @@ struct AboutView: View {
             Text(AppInfo.name).font(.largeTitle.weight(.semibold))
             Text("Version \(AppInfo.version) (\(AppInfo.build))").foregroundStyle(.secondary)
             Text(AppInfo.tagline).multilineTextAlignment(.center).foregroundStyle(.secondary)
-            Text("Open source. Local only. No third-party code.").font(.callout).foregroundStyle(.secondary)
+            Text("Local only. No third-party code.").font(.callout).foregroundStyle(.secondary)
             Button("Attribution\u{2026}") { showAttribution.wrappedValue = true }
                 .buttonStyle(.link)
                 .accessibilityHint("Shows the attribution text")

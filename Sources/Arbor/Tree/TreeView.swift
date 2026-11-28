@@ -101,8 +101,8 @@ final class ArborOutlineView: NSOutlineView, QLPreviewPanelDataSource, QLPreview
         menu.removeAllItems()
         guard clickedRow >= 0 else { return }
         if clickedRow != selectedRow { selectRowIndexes([clickedRow], byExtendingSelection: false) }
-        menu.addItem(withTitle: "Quick Look", action: #selector(quickLookAction(_:)), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Rename\u{2026}", action: #selector(renameAction(_:)), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Open Quick Look Panel", action: #selector(quickLookAction(_:)), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Rename", action: #selector(renameAction(_:)), keyEquivalent: "").target = self
         if let node = selectedNode, FileManager.default.fileExists(atPath: node.url.path) {
             menu.addItem(withTitle: "Show in Finder", action: #selector(revealAction(_:)), keyEquivalent: "").target = self
         }

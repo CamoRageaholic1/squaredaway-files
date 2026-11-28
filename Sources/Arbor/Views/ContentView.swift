@@ -41,7 +41,7 @@ struct ContentView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
-            Button { model.addFolders() } label: { Label("Add Folder", systemImage: "folder.badge.plus") }
+            Button { model.addFolders() } label: { Label("Add Folder\u{2026}", systemImage: "folder.badge.plus") }
                 .help("Add a folder to organize")
                 .disabled(model.isBusy)
         }
@@ -51,13 +51,13 @@ struct ContentView: View {
             }
             .frame(minWidth: 150)
             .help("Rule set to preview")
-            Button { model.editActiveRuleSet() } label: { Label("Edit Rules", systemImage: "slider.horizontal.3") }
+            Button { model.editActiveRuleSet() } label: { Label("Edit Rules\u{2026}", systemImage: "slider.horizontal.3") }
                 .help("Edit the rules in this rule set")
                 .disabled(model.isBusy)
             Button { model.previewActiveRuleSet() } label: { Label("Preview", systemImage: "eye") }
-                .help("Dry run: show every change before anything moves")
+                .help("Show every change before anything moves. Nothing changes until you click Apply.")
                 .disabled(model.selectedRoot == nil || model.activeRuleSet == nil || model.isBusy)
-            Button { model.requestUndoLastRun() } label: { Label("Undo Last Run", systemImage: "arrow.uturn.backward") }
+            Button { model.requestUndoLastRun() } label: { Label("Undo Last Run\u{2026}", systemImage: "arrow.uturn.backward") }
                 .help("Reverse the last applied run")
                 .disabled(model.isBusy)
         }

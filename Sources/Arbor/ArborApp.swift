@@ -54,9 +54,11 @@ struct ArborCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .undoRedo) {
-            Button("Undo") { model.undoCommand() }
+            // One key, two jobs, named for what it does: undo typing while a text field is active, otherwise
+            // undo the last organize run (always behind a confirmation).
+            Button("Undo Last Run\u{2026}") { model.undoCommand() }
                 .keyboardShortcut("z")
-            Button("Redo") { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil) }
+            Button("Redo Typing") { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil) }
                 .keyboardShortcut("z", modifiers: [.command, .shift])
         }
         CommandGroup(after: .newItem) {

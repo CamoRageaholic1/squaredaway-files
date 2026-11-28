@@ -79,18 +79,20 @@ extension PlanItem.Issue {
         case .destinationExists(let u): return "\u{201C}\(u.lastPathComponent)\u{201D} already exists there"
         case .destinationInsideSource: return "Would move a folder into itself"
         case .outsideGrantedRoot: return "Outside the folders \(AppInfo.name) can access"
-        case .protectedPath: return "Protected system or home location"
+        case .protectedPath: return "Protected system or home location. Organize a folder inside it instead."
         case .iCloudNotDownloaded: return "iCloud item not downloaded"
         case .sourceMissing: return "Item no longer exists"
         case .sourceChanged: return "Item changed since the preview; run the preview again"
         case .invalidPlan: return "This preview is no longer valid; run the preview again"
-        case .caseOnlyRename: return "Case-only rename (done in two steps)"
-        case .crossVolume: return "Different disk: copied, verified, then source trashed"
-        case .noChange: return "Already in place"
+        case .caseOnlyRename: return "Case-only rename, done in two steps because the disk may treat the two names as the same file"
+        case .crossVolume: return "Another disk: the file is copied, the copy is checked, then the original goes to the Trash"
+        case .noChange: return "Already in place; this will not change"
         }
     }
-    var color: Color { isBlocking ? .red : .orange }
-    var symbol: String { isBlocking ? "xmark.octagon.fill" : "exclamationmark.triangle.fill" }
+    /// Blocking issues are red; warnings (the item still runs) are amber; "already in place" is neither, it just
+    /// will not change.
+    var color: Color { isBlocking ? .red : (self == .noChange ? .secondary : .orange) }
+    var symbol: String { isBlocking ? "xmark.octagon.fill" : (self == .noChange ? "equal.circle" : "exclamationmark.triangle.fill") }
 }
 
 extension OperationEntry.Outcome {

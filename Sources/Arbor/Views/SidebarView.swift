@@ -12,7 +12,7 @@ struct SidebarView: View {
                         .help(url.path.abbreviatedPath)
                         .tag(SidebarItem.root(url))
                         .contextMenu {
-                            Button("Remove from Sidebar") { model.removeRoot(url) }
+                            Button("Remove from Sidebar (Keeps Files)") { model.removeRoot(url) }
                         }
                         .accessibilityLabel("Folder \(url.lastPathComponent)")
                 }
@@ -27,7 +27,7 @@ struct SidebarView: View {
                         HStack {
                             Text(set.name)
                             Spacer()
-                            Text("\(set.rules.filter(\.isEnabled).count)").foregroundStyle(.secondary).monospacedDigit()
+                            Text("\(set.rules.filter(\.isEnabled).count) on").foregroundStyle(.secondary).monospacedDigit()
                                 .accessibilityLabel("\(set.rules.filter(\.isEnabled).count) enabled rules")
                         }
                     } icon: {

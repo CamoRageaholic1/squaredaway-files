@@ -55,13 +55,28 @@ enum DemoDriver {
                 case "revalidate": model.revalidatePreview()
                 case "refresh": model.refreshPreview()
                 case "state": print("demo: state stale=\(model.planSession?.stale ?? "no") pending=\(String(describing: model.pending)) items=\(model.planSession?.plan.items.count ?? -1)")
+                case "smokenochange":
+                    model.saveRuleSet(RuleSet(name: "NoChange", rules: [
+                        Rule(name: "Keep notes name", conditions: [.nameContains("notes")], action: .rename(template: "{name}.{ext}")),
+                        Rule(name: "Rename keep", conditions: [.nameContains("Keep")], action: .rename(template: "Kept {name}.{ext}"))]))
+                case "postrefusal":
+                    NotificationCenter.default.post(name: .arborDropRefused, object: nil, userInfo: ["message": "\u{201C}a.pdf\u{201D} is already in \u{201C}Docs\u{201D}."])
                 case "lsroot": if let r = smokeRoot { print("demo: files " + listing(r)) }
+                case "key": sendKey(arg)
+                case "ui": print("demo: ui alert=\(model.alert?.title ?? "-") plan=\(model.planSession != nil) undo=\(model.undoSession != nil) editor=\(model.editingRuleSet != nil) phase=\(model.planSession.map { "\($0.phase)" }.map { String($0.prefix(14)) } ?? "-")")
+                case "axaudit": await axAudit(tag: arg)
                 case "dump": print("demo: rows " + model.tree.debugRows().joined(separator: " | "))
                 case "quicklook": model.tree.debugQuickLook()
                 case "drop":
                     let p = arg.components(separatedBy: ">").map { $0.trimmingCharacters(in: .whitespaces) }
                     if p.count == 2 { print("demo: drop \(model.tree.debugDrop(named: p[0], onto: p[1]))") }
-                case "quit": NSApp.terminate(nil)
+                case "quit":
+                    // Only the temp tree this run made, checked by name and location.
+                    if let r = smokeRoot, r.lastPathComponent.hasPrefix("SquaredAwaySmoke-"),
+                       r.path.hasPrefix(URL(fileURLWithPath: NSTemporaryDirectory()).resolvingSymlinksInPath().path) {
+                        try? FileManager.default.removeItem(at: r)
+                    }
+                    NSApp.terminate(nil)
                 default: print("demo: unknown step \(step)")
                 }
                 try? await Task.sleep(nanoseconds: 700_000_000)
@@ -112,6 +127,91 @@ enum DemoDriver {
             out.append(rel + (tags.isEmpty ? "" : "{\(tags.joined(separator: ","))}"))
         }
         return out.sorted().joined(separator: " | ")
+    }
+
+    /// Walks the live accessibility tree of every visible window and reports interactive elements that have no
+    /// label, title or description, plus counts. Same data VoiceOver reads.
+    /// Sends a real key event to the key window, so menu shortcuts and default/cancel buttons resolve as for a user.
+    /// Spec: "cmd+shift+e", "return", "esc", "space", "tab".
+    private static func sendKey(_ spec: String) {
+        let parts = spec.lowercased().split(separator: "+").map(String.init)
+        let codes: [String: (UInt16, String)] = ["return": (36, "\r"), "esc": (53, "\u{1b}"), "space": (49, " "), "tab": (48, "\t"),
+            "e": (14, "e"), "r": (15, "r"), "z": (6, "z"), "n": (45, "n"), "o": (31, "o"), "delete": (51, "\u{7f}")]
+        guard let key = parts.last, let (code, chars) = codes[key] else { print("demo: unknown key \(spec)"); return }
+        var flags: NSEvent.ModifierFlags = []
+        for m in parts.dropLast() {
+            switch m { case "cmd": flags.insert(.command); case "shift": flags.insert(.shift); case "opt": flags.insert(.option); case "ctrl": flags.insert(.control); default: break }
+        }
+        let window = NSApp.keyWindow ?? NSApp.mainWindow
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window?.windowNumber ?? 0, context: nil, characters: chars,
+                                           charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) else { return }
+        NSApp.sendEvent(event)
+        if let up = NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                     windowNumber: window?.windowNumber ?? 0, context: nil, characters: chars,
+                                     charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) { NSApp.sendEvent(up) }
+    }
+
+    /// Runs on a background thread, like the real accessibility server: SwiftUI's bridge hops to the main thread
+    /// to answer, so walking from the main thread itself would deadlock.
+    private static func axAudit(tag: String) async {
+        let roots: [(String, Any)] = NSApp.windows.filter { $0.isVisible }.compactMap { w in
+            w.contentView.map { (w.title.isEmpty ? "(untitled \(type(of: w)))" : w.title, $0) }
+        }
+        let toolbar = NSApp.windows.compactMap { $0.toolbar }.flatMap { $0.items }
+            .map { item -> String in
+                let label = (item.view?.accessibilityLabel() ?? "").isEmpty ? item.label : item.view!.accessibilityLabel()!
+                return label.isEmpty ? "(unlabeled \(item.itemIdentifier.rawValue))" : label
+            }
+        let line: String = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: axWalk(tag: tag, roots: roots))
+            }
+        }
+        print(line + " toolbar=[" + toolbar.joined(separator: ", ") + "]")
+    }
+
+    private nonisolated static func axWalk(tag: String, roots: [(String, Any)]) -> String {
+        let interactive: Set<String> = ["AXButton", "AXCheckBox", "AXPopUpButton", "AXTextField", "AXTextArea", "AXRadioButton",
+                                        "AXMenuButton", "AXSlider", "AXComboBox", "AXLink", "AXDisclosureTriangle", "AXSegmentedControl"]
+        var total = 0, unlabeled: [String] = [], seen = 0
+        var visited = Set<ObjectIdentifier>()
+        func text(_ s: String?) -> String { s?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+        func visit(_ element: Any, depth: Int, window: String) {
+            guard depth < 40, seen < 2_500 else { return }
+            guard let obj = element as? AnyObject, visited.insert(ObjectIdentifier(obj)).inserted else { return }
+            seen += 1
+            // Read through the ObjC runtime: SwiftUI may answer with an attributed string where Swift expects String.
+            func read(_ name: String) -> String {
+                let sel = NSSelectorFromString(name)
+                guard let obj = element as? NSObject, obj.responds(to: sel),
+                      let value = obj.perform(sel)?.takeUnretainedValue() else { return "" }
+                if let a = value as? NSAttributedString { return text(a.string) }
+                if let str = value as? String { return text(str) }
+                return ""
+            }
+            let role = read("accessibilityRole").replacingOccurrences(of: "AX", with: "")
+            if interactive.contains("AX" + role) {
+                total += 1
+                let label = read("accessibilityLabel"), title = read("accessibilityTitle")
+                let help = read("accessibilityHelp"), value = read("accessibilityValue")
+                if label.isEmpty && title.isEmpty && value.isEmpty {
+                    var frame = ""
+                if let o = element as? NSObject, o.responds(to: NSSelectorFromString("accessibilityFrame")) {
+                    let f = (o.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue ?? .zero
+                    frame = " at \(Int(f.origin.x)),\(Int(f.origin.y)) \(Int(f.width))x\(Int(f.height))"
+                }
+                unlabeled.append("\(window): AX\(role) '\(read("accessibilityRoleDescription"))' id='\(read("accessibilityIdentifier"))' (help: \(help.isEmpty ? "none" : help))\(frame)")
+                }
+            }
+            let kidsSel = NSSelectorFromString("accessibilityChildren")
+            if let obj = element as? NSObject, obj.responds(to: kidsSel),
+               let kids = obj.perform(kidsSel)?.takeUnretainedValue() as? [Any] {
+                for k in kids { visit(k, depth: depth + 1, window: window) }
+            }
+        }
+        for (name, root) in roots { visit(root, depth: 0, window: name) }
+        return "demo: axaudit[\(tag)] nodes=\(seen) interactive=\(total) unlabeled=\(unlabeled.count)" + (unlabeled.isEmpty ? "" : " :: " + Set(unlabeled).sorted().joined(separator: " | "))
     }
 
     private static func snapView(_ view: AnyView, size: CGSize, to url: URL) {

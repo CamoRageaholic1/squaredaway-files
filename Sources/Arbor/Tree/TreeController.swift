@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 enum TreeSort: String, CaseIterable, Identifiable {
     case name, size, date
     var id: String { rawValue }
-    var label: String { switch self { case .name: return "Name"; case .size: return "Size"; case .date: return "Date Modified" } }
+    var label: String { switch self { case .name: return "Name"; case .size: return "Size"; case .date: return "Modified" } }
 }
 
 /// One row. A class because NSOutlineView keys rows by object identity.
@@ -342,10 +342,32 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         }
         let destURL = target?.node.url ?? rootURL
         guard let destURL else { return [] }
-        if dragged.node.url.deletingLastPathComponent().standardizedFileURL.path == destURL.standardizedFileURL.path { return [] }
-        if dragged.node.url == destURL { return [] }
-        if destURL.standardizedFileURL.path.hasPrefix(dragged.node.url.standardizedFileURL.path + "/") { return [] }
+        let name = dragged.node.name
+        if dragged.node.url.deletingLastPathComponent().standardizedFileURL.path == destURL.standardizedFileURL.path {
+            return refuse("\u{201C}\(name)\u{201D} is already in \u{201C}\(destURL.lastPathComponent)\u{201D}.")
+        }
+        if dragged.node.url == destURL { return refuse("\u{201C}\(name)\u{201D} cannot be moved into itself.") }
+        if destURL.standardizedFileURL.path.hasPrefix(dragged.node.url.standardizedFileURL.path + "/") {
+            return refuse("A folder cannot be moved into one of its own subfolders.")
+        }
+        lastRefusal = nil
         return .move
+    }
+
+    // A refused drop used to be silent. The reason is remembered while the pointer is over a refused target and
+    // reported (once) only if the drag then ENDS without a move, so a drag that merely passes over a row is quiet.
+    private var lastRefusal: (message: String, at: Date)?
+
+    private func refuse(_ message: String) -> NSDragOperation {
+        lastRefusal = (message, Date())
+        return []
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint,
+                     operation: NSDragOperation) {
+        defer { lastRefusal = nil }
+        guard operation.isEmpty, let r = lastRefusal, Date().timeIntervalSince(r.at) < 0.6 else { return }
+        NotificationCenter.default.post(name: .arborDropRefused, object: nil, userInfo: ["message": r.message])
     }
 
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {

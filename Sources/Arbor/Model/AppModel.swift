@@ -38,7 +38,9 @@ struct PlanSession: Identifiable {
 
     var applicableCount: Int { plan.items.filter { !$0.isBlocked && !$0.issues.contains(.noChange) }.count }
     var blockedCount: Int { plan.items.filter(\.isBlocked).count }
-    var warningCount: Int { plan.items.filter { !$0.isBlocked && !$0.issues.isEmpty }.count }
+    var warningCount: Int { plan.items.filter { !$0.isBlocked && !$0.issues.isEmpty && !$0.issues.contains(.noChange) }.count }
+    /// Rows the engine will skip because nothing needs to change. Shown separately from warnings.
+    var unchangedCount: Int { plan.items.filter { !$0.isBlocked && $0.issues.contains(.noChange) }.count }
     var isPreview: Bool { if case .preview = phase { return true } else { return false } }
     var isStale: Bool { stale != nil }
     var isRuleBased: Bool { if case .rules = source { return true } else { return false } }
@@ -107,6 +109,7 @@ final class AppModel {
     @ObservationIgnored private var undoTask: Task<Void, Never>?
     @ObservationIgnored private var requestGeneration = 0
     @ObservationIgnored private var activationObserver: NSObjectProtocol?
+    @ObservationIgnored private var dropObserver: NSObjectProtocol?
     @ObservationIgnored private var started = false
 
     init() {
@@ -122,7 +125,14 @@ final class AppModel {
         tree.onRename = { [weak self] node, name in self?.requestRename(node, to: name) }
         tree.onDropMove = { [weak self] node, folder in self?.requestMove(node, into: folder) }
         tree.onTrash = { [weak self] node in self?.requestTrash(node) }
-        tree.onError = { [weak self] msg in self?.alert = AlertInfo(title: "Could not read folder", message: msg) }
+        tree.onError = { [weak self] msg in
+            self?.alert = AlertInfo(title: "Could not read folder",
+                message: "\(msg)\n\nCheck that the folder is still there and that \(AppInfo.name) may open it (System Settings > Privacy & Security > Files and Folders).")
+        }
+        dropObserver = NotificationCenter.default.addObserver(forName: .arborDropRefused, object: nil, queue: .main) { [weak self] note in
+            let message = note.userInfo?["message"] as? String ?? "That move is not possible."
+            MainActor.assumeIsolated { if self?.isBusy == false { self?.alert = AlertInfo(title: "Cannot move there", message: message) } }
+        }
         tree.onSortChange = { [weak self] s, ascending in self?.sort = s; self?.sortAscending = ascending }
         tree.onLoadingChange = { [weak self] loading in self?.isLoadingTree = loading }
         // Coming back from another app: files may have changed while the preview sat open.
@@ -130,6 +140,11 @@ final class AppModel {
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.revalidatePreview() }
         }
+    }
+
+    /// An error sentence from the engine, plus one thing the user can do about it.
+    private static func failure(_ title: String, _ error: Error, next: String) -> AlertInfo {
+        AlertInfo(title: title, message: "\(error.localizedDescription)\n\n\(next)")
     }
 
     var activeRuleSet: RuleSet? { ruleSets.first { $0.id == activeRuleSetID } }
@@ -168,7 +183,7 @@ final class AppModel {
             restoreIssues = await engine.roots.lastRestoreIssues()
             ruleSets = try await engine.ruleSets.loadAll()
         } catch {
-            alert = AlertInfo(title: "Could not restore folders", message: error.localizedDescription)
+            alert = Self.failure("Could not restore folders", error, next: "Add the folders again with Add Folder.")
         }
         activeRuleSetID = ruleSets.first?.id
         if let first = roots.first { select(.root(first)) }
@@ -197,7 +212,7 @@ final class AppModel {
         case .root(let url):
             guard url != selectedRoot else { return }
             cancelPendingRequest()                      // an answer for the old folder must not show up
-            markStale("The selected folder changed.")
+            markStale("You selected another folder. This preview is unchanged; refresh it, or close it and preview the folder you selected.")
             selectedRoot = url
             selectedNode = nil
             tree.setRoot(url)
@@ -223,7 +238,7 @@ final class AppModel {
                     try await engine.roots.addRoot(url)
                     roots.append(url)
                 } catch {
-                    alert = AlertInfo(title: "Could not add \(url.lastPathComponent)", message: error.localizedDescription)
+                    alert = Self.failure("Could not add \(url.lastPathComponent)", error, next: "Choose a different folder.")
                 }
             }
             if let last = urls.last, roots.contains(last) { select(.root(last)) }
@@ -232,7 +247,7 @@ final class AppModel {
 
     func removeRoot(_ url: URL) {
         guard !isBusy else { return }
-        markStale("Folder access changed.")
+        markStale("A folder was removed from the sidebar. This preview is unchanged; refresh it, or close it and make a new one.")
         Task {
             do {
                 try await engine.roots.removeRoot(url)
@@ -244,7 +259,7 @@ final class AppModel {
                     if let first = roots.first { select(.root(first)) }
                 }
             } catch {
-                alert = AlertInfo(title: "Could not remove folder", message: error.localizedDescription)
+                alert = Self.failure("Could not remove folder", error, next: "Try again. The folder stays in the sidebar until it is removed.")
             }
         }
     }
@@ -268,7 +283,7 @@ final class AppModel {
                 activeRuleSetID = set.id
                 editingRuleSet = nil
             } catch {
-                alert = AlertInfo(title: "Could not save rules", message: error.localizedDescription)
+                alert = Self.failure("Could not save rules", error, next: "Your edits are still in the editor. Fix the problem and press Save again.")
             }
         }
     }
@@ -280,7 +295,7 @@ final class AppModel {
                 ruleSets.removeAll { $0.id == set.id }
                 if activeRuleSetID == set.id { activeRuleSetID = ruleSets.first?.id }
             } catch {
-                alert = AlertInfo(title: "Could not delete rule set", message: error.localizedDescription)
+                alert = Self.failure("Could not delete rule set", error, next: "Try again.")
             }
         }
     }
@@ -296,7 +311,7 @@ final class AppModel {
                 ruleSets.append(set)
                 activeRuleSetID = set.id
             } catch {
-                alert = AlertInfo(title: "Could not import rule set", message: error.localizedDescription)
+                alert = Self.failure("Could not import rule set", error, next: "Check that the file is a rule set exported from \(AppInfo.name).")
             }
         }
     }
@@ -309,7 +324,7 @@ final class AppModel {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task {
             do { try await engine.ruleSets.export(set, to: url) } catch {
-                alert = AlertInfo(title: "Could not export rule set", message: error.localizedDescription)
+                alert = Self.failure("Could not export rule set", error, next: "Choose a new name or another folder; an existing file is never replaced.")
             }
         }
     }
@@ -329,7 +344,7 @@ final class AppModel {
                                     ruleOrder: set.rules.map(\.id), source: .rules(set, root: root)))
             } catch {
                 guard endRequest(generation) else { return }
-                alert = AlertInfo(title: "Could not build the preview", message: error.localizedDescription)
+                alert = Self.failure("Could not build the preview", error, next: "Select the folder again and press Preview.")
             }
         }
     }
@@ -346,7 +361,7 @@ final class AppModel {
                 present(PlanSession(title: title, scope: scope, plan: plan, source: .manual(op, roots: grants)))
             } catch {
                 guard endRequest(generation) else { return }
-                alert = AlertInfo(title: "Could not build the preview", message: error.localizedDescription)
+                alert = Self.failure("Could not build the preview", error, next: "Select the folder again and press Preview.")
             }
         }
     }
@@ -379,12 +394,12 @@ final class AppModel {
             guard endRequest(generation), planSession?.id == session.id, planSession?.isPreview == true else { return }
             if let fresh {
                 if PlanSession.signature(fresh) != PlanSession.signature(session.plan) {
-                    markStale("Files changed since this preview was made.")
+                    markStale("Files changed since this preview was made. Refresh it before applying.")
                 }
             } else if case .none = session.source {
                 // No way to re-check (never happens for previews the app builds): leave it to the engine.
             } else {
-                markStale("This preview could not be re-checked.")
+                markStale("This preview could not be re-checked. Refresh it before applying.")
             }
         }
     }
@@ -485,13 +500,13 @@ final class AppModel {
                 let run = try await engine.undoer.lastRun()
                 guard endRequest(generation) else { return }
                 guard let run, !run.isUndone, run.entries.contains(where: { $0.outcome == .done }) else {
-                    alert = AlertInfo(title: "Nothing to undo", message: "There is no applied run to reverse.")
+                    alert = AlertInfo(title: "Nothing to undo", message: "There is no applied run to reverse. This command only offers the newest run.")
                     return
                 }
                 presentUndo(run)
             } catch {
                 guard endRequest(generation) else { return }
-                alert = AlertInfo(title: "Could not read the operation log", message: error.localizedDescription)
+                alert = Self.failure("Could not read the operation log", error, next: "Quit and open \(AppInfo.name) again. If it keeps happening, the \(AppInfo.name) folder in Application Support may be damaged.")
             }
         }
     }
@@ -568,4 +583,9 @@ enum SettingsKeys {
     static let autoPreview = "autoPreviewInInspector"
     static let defaultSort = "defaultSort"
     static let autoSummarize = "autoSummarize"
+}
+
+extension Notification.Name {
+    /// Posted by the tree when a drag ends on a drop it refused; `userInfo["message"]` says why.
+    static let arborDropRefused = Notification.Name("dev.camozeroday.squaredawayfiles.dropRefused")
 }

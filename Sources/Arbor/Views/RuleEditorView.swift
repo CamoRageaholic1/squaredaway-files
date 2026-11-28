@@ -32,10 +32,13 @@ struct RuleEditorView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                TextField("Rule set name", text: nameState.projectedValue)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.title3)
-                    .accessibilityLabel("Rule set name")
+                VStack(alignment: .leading, spacing: 2) {
+                    TextField("Rule set name", text: nameState.projectedValue)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.title3)
+                        .accessibilityLabel("Rule set name")
+                    if name.trimmingCharacters(in: .whitespaces).isEmpty { ValidationText("Give the rule set a name.") }
+                }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("First matching rule wins for each item.")
@@ -97,7 +100,8 @@ struct RuleEditorView: View {
             Divider()
             HStack(spacing: 4) {
                 Button { addRule() } label: { Image(systemName: "plus") }
-                    .accessibilityLabel("Add rule").help("Add rule")
+                    .accessibilityLabel("Add rule").help("Add rule (\u{2318}N)")
+                    .keyboardShortcut("n", modifiers: .command)
                 Button { deleteSelected() } label: { Image(systemName: "minus") }
                     .accessibilityLabel("Delete rule").help("Delete rule")
                     .disabled(selection == nil)
@@ -158,6 +162,7 @@ struct RuleDetailView: View {
             Section {
                 TextField("Name", text: $rule.name)
                 Toggle("Enabled", isOn: $rule.isEnabled)
+                    .accessibilityLabel("Rule enabled")
             }
             Section {
                 Picker("Match", selection: $rule.matchMode) {
@@ -243,7 +248,7 @@ struct ConditionRow: View {
                 Text("File").tag(FileNode.Kind.file)
                 Text("Folder").tag(FileNode.Kind.folder)
                 Text("Package").tag(FileNode.Kind.package)
-                Text("Alias").tag(FileNode.Kind.symlink)
+                Text("Alias (not followed)").tag(FileNode.Kind.symlink)
             }
             .labelsHidden().fixedSize()
             .accessibilityLabel("Kind")

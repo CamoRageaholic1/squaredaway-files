@@ -35,7 +35,7 @@ struct ConditionDraft: Identifiable, Hashable {
     enum SizeUnit: Int64, CaseIterable, Identifiable {
         case bytes = 1, kb = 1_000, mb = 1_000_000, gb = 1_000_000_000
         var id: Int64 { rawValue }
-        var label: String { switch self { case .bytes: return "bytes"; case .kb: return "KB"; case .mb: return "MB"; case .gb: return "GB" } }
+        var label: String { switch self { case .bytes: return "bytes"; case .kb: return "KB (1,000 bytes)"; case .mb: return "MB (1,000,000 bytes)"; case .gb: return "GB (10\u{2079} bytes)" } }
     }
 
     var id = UUID()

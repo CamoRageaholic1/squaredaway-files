@@ -68,6 +68,9 @@ private struct PreviewContent: View {
                     Text("in \(session.scope)").foregroundStyle(.secondary)
                         .help("Rules act on items directly inside this folder. Subfolders are not searched.")
                     Label("\(session.applicableCount) will change", systemImage: "checkmark.circle")
+                    if session.unchangedCount > 0 {
+                        Label("\(session.unchangedCount) already in place, will not change", systemImage: "equal.circle").foregroundStyle(.secondary)
+                    }
                     if session.warningCount > 0 {
                         Label("\(session.warningCount) with warnings", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     }
@@ -89,7 +92,7 @@ private struct PreviewContent: View {
             }
             if let reason = session.stale {
                 HStack(spacing: 10) {
-                    Label("Out of date: \(reason) Make a fresh preview before applying.", systemImage: "exclamationmark.triangle.fill")
+                    Label("Out of date: \(reason)", systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                     Spacer()
                     Button("Refresh Preview") { model.refreshPreview() }
@@ -118,7 +121,7 @@ private struct PreviewContent: View {
                     .font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button("Cancel", role: .cancel) { model.closePlanSession() }.keyboardShortcut(.cancelAction)
-                Button(session.applicableCount == 1 ? "Apply 1 Change" : "Apply \(session.applicableCount) Changes") {
+                Button(session.applicableCount == 0 ? "Nothing to Apply" : session.applicableCount == 1 ? "Apply 1 Change" : "Apply \(session.applicableCount) Changes") {
                     model.apply()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -155,6 +158,7 @@ struct PlanRow: View {
                     Label(issue.text, systemImage: issue.symbol).font(.caption).foregroundStyle(issue.color)
                 }
                 if item.isBlocked { Text("Skipped").font(.caption.weight(.semibold)).foregroundStyle(.red) }
+                else if item.issues.contains(.noChange) { Text("Skipped: will not change").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
             }
         }
         .padding(.vertical, 2)
@@ -194,7 +198,8 @@ private struct ResultContent: View {
     let note: String?
 
     private func count(_ o: OperationEntry.Outcome) -> Int { run?.entries.filter { $0.outcome == o }.count ?? 0 }
-    private var unresolved: Int { count(.pending) + count(.needsRecovery) }
+    private var pendingCount: Int { count(.pending) }
+    private var recoveryCount: Int { count(.needsRecovery) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -204,8 +209,11 @@ private struct ResultContent: View {
                     Label("\(count(.done)) done", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     Label("\(count(.skipped)) skipped", systemImage: "forward.fill").foregroundStyle(.orange)
                     Label("\(count(.failed)) failed", systemImage: "xmark.circle.fill").foregroundStyle(.red)
-                    if unresolved > 0 {
-                        Label("\(unresolved) unresolved", systemImage: "exclamationmark.octagon.fill").foregroundStyle(.red)
+                    if pendingCount > 0 {
+                        Label("\(pendingCount) unfinished", systemImage: "exclamationmark.octagon.fill").foregroundStyle(.red)
+                    }
+                    if recoveryCount > 0 {
+                        Label("\(recoveryCount) need recovery: check them in Finder", systemImage: "exclamationmark.octagon.fill").foregroundStyle(.red)
                     }
                 }
                 .font(.callout)
