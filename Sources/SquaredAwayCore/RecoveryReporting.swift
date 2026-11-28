@@ -84,16 +84,31 @@ extension OperationUndoer {
 
         let explanation: String
         let settleable: Bool
+        // The adjacent case (fable-review 12:37): Undo can only put an item back if the place it came from is
+        // inside the added folders; if it is not, the sheet says so and offers nothing, so it never promises more
+        // than the undo preview. Asked from the path alone, as everywhere here.
+        let backTo = e.fromPath
+        let canGoBack = mayLook(backTo, inTrash: false, gate: gate)
+        let mustAddBack = " Undo can put it back only once the folder it came from (\(Paths.parent(Paths.standardized(backTo)))) is added again; add it, then Check Again."
         switch (places.count, places[0]) {
         case (1, .original(let p)):
             explanation = "It is still at \(p); this step did not change it.\(copyNote)"
             settleable = !e.crossVolume
+        case (1, .destination(let p)) where !canGoBack:
+            explanation = "It is at \(p), where this step was taking it: the step finished." + mustAddBack
+            settleable = false
         case (1, .destination(let p)):
             explanation = "It is at \(p), where this step was taking it: the step finished. Check again, then Undo can put it back."
             settleable = true
+        case (1, .temporary(let p)) where !canGoBack:
+            explanation = "It is under a temporary name, \(p): the step stopped halfway." + mustAddBack
+            settleable = false
         case (1, .temporary(let p)):
             explanation = "It is under a temporary name, \(p): the step stopped halfway. Check again, then Undo can put it back."
             settleable = true
+        case (1, .trash(let p)) where e.kind == "trash" && !canGoBack:
+            explanation = "It is in the Trash at \(p)." + mustAddBack
+            settleable = false
         case (1, .trash(let p)):
             explanation = e.kind == "trash"
                 ? "It is in the Trash at \(p). Check again, then Undo can put it back."
