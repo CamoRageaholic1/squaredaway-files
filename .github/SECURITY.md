@@ -1,6 +1,8 @@
 # Security
 
-Contact: <security-contact>
+Security contact: CamoZeroDay, the maintainer.
+
+Report privately through this repository on GitHub: open the Security tab and choose "Report a vulnerability". Do not open a public issue for a security problem.
 
 Arbor is a local macOS app. It has no network code and no account server. If you believe a bug could move, trash, or expose files someone did not mean to change, report it privately to the contact above.
 
