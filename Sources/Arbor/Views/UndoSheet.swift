@@ -39,6 +39,13 @@ struct UndoSheet: View {
                 Text("Applied \(Fmt.date(s.run.date)). These \(s.restorable.count) changes will be reversed, last first. Nothing is overwritten: if an original spot is taken, that item is skipped.")
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if s.run.completion != .completed {
+                    Label(s.run.completion == .cancelled
+                          ? "This run was cancelled part way. Only the finished part is listed."
+                          : "This run needs recovery. Only changes Arbor can prove are listed; others are left alone.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout).foregroundStyle(.orange)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()

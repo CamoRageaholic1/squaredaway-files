@@ -12,7 +12,7 @@ struct PlanSheet: View {
                 switch session.phase {
                 case .preview: PreviewContent(model: model, session: session)
                 case .applying(let p): ApplyingContent(model: model, progress: p)
-                case .finished(let run): ResultContent(model: model, title: "Applied", run: run, note: nil)
+                case .finished(let run): finished(run)
                 case .cancelled(let run):
                     ResultContent(model: model, title: "Cancelled", run: run,
                                   note: "The run stopped early. Completed changes stay in place; Undo Last Run reverses them.")
@@ -25,6 +25,21 @@ struct PlanSheet: View {
         .frame(minWidth: 720, idealWidth: 820, minHeight: 460, idealHeight: 560)
         .onAppear { model.previewOnScreen = true }
         .onDisappear { model.previewOnScreen = false }
+    }
+
+    /// The engine says how the run ended; the sheet never guesses from task state.
+    @ViewBuilder
+    private func finished(_ run: OperationRun) -> some View {
+        switch run.completion {
+        case .completed:
+            ResultContent(model: model, title: "Applied", run: run, note: nil)
+        case .cancelled:
+            ResultContent(model: model, title: "Cancelled", run: run,
+                          note: "The run stopped early. Completed changes stay in place; Undo Last Run reverses them.")
+        case .needsRecovery:
+            ResultContent(model: model, title: "Needs recovery", run: run,
+                          note: "Arbor could not prove the state of some items and stopped. Nothing further was changed. Check the items marked \u{201C}Needs recovery\u{201D} in Finder before doing anything else; the run stays in the log.")
+        }
     }
 }
 
@@ -160,6 +175,7 @@ private struct ResultContent: View {
     let note: String?
 
     private func count(_ o: OperationEntry.Outcome) -> Int { run?.entries.filter { $0.outcome == o }.count ?? 0 }
+    private var unresolved: Int { count(.pending) + count(.needsRecovery) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -169,6 +185,9 @@ private struct ResultContent: View {
                     Label("\(count(.done)) done", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     Label("\(count(.skipped)) skipped", systemImage: "forward.fill").foregroundStyle(.orange)
                     Label("\(count(.failed)) failed", systemImage: "xmark.circle.fill").foregroundStyle(.red)
+                    if unresolved > 0 {
+                        Label("\(unresolved) unresolved", systemImage: "exclamationmark.octagon.fill").foregroundStyle(.red)
+                    }
                 }
                 .font(.callout)
                 .accessibilityElement(children: .combine)

@@ -49,7 +49,6 @@ struct AlertInfo: Identifiable {
 @Observable
 final class AppModel {
     @ObservationIgnored let engine: ArborEngine
-    @ObservationIgnored let exists: @Sendable (URL) async -> Bool
     @ObservationIgnored let tree: TreeController
     let isMockEngine: Bool
 
@@ -77,7 +76,6 @@ final class AppModel {
     init() {
         let made = EngineFactory.make()
         engine = made.engine
-        exists = made.exists
         isMockEngine = made.isMock
         tree = TreeController(scanner: made.engine.scanner)
         let defaults = UserDefaults.standard
@@ -255,7 +253,18 @@ final class AppModel {
         }
     }
 
-    private var manual: ManualPlanBuilder { ManualPlanBuilder(roots: roots, exists: exists) }
+    /// Inline rename, drag and drop and Move to Trash: the engine plans them with the same checks and
+    /// the same authority as rules. The app keeps no safety policy of its own.
+    private func presentManual(title: String, scope: String, op: PlanItem.Op) {
+        Task {
+            do {
+                let plan = try await engine.planner.plan(manual: [op], roots: roots)
+                present(PlanSession(title: title, scope: scope, plan: plan))
+            } catch {
+                alert = AlertInfo(title: "Could not build the preview", message: error.localizedDescription)
+            }
+        }
+    }
 
     func requestRename(_ node: FileNode, to newName: String) {
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -264,17 +273,18 @@ final class AppModel {
             alert = AlertInfo(title: "Invalid name", message: "A name cannot contain \u{201C}/\u{201D} or \u{201C}:\u{201D}.")
             return
         }
-        Task { present(PlanSession(title: "Rename", scope: node.name, plan: await manual.rename(node, to: name))) }
+        let dest = node.url.deletingLastPathComponent().appendingPathComponent(name)
+        presentManual(title: "Rename", scope: node.name, op: .rename(from: node.url, to: dest))
     }
 
     func requestMove(_ node: FileNode, into folder: URL) {
         guard !isBusy else { return }
-        Task { present(PlanSession(title: "Move", scope: node.name, plan: await manual.move(node, into: folder))) }
+        presentManual(title: "Move", scope: node.name, op: .move(from: node.url, to: folder.appendingPathComponent(node.name)))
     }
 
     func requestTrash(_ node: FileNode) {
         guard !isBusy else { return }
-        Task { present(PlanSession(title: "Move to Trash", scope: node.name, plan: await manual.trash(node))) }
+        presentManual(title: "Move to Trash", scope: node.name, op: .trash(url: node.url))
     }
 
     func trashSelection() {
@@ -299,8 +309,7 @@ final class AppModel {
                 let run = try await engine.applier.apply(plan) { p in
                     Task { @MainActor in self.updateProgress(p) }
                 }
-                let wasCancelled = Task.isCancelled
-                planSession?.phase = wasCancelled ? .cancelled(run) : .finished(run)
+                planSession?.phase = .finished(run)   // PlanSheet reads run.completion
             } catch is CancellationError {
                 planSession?.phase = .cancelled(nil)
             } catch {

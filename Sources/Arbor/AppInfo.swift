@@ -46,8 +46,6 @@ enum EngineFactory {
     struct Made {
         var engine: ArborEngine
         var isMock: Bool
-        /// Read-only existence check used to flag issues on one-item manual plans.
-        var exists: @Sendable (URL) async -> Bool
     }
 
     static func make() -> Made {
@@ -62,6 +60,6 @@ enum EngineFactory {
 
     private static func mock() -> Made {
         let mock = MockEngine()
-        return Made(engine: mock.engine, isMock: true, exists: { url in await mock.fileSystem.exists(url.path) })
+        return Made(engine: mock.engine, isMock: true)
     }
 }

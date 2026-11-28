@@ -118,6 +118,46 @@ struct MockPlanner: RulePlanning {
         return Plan(roots: roots, items: items)
     }
 
+    // MARK: Manual operations (the mock stands in for the engine's manual planner)
+
+    static let manualRuleID = UUID(uuidString: "A4B0A4B0-0000-4000-8000-00000000A4B0")!
+
+    func plan(manual ops: [PlanItem.Op], roots: [URL]) async throws -> Plan {
+        var items: [PlanItem] = []
+        for op in ops {
+            var issues: [PlanItem.Issue] = []
+            let source: URL
+            let name: String
+            switch op {
+            case .rename(let f, _): source = f; name = "Rename"
+            case .move(let f, _): source = f; name = "Move"
+            case .trash(let u): source = u; name = "Move to Trash"
+            case .addTag(let u, _): source = u; name = "Tag"
+            }
+            let node = await fs.node(source.path)
+            if node == nil { issues.append(.sourceMissing) }
+            if ProtectedPaths.isProtected(source) || roots.contains(source) { issues.append(.protectedPath) }
+            if !Self.isInside(source, roots) { issues.append(.outsideGrantedRoot) }
+            if node?.isICloudPlaceholder == true, !isTrash(op) { issues.append(.iCloudNotDownloaded) }
+            if let node, let dest = op.destination {
+                var claimed: Set<String> = []
+                issues += await destinationIssues(from: node, to: dest, roots: roots, claimed: &claimed)
+                if case .move = op, !Self.isInside(dest, roots) { issues.append(.outsideGrantedRoot) }
+            }
+            var unique: [PlanItem.Issue] = []
+            for i in issues where !unique.contains(i) { unique.append(i) }
+            items.append(PlanItem(ruleID: Self.manualRuleID, ruleName: name, op: op, issues: unique))
+        }
+        return Plan(roots: roots, items: items)
+    }
+
+    private func isTrash(_ op: PlanItem.Op) -> Bool { if case .trash = op { return true } else { return false } }
+
+    private static func isInside(_ url: URL, _ roots: [URL]) -> Bool {
+        let p = url.standardizedFileURL.path
+        return roots.contains { p.hasPrefix($0.standardizedFileURL.path + "/") }
+    }
+
     private func destinationIssues(from node: FileNode, to dest: URL, roots: [URL], claimed: inout Set<String>) async -> [PlanItem.Issue] {
         var issues: [PlanItem.Issue] = []
         let src = node.url.path, dst = dest.path
@@ -232,6 +272,8 @@ struct MockApplier: PlanApplying {
             await log.replace(run)
         }
         progress(ApplyProgress(completed: total, total: total, current: nil))
+        run.completion = cancelled ? .cancelled : .completed
+        await log.replace(run)
         return run
     }
 

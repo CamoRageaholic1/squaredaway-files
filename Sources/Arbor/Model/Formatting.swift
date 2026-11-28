@@ -79,6 +79,8 @@ extension PlanItem.Issue {
         case .protectedPath: return "Protected system or home location"
         case .iCloudNotDownloaded: return "iCloud item not downloaded"
         case .sourceMissing: return "Item no longer exists"
+        case .sourceChanged: return "Item changed since the preview; run the preview again"
+        case .invalidPlan: return "This preview is no longer valid; run the preview again"
         case .caseOnlyRename: return "Case-only rename (done in two steps)"
         case .crossVolume: return "Different disk: copied, verified, then source trashed"
         case .noChange: return "Already in place"
@@ -95,6 +97,8 @@ extension OperationEntry.Outcome {
         case .skipped: return "Skipped"
         case .failed: return "Failed"
         case .undone: return "Undone"
+        case .pending: return "Unfinished"
+        case .needsRecovery: return "Needs recovery"
         }
     }
     var color: Color {
@@ -103,6 +107,8 @@ extension OperationEntry.Outcome {
         case .skipped: return .orange
         case .failed: return .red
         case .undone: return .secondary
+        case .pending: return .orange
+        case .needsRecovery: return .red
         }
     }
 }
