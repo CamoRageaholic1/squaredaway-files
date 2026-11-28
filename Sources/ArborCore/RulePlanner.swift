@@ -112,8 +112,9 @@ public struct RulePlanner: RulePlanning {
         case .move:
             guard let template = rule.template else { return nil }
             var folder = template.expand(Template.Values(item: item, seq: seq))
-            if folder == "~" || folder.hasPrefix("~/") { folder = Paths.realHome + folder.dropFirst() }
-            else if !folder.hasPrefix("/") { folder = Paths.join(root, folder) }
+            // Byte tests: "/" or "~/" followed by a combining mark is still a slash to the kernel (SEC-044).
+            if folder == "~" || Paths.hasBytePrefix(folder, "~/") { folder = Paths.realHome + String(decoding: folder.utf8.dropFirst(), as: UTF8.self) }
+            else if !Paths.hasBytePrefix(folder, "/") { folder = Paths.join(root, folder) }
             folder = Paths.standardized(folder)
             guard NameRules.validFolder(folder) else { return nil }
             return .move(from: item.url, to: URL(fileURLWithPath: Paths.join(folder, item.diskName), isDirectory: isDir))
@@ -131,10 +132,10 @@ public struct RulePlanner: RulePlanning {
         }
         func ancestors(_ key: String) -> [String] {
             var out: [String] = []
-            var k = Substring(key)
-            while let slash = k.lastIndex(of: "/"), slash != k.startIndex {
-                k = k[..<slash]
-                out.append(String(k))
+            var bytes = Array(key.utf8)
+            while let slash = bytes.lastIndex(of: 0x2F), slash > 0 {
+                bytes = Array(bytes[..<slash])
+                out.append(String(decoding: bytes, as: UTF8.self))
             }
             return out
         }

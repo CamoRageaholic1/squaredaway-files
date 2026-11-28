@@ -69,4 +69,26 @@ import Testing
         #expect(!ProtectedPaths.isProtectedItem(d.p("a.txt")))
         #expect(!ProtectedPaths.isProtectedDestination(d.p("Sub/a.txt")))
     }
+
+    @Test(arguments: ["\u{0301}", "\u{1A18}", "\u{20DD}", "\u{FE0F}", "\u{200D}"])
+    func pathsSplitOnBytesNotCharacters(mark: String) {
+        // "/" + a combining mark is ONE Character; the kernel still sees the slash.
+        #expect(Paths.components("/a/../" + mark + "x").count == 3)
+        #expect(Paths.standardized("/a/b/../" + mark + "x").utf8.elementsEqual(("/a/" + mark + "x").utf8))
+        #expect(Paths.parent("/a/b/" + mark + "x").utf8.elementsEqual("/a/b".utf8))
+        #expect(Paths.lastComponent("/a/b/" + mark + "x").utf8.elementsEqual((mark + "x").utf8))
+        #expect(Paths.isInside("/a/b/" + mark + "x", "/a/b") && !Paths.isInside("/a/bc", "/a/b"))
+        #expect(ProtectedPaths.isProtectedItem("/System/" + mark + "x"))
+    }
+
+    @Test func dotLookalikesAreRefusedAsNames() {
+        for name in [".", "..", "\u{2025}", "\u{FF0E}\u{FF0E}", "..\u{0301}", ".\u{200D}.", "\u{2024}"] {
+            #expect(NameRules.looksLikeDots(name), "\(name.debugDescription)")
+            #expect(NameRules.validNewName(name, original: "a") == nil)
+        }
+        for name in ["...", ".env", "a..b", "\u{0301}x"] { #expect(!NameRules.looksLikeDots(name), "\(name.debugDescription)") }
+        #expect((try? Template("../\u{0301}x", purpose: .rename)) == nil)
+        #expect((try? Template("\u{2025}/x", purpose: .moveFolder)) == nil)
+        #expect((try? Template("../x", purpose: .moveFolder)) != nil)      // a real ".." is resolved and contained
+    }
 }

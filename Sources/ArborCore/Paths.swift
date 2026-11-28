@@ -22,19 +22,23 @@ enum Paths {
         return result
     }
 
-    private static func components(_ path: String) -> [String] {
-        path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+    /// Split on the "/" BYTE, as the kernel does. Never on Characters: a name that starts with a combining
+    /// mark fuses with the slash before it into one Character, so Character-based splitting would hide a
+    /// real ".." from every check while the kernel still follows it (SEC-044).
+    static func components(_ path: String) -> [String] {
+        path.utf8.split(separator: 0x2F, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF8.self) }
     }
 
     static func parent(_ path: String) -> String {
-        let p = standardized(path)
-        guard p != "/", let slash = p.lastIndex(of: "/") else { return "/" }
-        return slash == p.startIndex ? "/" : String(p[..<slash])
+        let bytes = Array(standardized(path).utf8)
+        guard let slash = bytes.lastIndex(of: 0x2F), slash > 0 else { return "/" }
+        return String(decoding: bytes[..<slash], as: UTF8.self)
     }
 
     static func lastComponent(_ path: String) -> String {
-        let p = standardized(path)
-        return p == "/" ? "/" : String(p[p.index(after: p.lastIndex(of: "/")!)...])
+        let bytes = Array(standardized(path).utf8)
+        guard bytes.count > 1, let slash = bytes.lastIndex(of: 0x2F) else { return "/" }
+        return String(decoding: bytes[(slash + 1)...], as: UTF8.self)
     }
 
     static func join(_ folder: String, _ name: String) -> String {
@@ -54,14 +58,21 @@ enum Paths {
         return path.precomposedStringWithCanonicalMapping.lowercased()
     }
 
-    static func sameKey(_ a: String, _ b: String) -> Bool { key(a) == key(b) }
+    static func sameKey(_ a: String, _ b: String) -> Bool { key(a).utf8.elementsEqual(key(b).utf8) }
 
-    /// `path` is strictly inside `folder` (by key).
+    /// `path` is strictly inside `folder` (by key), compared on bytes. String.hasPrefix compares grapheme
+    /// clusters and misses "/a/b/\u{301}x" inside "/a/b" (SEC-040).
     static func isInside(_ path: String, _ folder: String) -> Bool {
-        let p = key(path), f = key(folder)
-        if f == "/" { return p != "/" }
-        return p.hasPrefix(f + "/")
+        isKeyInside(key(path), key(folder))
     }
+
+    /// Byte-wise "inside" on keys that are already computed.
+    static func isKeyInside(_ p: String, _ f: String) -> Bool {
+        if f.utf8.elementsEqual("/".utf8) { return !p.utf8.elementsEqual("/".utf8) && p.utf8.first == 0x2F }
+        return p.utf8.count > f.utf8.count + 1 && p.utf8.starts(with: f.utf8) && p.utf8.dropFirst(f.utf8.count).first == 0x2F
+    }
+
+    static func hasBytePrefix(_ s: String, _ prefix: String) -> Bool { s.utf8.starts(with: prefix.utf8) }
 
     static func isSameOrInside(_ path: String, _ folder: String) -> Bool {
         sameKey(path, folder) || isInside(path, folder)

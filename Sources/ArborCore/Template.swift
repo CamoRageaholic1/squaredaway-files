@@ -25,10 +25,16 @@ struct Template: Sendable {
         guard text.utf8.count <= Template.maxLength else { throw Invalid(reason: "the template is longer than \(Template.maxLength) bytes") }
         pieces = try Template.parse(text, purpose: purpose)
 
+        // Every "/" test is on bytes: a combining mark after a slash hides it from Character-based checks.
+        for part in text.utf8.split(separator: 0x2F, omittingEmptySubsequences: true).map({ String(decoding: $0, as: UTF8.self) }) {
+            let exact = part == "." || part == ".."
+            if NameRules.looksLikeDots(part), !(exact && purpose == .moveFolder) {
+                throw Invalid(reason: "\"\(part)\" looks like \".\" or \"..\"; use a real folder name")
+            }
+        }
         if purpose == .rename {
-            guard !text.contains("/") else { throw Invalid(reason: "a new name cannot contain \"/\"; use a move rule to change folders") }
-            guard text != ".", text != ".." else { throw Invalid(reason: "\"\(text)\" is not a file name") }
-            if case .text(let first)? = pieces.first, first.hasPrefix(".") {
+            guard !text.utf8.contains(0x2F) else { throw Invalid(reason: "a new name cannot contain \"/\"; use a move rule to change folders") }
+            if case .text(let first)? = pieces.first, Paths.hasBytePrefix(first, ".") {
                 throw Invalid(reason: "a new name starting with \".\" would hide the file")
             }
             if pieces.allSatisfy({ if case .text = $0 { return true } else { return false } }), text.utf8.count > 255 {
@@ -128,14 +134,29 @@ struct Template: Sendable {
 enum NameRules {
     /// A usable single file name, or nil. A new leading dot is refused: it would hide the file.
     static func validNewName(_ name: String, original: String) -> String? {
-        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\u{0}"),
+        guard !name.isEmpty, !looksLikeDots(name), !name.utf8.contains(0x2F), !name.utf8.contains(0),
               name.utf8.count <= 255 else { return nil }
-        if name.hasPrefix("."), !original.hasPrefix(".") { return nil }
+        if Paths.hasBytePrefix(name, "."), !Paths.hasBytePrefix(original, ".") { return nil }
         return name
     }
 
     /// Every component of a destination folder fits the 255-byte limit.
     static func validFolder(_ path: String) -> Bool {
-        !path.contains("\u{0}") && path.split(separator: "/").allSatisfy { $0.utf8.count <= 255 }
+        !path.utf8.contains(0) && Paths.components(path).allSatisfy { $0.utf8.count <= 255 && !looksLikeDots($0) }
+    }
+
+    /// True for "." and "..", and for any name that folds or renders like them: compatibility forms
+    /// ("‥" two-dot leader, "．" full-width stop) and dots dressed with combining marks, joiners or
+    /// variation selectors. The kernel only obeys the exact bytes, but a user reading the preview would
+    /// not see the difference, so such names are refused everywhere a name is made.
+    static func looksLikeDots(_ name: String) -> Bool {
+        let folded = name.precomposedStringWithCompatibilityMapping.unicodeScalars.filter { scalar in
+            switch scalar.properties.generalCategory {
+            case .nonspacingMark, .enclosingMark, .spacingMark, .format: return false
+            default: return !scalar.properties.isWhitespace
+            }
+        }
+        let visible = String(String.UnicodeScalarView(folded))
+        return visible.utf8.elementsEqual(".".utf8) || visible.utf8.elementsEqual("..".utf8)
     }
 }

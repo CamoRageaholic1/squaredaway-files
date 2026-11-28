@@ -27,7 +27,7 @@ struct SafetyGate: Sendable {
         private var folders: [String: FolderFact] = [:]
         func get(_ spelled: String) -> FolderFact {
             lock.lock(); if let f = folders[spelled] { lock.unlock(); return f }; lock.unlock()
-            let resolution = Paths.resolve(spelled.split(separator: "/").map(String.init))
+            let resolution = Paths.resolve(Paths.components(spelled))
             let fact = FolderFact(canonical: resolution.path, trustworthy: resolution.isTrustworthy,
                                   protectedDrop: !resolution.isTrustworthy ||
                                       ProtectedPaths.isProtectedDropFolder(spelled: spelled, canonical: resolution.path),

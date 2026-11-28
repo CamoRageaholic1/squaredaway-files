@@ -17,7 +17,7 @@ enum IgnoreList {
         pattern: #"^\d{4}-\d{2}-\d{2}-\d{6}\.(backup|previous|inprogress|interrupted)$"#)
 
     static func shouldIgnore(_ name: String) -> Bool {
-        if name.hasPrefix("._") { return true }   // AppleDouble files on non-APFS drives
+        if Paths.hasBytePrefix(name, "._") { return true }   // AppleDouble files on non-APFS drives
         if names.contains(name) { return true }
         let range = NSRange(name.startIndex..., in: name)
         return timeMachineSnapshot.firstMatch(in: name, range: range) != nil

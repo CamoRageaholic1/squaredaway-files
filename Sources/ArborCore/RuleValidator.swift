@@ -106,7 +106,7 @@ struct CompiledRule: @unchecked Sendable {   // NSRegularExpression is immutable
         case .extensionIn(let list):
             let exts = list.map { Glob.fold($0.hasPrefix(".") ? String($0.dropFirst()) : $0) }
             guard !exts.isEmpty, exts.count <= RuleValidator.maxExtensions,
-                  exts.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 255 && !$0.contains("/") }) else {
+                  exts.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 255 && !$0.utf8.contains(0x2F) }) else {
                 throw RuleValidator.fail(rule, "the extension list must hold 1 to \(RuleValidator.maxExtensions) extensions")
             }
             return .extensions(exts)

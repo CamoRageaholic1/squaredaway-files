@@ -89,7 +89,7 @@ enum ItemReader {
             created: Date(timespec: st.st_birthtimespec),
             tags: TagStore.names(path),
             isPlaceholder: placeholder,
-            isHidden: stubName == nil && (diskName.hasPrefix(".") || hiddenFlag),
+            isHidden: stubName == nil && (Paths.hasBytePrefix(diskName, ".") || hiddenFlag),
             isSpecial: type == S_IFIFO || type == S_IFCHR || type == S_IFBLK || type == S_IFSOCK,
             identity: FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino),
                                    isDirectory: type == S_IFDIR, isSymlink: type == S_IFLNK),
@@ -110,9 +110,9 @@ enum ItemReader {
 
     /// ".Report.pdf.icloud" is the stub iCloud Drive leaves for a file that is not downloaded.
     static func iCloudStubName(_ diskName: String, isRegularFile: Bool) -> String? {
-        guard isRegularFile, diskName.hasPrefix("."), diskName.hasSuffix(".icloud") else { return nil }
-        let inner = diskName.dropFirst().dropLast(".icloud".count)
-        return inner.isEmpty ? nil : String(inner)
+        let bytes = Array(diskName.utf8), suffix = Array(".icloud".utf8)
+        guard isRegularFile, bytes.first == 0x2E, bytes.count > suffix.count + 1, bytes.suffix(suffix.count).elementsEqual(suffix) else { return nil }
+        return String(decoding: bytes[1..<(bytes.count - suffix.count)], as: UTF8.self)
     }
 }
 

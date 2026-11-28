@@ -78,7 +78,7 @@ enum ProtectedPaths {
         if exactKeys.contains(k) { return true }
         if inProtectedTree(key: k) { return true }
         // A volume's root (or anything sitting directly in /Volumes) is a mount point, not a file.
-        if Paths.key(Paths.parent(p)) == volumesKey { return true }
+        if Paths.key(Paths.parent(p)).utf8.elementsEqual(volumesKey.utf8) { return true }
         return isMountPoint(p)
     }
 
@@ -88,8 +88,8 @@ enum ProtectedPaths {
     }
 
     private static func inProtectedTree(key k: String) -> Bool {
-        guard treeKeys.contains(where: { k == $0 || k.hasPrefix($0 + "/") }) else { return false }
-        return !documentTreeKeys.contains(where: { k.hasPrefix($0 + "/") })
+        guard treeKeys.contains(where: { k.utf8.elementsEqual($0.utf8) || Paths.isKeyInside(k, $0) }) else { return false }
+        return !documentTreeKeys.contains(where: { Paths.isKeyInside(k, $0) })
     }
 
     /// A mount point sits on a different device than its parent folder (or is "/").
