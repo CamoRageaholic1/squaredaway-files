@@ -261,6 +261,55 @@ struct TamperedJournalTests {
         if let report { print("note: forged-entry undo reported restored=\(report.restored) skipped=\(report.skipped.map { $0.message ?? "" })") }
     }
 
+    // The cleanup half of a cross-volume undo: "the original never left, so only the verified copy goes" (to the Trash).
+    // A forged entry that names a never-granted file as that copy must not get it trashed. Same attacker as above; the
+    // same gap as AS-028 (fable and astra, 2026-11-28: the copy is trashed without asking whether its folder is added).
+    // Runs on the test-owned volume: an engine that falls for it puts the victim in THAT volume's Trash, never the user's.
+    @Test(.enabled(if: TrashVolume.available)) func forgedCrossVolumeEntryCannotSendAnOutsideFileToTheTrash() async throws {
+        let volume = try #require(TrashVolume.shared)
+        let f = try SecFixture("forged-copy", on: volume); let e = try await f.live()
+        let a = try f.file("a.txt", "inside")
+        let run = try await f.applyOps(e, [f.move(a, f.root.appendingPathComponent("b.txt"))])
+        #expect(run.entries.first?.outcome == .done)
+        await e.roots.stopAccessingAll()
+
+        let victim = try f.file("victim.txt", "never granted", in: f.outside)
+        let here = f.root.appendingPathComponent("b.txt")          // really in the root: plays "the original that never left"
+        var hs = stat(), vs = stat()
+        #expect(lstat(here.path, &hs) == 0 && lstat(victim.path, &vs) == 0)
+        let snapshot = FileSnapshot(device: Int64(vs.st_dev), fileID: UInt64(vs.st_ino), size: Int64(vs.st_size),
+                                    modifiedNanoseconds: Int64(vs.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(vs.st_mtimespec.tv_nsec),
+                                    changedNanoseconds: Int64(vs.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(vs.st_ctimespec.tv_nsec),
+                                    kind: .file)
+        let json = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self).replacingOccurrences(of: "'", with: "''")
+        do {
+            let db = try #require(sqliteFiles(in: f.support).first)
+            let probe = try #require(SQLiteProbe(db.path))
+            let sql = "UPDATE entries SET kind='move', cross_volume=1, source_trash_path=NULL, from_path='\(here.path)', to_path='\(victim.path)', " +
+                      "device=\(hs.st_dev), inode=\(Int64(bitPattern: UInt64(hs.st_ino))), result_identity='\(json)' WHERE run_id='\(run.id.uuidString)'"
+            #expect(probe.exec(sql) == SQLITE_OK, "schema changed? could not forge the entry")
+        }
+
+        let fresh = try await f.relaunch()
+        let stored = try #require(try await fresh.undoer.lastRun())
+        let preview = try? await fresh.undoer.undoPreview(for: stored)
+        let report = try? await fresh.undoer.undo(stored)
+        let promised = preview.map { p in p.entries.filter { p.blocked[$0.id] == nil }.count } ?? -1
+        print("note: forged cross-volume entry: preview promised \(promised), undo restored \(report?.restored ?? -1), skipped \(report?.skipped.map { ($0.message ?? "").replacingOccurrences(of: f.base.path, with: "") } ?? []), victim still in place: \(f.exists(victim))")
+        // OPEN as of 2026-11-28 on engine d6c82aa (AS-028, Medium; this is its tampered-journal side). Recorded as a
+        // known issue so the suite stays green; when the engine asks containment of the copy first, this fails on
+        // purpose ("known issue was not recorded") and the wrapper comes off in the retest.
+        withKnownIssue("AS-028 open: the cross-volume copy cleanup trashes a journal-named file without asking whether it is inside the added folders") {
+            #expect(f.exists(victim) && f.content(victim) == "never granted", "Undo sent a file outside every added folder to the Trash (forged cross-volume entry)")
+            #expect(promised == 0, "the preview promises \(promised) step(s) for a forged entry whose copy is outside every added folder")
+        }
+        // Wherever it went, it must be on the test's own volume.
+        if !f.exists(victim) {
+            let trash = volume.mount.appendingPathComponent(".Trashes")
+            #expect(TrashVolume.owns(trash.path), "the victim left its place and the Trash it went to is not the test's own")
+        }
+    }
+
     // The one exception undo keeps is the Trash. A forged entry that CLAIMS to be a trash restore must not get
     // through with a source that is not in the Trash at all.
     @Test func forgedTrashEntryCannotPullAnOutsideFileIntoARoot() async throws {
