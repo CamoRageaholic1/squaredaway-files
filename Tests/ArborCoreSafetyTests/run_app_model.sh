@@ -22,7 +22,7 @@ swiftc -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 -DARBOR
   -plugin-path "$CLT/usr/lib/swift/host/plugins/testing" \
   -I "$OUT" -L "$OUT" -lArborCore -F "$FW" -framework Testing \
   -Xlinker -rpath -Xlinker "$FW" -Xlinker -rpath -Xlinker "$CLT/Library/Developer/usr/lib" \
-  "$ROOT/Sources/Arbor/Model/AppModel.swift" \
+  "$ROOT/Sources/Arbor/Model/AppModel.swift" "$ROOT/Sources/Arbor/Model/RuleDrafts.swift" \
   "$ROOT/Tests/ArborCoreSafetyTests/AppModelHarness.swift" "$OUT/Runner.swift" \
   -o "$OUT/AppModelSafetyTests"
 python3 "$ROOT/Tests/ArborCoreSafetyTests/write_jail.py" -- "$OUT/AppModelSafetyTests" "$@"

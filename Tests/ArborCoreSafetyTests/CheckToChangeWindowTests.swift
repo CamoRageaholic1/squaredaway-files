@@ -91,6 +91,30 @@ struct CheckToChangeWindowTests {
         #expect(listing == ["a.txt"])
         #expect(outcome != OperationEntry.Outcome.done)
     }
+
+    /// The identity re-check must be the LAST thing before the rename. The Mover awaits its grants
+    /// closure after a journal write; this test swaps the file from inside that closure, so no
+    /// timing is involved. Refusing the move is the safe outcome.
+    @Test func identityIsCheckedAfterTheLastAwaitBeforeTheRename() async throws {
+        let f = try SafetyFixture()
+        let source = try f.file("a.txt", "original")
+        let parked = f.root.appendingPathComponent("a-parked.txt")
+        let destination = f.root.appendingPathComponent("b.txt")
+        let expected = try #require(FileIdentity.of(source.path))
+        let root = f.root
+        var mover = Mover(gate: SafetyGate(grantedRoots: [root]))
+        mover.currentGrants = {
+            if rename(source.path, parked.path) == 0 { try? Data("replacement".utf8).write(to: source) }
+            return [root]
+        }
+        do { _ = try await mover.move(from: source.path, to: destination.path, expected: expected, checkSource: true) }
+        catch { /* refusing is the safe outcome */ }
+        let atSource = try? f.content(source), atDestination = try? f.content(destination)
+        #expect(atSource == "replacement",
+                "a file that was never checked was moved: source \(String(describing: atSource)), destination \(String(describing: atDestination))")
+        #expect(atDestination == nil)
+        #expect((try? f.content(parked)) == "original")
+    }
 }
 
 /// A journal write that fails must stop the run honestly (needsRecovery), never be folded into an

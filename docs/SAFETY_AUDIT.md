@@ -2,7 +2,7 @@
 
 ## Current verdict
 
-**NOT CLEARED (Fable, 2026-11-28). AS-001 to AS-016 are fixed and independently verified (AS-016 for source identity). Open: AS-017 (Low, a folder removed during a journal write is still acted on for one step) and AS-018 (Low, a failed journal write after a cross-volume Trash step is reported as "the original is still at…") and AS-019 (Low, a rule preview silently leaves out a matched file it cannot act on). No open High or Critical in this file. The full all-team release check has not yet been seen green.**
+**NOT CLEARED (Fable, 2026-11-28 01:44). AS-001 to AS-019 are fixed and independently verified. Open: AS-021 (Medium, sonnet: a run cut short by Quit or a crash is never reported), AS-020 (Low, opus: Mover checks identity before its last await), AS-022 and AS-023 (Low, sonnet: rule editor trims condition text; accepts numbers that crash on save). No open High or Critical in this file. The full all-team release check has not yet been seen green.**
 
 The live factory landed in cb0b006; `SafetyRuntime.engineAvailable` is now true. Test execution uses `scripts/check.sh` and the fail-closed `write_jail.py` wrapper. Compilation is outside the jail; each test binary and its descendants may write only its dedicated temp root, `.build`, the user's Trash, and `/dev`. The wrapper's owned canaries verify denied outside write, source rename and symlink escape before any test runs. Foundation ignores TMPDIR under this sandbox on this Mac, so fixtures must use `ARBOR_TEST_TEMP_ROOT` explicitly.
 
@@ -374,7 +374,7 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 
 **Severity reason:** one in-flight step at most (the next step re-reads grants, AS-008), and it needs a removal to land inside a journal write; nothing is overwritten and undo works. It is still a change in a folder the user had already removed.
 
-**Status:** OPEN. **Owner:** opus. **Where:** `PlanApplier.swift:49` builds the gate before the step; after `onStart`/`markStarted` returns, b5a4576 re-checks identity but against the same gate (`verifiedTarget(source, gate: gate)`, `Mover.gate`), so grants are not read again.
+**Status:** FIXED — dcc0962 (apply: moves, Trash, tag) and 074881d (undo), verified by Fable 2026-11-28 01:44: `rootRemovedWhileStartIsJournaledIsNotActedOn` PASS in the full jailed suite (108/108); diffs read. The fix introduced an ordering slip inside the Mover, tracked separately as AS-020. **Owner:** opus. **Where (original):** `PlanApplier.swift:49` builds the gate before the step; after `onStart`/`markStarted` returns, b5a4576 re-checks identity but against the same gate (`verifiedTarget(source, gate: gate)`, `Mover.gate`), so grants are not read again.
 
 **Failing test:** `CheckToChangeWindowTests.rootRemovedWhileStartIsJournaledIsNotActedOn`. With the journal write lock held, the test removes the fixture root through `engine.roots.removeRoot`, then releases. Result: outcome `.done`, the folder now holds `b.txt` instead of `a.txt` (three failed assertions).
 
@@ -388,7 +388,7 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 
 **Severity reason:** the user is told the wrong place for their file and the journal loses the Trash location, but nothing is lost (verified copy at the destination, original intact in the Trash) and it needs a journal write to fail at one specific call.
 
-**Status:** OPEN. **Owner:** opus. **Where:** `Sources/ArborCore/FileOps.swift:294-299`. One `do/catch` wraps both `FileOps.trash(srcReal)` and `try await onSourceTrashed(trashed)` (the journal write of the Trash path). Any error from the journal write is caught there and turned into the note "Copied and verified; the original could not be moved to the Trash and is still at …", and the entry is then finished `.done`.
+**Status:** FIXED — dcc0962, verified by Fable 2026-11-28 01:44: `failedTrashLocationWriteIsNotReportedAsOriginalStillInPlace` PASS in the full jailed suite, and the run did not print its "lost the race" note, so the journal write did fail and the run came back needsRecovery without the false sentence. Diff read: the journal write is outside the Trash `catch`. **Owner:** opus. **Where (original):** `Sources/ArborCore/FileOps.swift:294-299`. One `do/catch` wraps both `FileOps.trash(srcReal)` and `try await onSourceTrashed(trashed)` (the journal write of the Trash path). Any error from the journal write is caught there and turned into the note "Copied and verified; the original could not be moved to the Trash and is still at …", and the entry is then finished `.done`.
 
 **Failing test:** `JournalFailureHonestyTests.failedTrashLocationWriteIsNotReportedAsOriginalStillInPlace`. A real two-volume move on test-owned disk images; a second SQLite connection takes the journal write lock the moment the copy gets its final name and holds it past the engine's 5 s busy timeout. Observed: the original is gone from its folder (it is in the image's Trash), `sourceTrashPath` is nil, run `.completed`, entry `.done`, and the message says the original "is still at" its old path (two failed assertions). Timing-dependent by design: if the lock loses the race the test prints a note and proves nothing; it won on the first run here.
 
@@ -400,11 +400,57 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 
 **Severity reason:** nothing on disk changes and the file is safe, but the preview does not tell the user that a file their rule matched was skipped, or why.
 
-**Status:** OPEN. **Owner:** opus (planner), chief (needs a new `PlanItem.Issue` case; request appended to `docs/CHANGES.md`). **Where:** `Sources/ArborCore/RulePlanner.swift:41`, `guard verdict.refusal == nil else { continue }`. Refusals come from `SafetyGate.swift:79, 82, 125, 143` (unusable tag, tag on a link or special file, new name over 255 bytes, special file to another disk). The manual planner throws for the same cases, so only rule previews drop items.
+**Status:** FIXED — 32de317 (with the chief's `cannotApply(reason:)` in API.swift, d6c700f), verified by Fable 2026-11-28 01:44: `matchedItemWithImpossibleNameIsShownBlockedNotDropped` PASS; diff read: both planners keep the item, blocked, with the reason, and the case is in `isBlocking`. The manual planner now returns a blocked item where it used to throw; the older tests that accepted either still pass. **Owner:** opus (planner), chief. **Where (original):** `Sources/ArborCore/RulePlanner.swift:41`, `guard verdict.refusal == nil else { continue }`. Refusals come from `SafetyGate.swift:79, 82, 125, 143` (unusable tag, tag on a link or special file, new name over 255 bytes, special file to another disk). The manual planner throws for the same cases, so only rule previews drop items.
 
 **Failing test:** `PlanConflictSafetyTests.matchedItemWithImpossibleNameIsShownBlockedNotDropped`. Two `.txt` files match a rename rule `{name}-sorted.{ext}`; one has a 254-byte name, so its new name would be too long. The preview shows 1 item, not 2 (two failed assertions).
 
 **Fix:** keep the item in the preview with a blocking issue that carries the refusal sentence (proposed `case cannotApply(reason: String)`), so it is listed as Skipped with its reason.
+
+### AS-020 — Low: in the Mover the identity re-check runs before the await that fetches grants
+
+**Severity reason:** it reopens the AS-016 gap, but only as wide as one await on the folder-access actor (normally microseconds); nothing is overwritten and undo works.
+
+**Status:** OPEN. **Owner:** opus. **Where:** `Sources/ArborCore/FileOps.swift:253-264`, `requireStillAllowed` (added in dcc0962): identity check at :254-257, then `await currentGrants()` at :259, then the rename or copy. The Trash and tag paths in `PlanApplier.swift` have the right order (grants awaited first, identity checked last).
+
+**Failing test:** `CheckToChangeWindowTests.identityIsCheckedAfterTheLastAwaitBeforeTheRename`. No timing: the test's grants closure swaps `a.txt` for a different file while the Mover awaits it. Result: the never-checked replacement is at `b.txt` (two failed assertions).
+
+**Fix:** in `requireStillAllowed`, fetch the grants first and do the identity check last, with no await between it and the syscall.
+
+### AS-021 — Medium: a run cut short by Quit, a crash or power loss is never reported
+
+**Severity reason:** no file is lost and undo still works, but a half-done run is invisible unless the user thinks to press Undo, and Quit cancels a running apply without asking.
+
+**Status:** OPEN. **Owner:** sonnet (app). **Where:** `Sources/Arbor/Model/AppModel.swift:184-204`: `start()` restores folders and rules and never asks the engine about the last run. The only journal read in the app is `requestUndoLastRun` (:555-558). `ArborApp.swift:48-54` -> `shutdown()` (`AppModel.swift:245-253`) cancels a running apply with no confirmation; the engine returns a `.cancelled` run, and the app exits before the user can see it.
+
+**Failing test:** `AppModelSafetyTests.launchReadsTheLastRun` (app-model probes): after `start()` the probe engine has had zero journal reads.
+
+**Impact:** after Cmd-Q during a long apply, a crash or a power cut, the next launch looks normal while some files moved and others did not. By source reading (not run): the engine settles interrupted work only when the journal is read or before the next apply or undo (`OperationLog.swift:341-353`), so until then a file caught in the middle of a case-only rename can stay under its hidden temporary name `.arbor-case-<run>-<entry>`.
+
+**Fix:** in `start()`, after the folders are restored, read the last run (this also settles interrupted work under the lease) and show a banner when the newest run did not complete and was not already shown to the user: how many changes were made, with Review and Undo. Before quitting during an apply, ask first.
+
+### AS-022 — Low: opening and saving a rule trims spaces out of its conditions
+
+**Severity reason:** the rule matches more files than before with no edit by the user (worse with a Trash action), but every item still appears in the preview.
+
+**Status:** OPEN. **Owner:** sonnet. **Where:** `Sources/Arbor/Model/RuleDrafts.swift:78-88`: `condition` trims the text of "name contains", "name matches pattern" and "has tag". The engine matches spaces as written (`RuleValidator.swift:113, 158`).
+
+**Failing test:** `AppModelSafetyTests.uneditedConditionSurvivesTheEditorExactly`: `nameContains(" copy")` comes back as `nameContains("copy")`, which also matches `copyright.pdf`; same for `"copy "` and the pattern `" draft*"` (3 of 5 cases fail).
+
+**Fix:** keep the text as stored; trim only what the user types into an empty field, or reject leading and trailing spaces with a message.
+
+### AS-023 — Low: the rule editor accepts numbers that crash the app on save
+
+**Severity reason:** no file is at risk (the editor is a sheet, so no run is in flight); the app would quit and unsaved rule edits would be lost. The crash itself is by source reading, not run.
+
+**Status:** OPEN. **Owner:** sonnet. **Where:** `RuleDrafts.swift:84-87`: `Int64(number * Double(unit.rawValue))` and `Int(number)` trap in Swift for values outside the integer range; `validationError` (:102-105) only rejects negatives.
+
+**Failing test:** `AppModelSafetyTests.absurdNumbersAreRefusedBeforeConversion`: a size or day count of 1e30 passes validation for all four kinds. The test checks validation only and never performs the conversion.
+
+**Fix:** reject values above a sane limit in `validationError` (the engine's own limits), and convert with a checked initializer.
+
+### App model: read and found sound (2026-11-28)
+
+`AppModel.swift`, `RuleDrafts.swift`, `ArborApp.swift` and `AppInfo.swift` read in full. One request at a time with generation checks; stale previews cannot be applied; apply only from the visible preview; undo by the shown run's id; `shutdown()` waits for apply and undo before releasing folder access; `apply()` can only throw before any change, so the "failed" sheet never hides a partial run; release builds always use the live engine (the mock and `ARBOR_SUPPORT_DIR` exist only under DEBUG).
 
 ### Suspected, routed to mythos (durability lane)
 

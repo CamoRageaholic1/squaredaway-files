@@ -23,10 +23,8 @@ enum TreeSort: String { case name, size, date }
     func setHighlights(_ plan: Plan?) {}
     func refresh() {}
 }
-struct RuleDraft {
-    var rule: Rule
-    static func blank() -> RuleDraft { RuleDraft(rule: Rule(name: "probe", conditions: [.isKind(.file)], action: .moveToTrash)) }
-}
+// The real Sources/Arbor/Model/RuleDrafts.swift is compiled in (run_app_model.sh), so the rule
+// editor's draft-to-rule conversion is tested as shipped.
 @MainActor enum EngineFactory {
     static var service = ModelProbeEngine()
     struct Made {
@@ -65,8 +63,13 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         applyCalls += 1
         return try await withCheckedThrowingContinuation { applyWaiters.append($0) }
     }
-    func lastRun() async throws -> OperationRun? { try await withCheckedThrowingContinuation { lookupWaiters.append($0) } }
-    func recentRuns(limit: Int) async throws -> [OperationRun] { [] }
+    /// How often the app asked the journal about past runs (lastRun or recentRuns).
+    var journalReads = 0
+    func lastRun() async throws -> OperationRun? {
+        journalReads += 1
+        return try await withCheckedThrowingContinuation { lookupWaiters.append($0) }
+    }
+    func recentRuns(limit: Int) async throws -> [OperationRun] { journalReads += 1; return [] }
     func undo(_ run: OperationRun) async throws -> UndoReport {
         undoCalls += 1
         return try await withCheckedThrowingContinuation { undoWaiters.append($0) }
@@ -106,6 +109,35 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
     }
     private func preview(_ model: AppModel) {
         model.planSession = PlanSession(title: "Probe", scope: "fixture", plan: ModelProbeEngine.plan())
+    }
+
+    /// AS-021: a run cut short by Quit, a crash or power loss can only be reported if launch asks the
+    /// journal about the last run (which is also what makes the engine settle interrupted work).
+    @Test func launchReadsTheLastRun() async throws {
+        let (model, service) = fixture()
+        let launch = Task { await model.start() }
+        let deadline = Date().addingTimeInterval(1)
+        while await service.journalReads == 0 && Date() < deadline { try await Task.sleep(nanoseconds: 1_000_000) }
+        #expect(await service.journalReads > 0, "launch never asked the journal about the last run")
+        await service.drain()
+        await launch.value
+    }
+
+    /// AS-022: opening a rule in the editor and saving it unchanged must not change what it matches.
+    @Test(arguments: [Condition.nameContains("invoice"), .nameContains(" copy"), .nameContains("copy "),
+                      .nameGlob(" draft*"), .hasTag("Work")])
+    func uneditedConditionSurvivesTheEditorExactly(condition: Condition) {
+        #expect(ConditionDraft(condition).condition == condition)
+    }
+
+    /// AS-023: a number too large to be a size or a day count must be refused by validation, because
+    /// converting it traps. This checks validation only and never performs the conversion.
+    @Test(arguments: [ConditionDraft.Kind.sizeAtLeast, .sizeAtMost, .olderThan, .newerThan])
+    func absurdNumbersAreRefusedBeforeConversion(kind: ConditionDraft.Kind) {
+        var draft = ConditionDraft(kind: kind)
+        draft.number = 1e30
+        draft.unit = .gb
+        #expect(draft.validationError != nil, "\(kind.rawValue) accepts 1e30; saving it would crash the app")
     }
 
     @Test func applyRequiresVisiblePreview() async throws {
