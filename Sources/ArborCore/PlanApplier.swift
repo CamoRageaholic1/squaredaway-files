@@ -103,6 +103,7 @@ public struct PlanApplier: PlanApplying {
             switch item.op {
             case .move(let from, let to), .rename(let from, let to):
                 var mover = Mover(gate: gate)
+                mover.tempTag = "\(runID.uuidString.prefix(8))-\(entry.id.uuidString.prefix(8))"
                 mover.onCreatedFolder = { path, id in try await log.recordCreatedFolder(run: runID, path: path, identity: id) }
                 mover.onStart = { temp, cross in
                     try await log.markStarted(entry.id, original: source.identity, tempPath: temp, crossVolume: cross)

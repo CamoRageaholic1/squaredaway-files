@@ -113,15 +113,35 @@ enum FileOps {
         return resulting?.path
     }
 
-    /// Cross-volume copy that is only trusted after it was compared, byte for byte, with the original.
+    /// Cross-volume copy (SR-C5): copyfile with EXCL and NOFOLLOW into a new hidden name, every copied
+    /// file flushed to the device with F_FULLFSYNC, then compared with the original (type, size, bytes,
+    /// extended attributes, link text). Only a copy that is on the disk and identical is trusted.
     static func copyVerified(from source: String, to destination: String) throws {
-        try FileManager.default.copyItem(atPath: source, toPath: destination)
+        var st = stat()
+        guard lstat(source, &st) == 0 else { throw Failure("\(source) is gone.") }
+        var flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_EXCL | COPYFILE_NOFOLLOW)
+        if st.st_mode & S_IFMT == S_IFDIR { flags |= copyfile_flags_t(COPYFILE_RECURSIVE) }
+        guard copyfile(source, destination, nil, flags) == 0 else { throw Failure("Copying \(source) failed: \(errnoText()).") }
+        try flushTree(destination)
         guard try sameTree(source, destination) else { throw Failure("The copy of \(source) does not match the original.") }
+    }
+
+    /// F_FULLFSYNC on every regular file and folder of the copy: fsync alone leaves data in the drive cache.
+    private static func flushTree(_ root: String) throws {
+        try FTSWalk.run(root) { _, entry, info, _ in
+            guard info == FTS_F || info == FTS_DP, let p = entry.pointee.fts_path else { return }
+            let fd = open(p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else { throw Failure("The copy could not be flushed: \(errnoText()).") }
+            defer { close(fd) }
+            guard fcntl(fd, F_FULLFSYNC) == 0 else { throw Failure("The copy could not be flushed to the disk: \(errnoText()).") }
+        }
     }
 
     private static func sameTree(_ a: String, _ b: String) throws -> Bool {
         var sa = stat(), sb = stat()
         guard lstat(a, &sa) == 0, lstat(b, &sb) == 0, sa.st_mode & S_IFMT == sb.st_mode & S_IFMT else { return false }
+        let copied = xattrs(b)
+        guard xattrs(a).allSatisfy({ key, value in copied[key] == value }) else { return false }
         switch sa.st_mode & S_IFMT {
         case S_IFLNK:
             return (try? FileManager.default.destinationOfSymbolicLink(atPath: a)) ==
@@ -138,8 +158,28 @@ enum FileOps {
             }
             return true
         default:
-            return true
+            return false   // pipes, devices and sockets are never copied (SR-C7)
         }
+    }
+
+    /// Extended attributes by name, without following links. The copy may gain system attributes, so
+    /// only the original's are compared; com.apple.provenance is per-file system state, not user data.
+    private static func xattrs(_ path: String) -> [String: Data] {
+        let size = listxattr(path, nil, 0, XATTR_NOFOLLOW)
+        guard size > 0 else { return [:] }
+        var names = [CChar](repeating: 0, count: size)
+        guard listxattr(path, &names, size, XATTR_NOFOLLOW) == size else { return [:] }
+        var result: [String: Data] = [:]
+        for name in String(decoding: names.map { UInt8(bitPattern: $0) }, as: UTF8.self).split(separator: "\0") {
+            let key = String(name)
+            if key == "com.apple.provenance" { continue }
+            let n = getxattr(path, key, nil, 0, 0, XATTR_NOFOLLOW)
+            guard n >= 0 else { continue }
+            var data = Data(count: n)
+            _ = data.withUnsafeMutableBytes { getxattr(path, key, $0.baseAddress, n, 0, XATTR_NOFOLLOW) }
+            result[key] = data
+        }
+        return result
     }
 
     private static func sameBytes(_ a: String, _ b: String) throws -> Bool {
@@ -161,6 +201,8 @@ extension FileIdentity {
 /// the rename and reports each stage to the log through the hooks before it happens.
 struct Mover {
     let gate: SafetyGate
+    /// Identifies the run and entry in temporary names, so recovery can recognize them.
+    var tempTag: String = String(UUID().uuidString.prefix(8))
     var onCreatedFolder: (String, FileIdentity) async throws -> Void = { _, _ in }
     var onStart: (_ tempPath: String?, _ crossVolume: Bool) async throws -> Void = { _, _ in }
     var onCopied: (_ copyInode: UInt64) async throws -> Void = { _ in }
@@ -207,7 +249,7 @@ struct Mover {
             if Paths.sameBytes(srcReal, dstReal) { return nil }
             guard let srcFolder else { throw FileOps.Failure("\(to) already exists; Arbor never overwrites.") }
             // Same file under another case or normalization: two steps through a temporary name.
-            let temp = ".arbor-rename-\(UUID().uuidString.prefix(8))"
+            let temp = ".arbor-case-\(tempTag)"
             try await onStart(Paths.join(srcFolder.realPath, temp), false)
             try FileOps.renameExclusive(srcFolder, srcName, srcFolder, temp)
             do { try FileOps.renameExclusive(srcFolder, temp, dstFolder, dstName) }
@@ -222,7 +264,7 @@ struct Mover {
         }
 
         // Another volume: copy under a hidden name, verify, give it its name, then Trash the original.
-        let temp = ".arbor-copy-\(UUID().uuidString.prefix(8))"
+        let temp = ".arbor-partial-\(tempTag)"
         let tempReal = Paths.join(dstFolder.realPath, temp)
         try await onStart(tempReal, true)
         do { try FileOps.copyVerified(from: srcReal, to: tempReal) }

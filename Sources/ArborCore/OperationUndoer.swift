@@ -111,11 +111,11 @@ public struct OperationUndoer: OperationUndoing {
         guard let original = entry.original else { throw Skip("The record has no identity for the original.") }
         if let trashed = entry.sourceTrashPath, let t = FileIdentity.of(Paths.standardized(trashed)), t.isSameItem(original) {
             try await mover.move(from: trashed, to: entry.fromPath, expected: t, checkSource: false)
-            trashCopyIfOurs(entry)
+            try trashCopyIfOurs(entry)
             return
         }
         if let here = FileIdentity.of(Paths.standardized(entry.fromPath)), here.isSameItem(original) {
-            trashCopyIfOurs(entry)   // the original never left; only the copy goes
+            try trashCopyIfOurs(entry)   // the original never left; only the copy goes
             return
         }
         guard let toPath = entry.toPath else { throw Skip("The record has no destination.") }
@@ -123,11 +123,14 @@ public struct OperationUndoer: OperationUndoing {
         try await mover.move(from: toPath, to: entry.fromPath, expected: copy, checkSource: false)
     }
 
-    private func trashCopyIfOurs(_ entry: OperationLog.Entry) {
+    /// The verified copy goes to the Trash. If that fails the entry stays undoable (the original is
+    /// already back), so the failure is reported and a later undo finishes the cleanup.
+    private func trashCopyIfOurs(_ entry: OperationLog.Entry) throws {
         guard let toPath = entry.toPath, let copy = entry.resultIdentity,
               let now = FileSnapshot.of(Paths.standardized(toPath)), now.device == copy.device, now.fileID == copy.fileID
         else { return }
-        _ = try? FileOps.trash(Paths.standardized(toPath))
+        do { _ = try FileOps.trash(Paths.canonicalItem(toPath)) }
+        catch { throw Skip("The original is back, but the copy at \(toPath) could not be moved to the Trash (\(error.localizedDescription)). Undo again to finish.") }
     }
 
     /// The object at `path` must be the one the run left there.
