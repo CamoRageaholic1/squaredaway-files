@@ -33,6 +33,7 @@ run the soak, then the owner's trial.
 | SEC-044 | Root escape: a `..` hidden behind a combining mark is honored by the kernel, unseen by the engine | **High** | opus (+ sonnet) | **open**, confirmed at d5bac42 (new in pass 2) |
 | SEC-040 | "Inside" checks are grapheme-based: names starting with a combining mark defeat them | Medium | opus | **open**, confirmed (new in pass 2) |
 | SEC-041 | Regex budget is wall-clock: a busy machine refuses a harmless preview | Low | opus | open, observed (new) |
+| SEC-045 | The operation log grows without bound (never pruned or checkpointed on purpose) | Low | opus | open, measured (new) |
 | SEC-042 | Trash is detect-after, not prevent: a parent swapped in the last microseconds trashes the wrong item | Low | owner | residual, needs written acceptance |
 | SEC-043 | Tagging a hard-linked file also tags its other names outside the root | Info | owner | residual, needs written acceptance |
 | SEC-008 | Folder summary trapped on Int64 overflow (sparse files) | High | opus | **fixed** fb3832c, retested |
@@ -141,6 +142,16 @@ same 1,000 names were planned until the 2 s budget in a quiet run (refused at 2.
   matching steps, so a limit on callbacks per match and per plan is deterministic. Or use thread CPU time
   (`clock_gettime(CLOCK_THREAD_CPUTIME_ID)`). **Check:** `regexTotalTimeIsBoundedAcrossManyNames` prints the timing.
 
+### SEC-045 The operation log grows without bound — Low (measured)
+Nothing in `Sources/ArborCore` deletes old runs, checkpoints the WAL on purpose or caps its size (no `DELETE FROM`,
+`VACUUM`, `wal_checkpoint` or `journal_size_limit` anywhere). Measured in the soak: 25 MB in the support folder after
+two runs of 20,000 items each (about 600 bytes per item per run, WAL included). In the same soak the second undo
+took twice as long as the first (38 s, then 79 s) and resident memory rose from 189 MB to 273 MB; two cycles cannot
+tell warm-up from a trend, so a four-cycle run is the next check. Impact is disk use and slowdown over months, not
+safety. **Fix:** keep the last N runs or N days (undo only ever needs recent ones), delete older runs in one
+transaction at engine start, set `PRAGMA journal_size_limit`, and run `PRAGMA wal_checkpoint(TRUNCATE)` after each
+finished run. **Check:** `SoakTests.repeatedCyclesStayFlat` (prints sizes and timings), `logGrowthIsMeasured`.
+
 ### SEC-042 Trash is detect-after — Low (residual, needs the owner's acceptance)
 `FileManager.trashItem` only takes a path. The engine opens the parent folder without following links, checks the
 item's identity, trashes by canonical path, then checks that what landed in the Trash is the same item, and marks the
@@ -228,8 +239,9 @@ All retests ran inside the write jail against committed code (commit in the Stat
 - **Soak at 100,000 files**: not run. Measured so far at 20,000 files in one flat folder (engine `9e290eb`, before
   Opus's performance commit 38cafdc): first level listed in 0.75 s; plan 279 s (the quadratic conflict pass that
   38cafdc replaces); apply 66.7 s (3.3 ms per file, each with fully flushed journal commits); undo 38.4 s; all
-  20,000 restored; 7 open descriptors and 189 MB resident after the cycle. Flatness across cycles and the
-  100,000-file run are still owed, against the engine after 38cafdc.
+  20,000 restored; 7 open descriptors and 189 MB resident after the cycle. Second cycle: plan 284 s, apply 79.5 s,
+  undo 79.3 s, all restored, still 7 descriptors, 273 MB. Descriptors are flat; time and memory are not yet shown to
+  be (see SEC-045). A four-cycle run on the engine after 38cafdc and the 100,000-file run are still owed.
 - **A true mid-copy unmount**: in `destinationUnmountedMidCopyNeverLosesSource` the 256 MB move finished before the
   forced detach took effect on this Mac, so the test verified the completed-move outcome. The SIGKILL test covers an
   interrupted copy; a volume that disappears during the copy itself has not been observed.
