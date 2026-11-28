@@ -1,10 +1,10 @@
 name: Feature request
-description: Suggest a change to Arbor.
+description: Suggest a change to SquaredAway.
 body:
   - type: markdown
     attributes:
       value: |
-        Say what you want Arbor to do. Watch folders, a duplicate finder, and a disk usage view are already planned and not in this release.
+        Say what you want SquaredAway to do. Watch folders, a duplicate finder, and a disk usage view are already planned and not in this release.
 
   - type: textarea
     id: problem

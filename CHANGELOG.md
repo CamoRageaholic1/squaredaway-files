@@ -8,5 +8,6 @@ Watch folders, a duplicate finder, and a disk usage view are not in this release
 
 ### Added
 
+- The product name is SquaredAway. Internal module names still use the working name.
 - Documentation for building, rules, privacy, permissions, keyboard shortcuts, and contributing.
 - GitHub issue forms, a pull request safety checklist, and a security policy.

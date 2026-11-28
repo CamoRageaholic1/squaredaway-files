@@ -1,8 +1,8 @@
 # Rules
 
-A rule describes one change. Arbor does not run it when you save it. You preview the run, then you apply. The preview lists every item the run would touch. Apply skips anything the preview marked as blocked.
+A rule describes one change. SquaredAway does not run it when you save it. You preview the run, then you apply. The preview lists every item the run would touch. Apply skips anything the preview marked as blocked.
 
-Rules live in a rule set. The set is an ordered list. For each item, Arbor walks that list and uses the first enabled rule that matches. Later rules do not see that item.
+Rules live in a rule set. The set is an ordered list. For each item, SquaredAway walks that list and uses the first enabled rule that matches. Later rules do not see that item.
 
 A rule has a match mode:
 
@@ -39,7 +39,7 @@ Each rule has one action.
 | `move` | Move the item into a folder. An absolute path is used as written. A relative path is resolved from the root that item belongs to. |
 | `rename` | Rename the item in place, using a template. The item stays in the same folder. A template that points somewhere else is blocked. |
 | `addTag` | Add a Finder tag. This does not remove tags the item already has. |
-| `moveToTrash` | Move the item to the Trash. Arbor has no action that deletes outright. |
+| `moveToTrash` | Move the item to the Trash. SquaredAway has no action that deletes outright. |
 
 The contract does not say whether a missing destination folder is created.
 
@@ -53,24 +53,24 @@ The contract does not say whether a missing destination folder is created.
 
 ## What the preview will refuse
 
-A blocked item is shown and then skipped. Arbor does not overwrite.
+A blocked item is shown and then skipped. SquaredAway does not overwrite.
 
 - The destination already exists.
 - A folder would be moved into itself.
 - The destination is outside a folder you granted.
 - The path is protected. These paths cannot be a source or a destination: `/`, `/System`, `/Library`, `/Applications`, `/usr`, `/bin`, `/private`, your home folder itself, and `~/Library`.
-- The item is an iCloud file that is not downloaded. Arbor does not read it, because reading it starts a download.
+- The item is an iCloud file that is not downloaded. SquaredAway does not read it, because reading it starts a download.
 - The source is gone.
 
 These are warnings. They do not block the item:
 
-- The rename changes only letter case. Arbor renames in two steps, through a temporary name, because the disk may treat the two names as the same.
-- The move goes to another volume. Arbor copies, checks the copy, then moves the original to the Trash. It does not delete the original. The copy can be slow and can fail partway. A move on the same volume is a normal move, and Finder tags and comments stay with the file.
+- The rename changes only letter case. SquaredAway renames in two steps, through a temporary name, because the disk may treat the two names as the same.
+- The move goes to another volume. SquaredAway copies, checks the copy, then moves the original to the Trash. It does not delete the original. The copy can be slow and can fail partway. A move on the same volume is a normal move, and Finder tags and comments stay with the file.
 - The action would not change the item.
 
 Two items that would land on the same path are a conflict. The planner blocks that collision. It does not pick a winner by overwriting.
 
-Packages are one item. A rule can match the package. It cannot see the files inside it. A symlink is the link itself. Arbor does not follow it.
+Packages are one item. A rule can match the package. It cannot see the files inside it. A symlink is the link itself. SquaredAway does not follow it.
 
 ## Worked examples
 

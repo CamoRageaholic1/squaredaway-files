@@ -1,8 +1,8 @@
-# Arbor
+# SquaredAway
 
-Arbor is an open source macOS app that shows your folders as a file tree. You write rules that move, rename, tag, or trash files, and Arbor lists every change before it writes anything.
+SquaredAway is an open source macOS app that shows your folders as a file tree. You write rules that move, rename, tag, or trash files, and SquaredAway lists every change before it writes anything.
 
-Arbor stays on this Mac. It previews every change before applying it. You can undo the last run. The only removal is the Trash. There is no telemetry and no network use.
+SquaredAway stays on this Mac. It previews every change before applying it. You can undo the last run. The only removal is the Trash. There is no telemetry and no network use.
 
 ## In this release
 
@@ -25,7 +25,7 @@ This release is milestones 1 to 3. The app in this checkout runs that flow on an
 
 ## Build
 
-Arbor needs macOS 14 or later.
+SquaredAway needs macOS 14 or later.
 
 With Xcode, SwiftPM works:
 
@@ -52,16 +52,16 @@ With the Command Line Tools:
 ```sh
 ./scripts/build.sh
 ./scripts/bundle.sh
-open .build/local/Arbor.app
+open .build/local/SquaredAway.app
 ```
 
-`./scripts/bundle.sh --build` runs the build first. The bundle identifier is `dev.camozeroday.arbor`. The script signs the app ad hoc so it can launch on this Mac. You can also run the bare executable at `.build/local/Arbor`. After `swift build`, that executable is `.build/debug/Arbor`.
+`./scripts/bundle.sh --build` runs the build first. The bundle identifier is `dev.camozeroday.squaredaway`. The script signs the app ad hoc so it can launch on this Mac. The built executable is still `.build/local/Arbor` (and `.build/debug/Arbor` after `swift build`). The bundle names that binary `SquaredAway` inside `SquaredAway.app`.
 
 This checkout still applies changes through an in-memory engine. Browsing a real folder does not write it. Apply skips real files. Export writes only the JSON file you choose, and it will not replace a file that is already there.
 
 ## Permissions
 
-You normally grant Arbor a folder by picking it in the open panel. macOS may also ask to read Desktop, Documents, Downloads, or iCloud Drive. Full Disk Access is the wider grant, for when those prompts are not enough. Arbor still only organizes folders you added, and it refuses protected system paths.
+You normally grant SquaredAway a folder by picking it in the open panel. macOS may also ask to read Desktop, Documents, Downloads, or iCloud Drive. Full Disk Access is the wider grant, for when those prompts are not enough. SquaredAway still only organizes folders you added, and it refuses protected system paths.
 
 Details are in [docs/PERMISSIONS.md](docs/PERMISSIONS.md).
 
@@ -77,7 +77,7 @@ Details are in [docs/PERMISSIONS.md](docs/PERMISSIONS.md).
 
 ## License
 
-Arbor is released under the MIT license. See [LICENSE](LICENSE). The maker's mark is not covered by that license. See [ATTRIBUTION.md](ATTRIBUTION.md).
+SquaredAway is released under the MIT license. See [LICENSE](LICENSE). The maker's mark is not covered by that license. See [ATTRIBUTION.md](ATTRIBUTION.md).
 
 <p align="center">
   <img src="assets/attribution/CamoZeroDay_Makers_Mark_Dark.png" alt="Engineered by CamoZeroDay. Engineered with intent." width="420">

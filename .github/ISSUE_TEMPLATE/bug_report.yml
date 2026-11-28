@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Describe what Arbor did. If a file moved or went to the Trash, include the paths you are willing to share. Do not paste file contents or secrets.
+        Describe what SquaredAway did. If a file moved or went to the Trash, include the paths you are willing to share. Do not paste file contents or secrets.
 
   - type: textarea
     id: what-happened
@@ -34,7 +34,7 @@ body:
   - type: input
     id: build
     attributes:
-      label: Arbor build
+      label: SquaredAway build
       description: The git commit you built, or the path of the binary you ran. This project has no release version number yet.
     validations:
       required: true
