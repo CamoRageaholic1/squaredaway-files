@@ -16,7 +16,7 @@ These are the words SquaredAway Files and the docs use for this checkout. Each s
 
 **Run.** One apply, or the undo of one apply. Undo Last Run looks for the newest run that still has a completed change, then the next one among the 25 most recent.
 
-**Undo.** Undo Last Run asks first and lists what it will restore. When every listed change comes back, the sheet says "Everything Was Restored". If that undo also moved empty folders the run had created, the same sheet says "Also moved one empty folder to the Trash:" or "Also moved N empty folders to the Trash:" and lists those paths. That line can sit above "Everything Was Restored" or above "Nothing Was Changed". The folders are not deleted.
+**Undo.** Undo Last Run asks first. The sheet checks what can be put back, then lists those changes. When some cannot be put back right now, it says how many can and how many cannot. When every listed change comes back, the sheet says "Everything Was Restored". If that undo also moved empty folders the run had created, the same sheet says "Also moved one empty folder to the Trash:" or "Also moved N empty folders to the Trash:" and lists those paths. That line can sit above "Everything Was Restored" or above "Nothing Was Changed". The folders are not deleted.
 
 **Needs recovery.** The result title when the app could not prove the state of some items and stopped. The sheet says to check the items marked "Needs recovery" in Finder. The run stays in the log.
 
