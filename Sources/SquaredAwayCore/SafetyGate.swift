@@ -151,7 +151,7 @@ struct SafetyGate: Sendable {
             if item.isSpecial { v.refusal = "Special files (pipes, devices, sockets) are not copied to another disk." }
         }
         // AS-048/X4: the same refusal in the preview and at apply, for the volume the item is on and the one it goes to.
-        if v.refusal == nil, let refusal = FileOps.uncheckableVolume(atPath: sourceCanonical) ?? FileOps.uncheckableVolume(atPath: folderCanonical) {
+        if v.refusal == nil, let refusal = Self.uncheckableVolume(of: from) ?? FileOps.uncheckableVolume(atPath: folderCanonical) {   // X5: the source's folder
             v.refusal = refusal
         }
         return v

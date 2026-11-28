@@ -53,17 +53,21 @@ enum FileOps {
         return capabilities(fgetattrlist, fd, volume)
     }
 
-    /// The same for a path: the nearest existing item at or above it decides (a folder still to be made would be
-    /// made on that volume).
+    /// The same for a FOLDER's path: the nearest existing folder at or above it decides (a folder still to be made
+    /// would be made on that volume). X5: callers pass the folder an item is in, never the item, and only a folder
+    /// is ever opened here (O_DIRECTORY): an item (an iCloud placeholder, a device, a pipe) is never opened by a
+    /// preview or a preflight; anything else is asked by path without following and without opening it.
     static func uncheckableVolume(atPath path: String) -> String? {
         var p = Paths.standardized(path), volume = statfs()
         while statfs(p, &volume) != 0 {
             guard p != "/", !p.isEmpty else { return volumeRefusal(nil) }
             p = Paths.parent(p)
         }
-        let fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_SYMLINK)
+        let fd = open(p, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else {
-            return p.withCString { cPath in capabilities({ _, list, buffer, size, options in getattrlist(cPath, list, buffer, size, options) }, -1, volume) }
+            return p.withCString { cPath in
+                capabilities({ _, list, buffer, size, _ in getattrlist(cPath, list, buffer, size, UInt32(FSOPT_NOFOLLOW)) }, -1, volume)
+            }
         }
         defer { close(fd) }
         var now = statfs()
@@ -703,7 +707,7 @@ struct Mover {
         let from = Paths.standardized(from), to = Paths.standardized(to)
         let source = try checkedSource(from, expected: expected, rule: rule)
         let (parentReal, parent, device, existingReal) = try FileOps.resolveFolder(Paths.parent(to), gate: gate)
-        if let refusal = FileOps.uncheckableVolume(atPath: source.real) ?? FileOps.uncheckableVolume(atPath: existingReal) {
+        if let refusal = FileOps.uncheckableVolume(atPath: Paths.parent(source.real)) ?? FileOps.uncheckableVolume(atPath: existingReal) {   // X5: the item's folder
             throw FileOps.Failure(refusal)
         }
         let dstName = Paths.lastComponent(to)
@@ -767,7 +771,7 @@ struct Mover {
 
         // AS-048/X4: a volume the engine cannot check, where the item is or where it goes, is refused before
         // anything is made or changed (no destination folder, no copy folder).
-        if let refusal = srcFolder.map({ FileOps.uncheckableVolume(fd: $0.fd) }) ?? FileOps.uncheckableVolume(atPath: srcReal) {
+        if let refusal = srcFolder.map({ FileOps.uncheckableVolume(fd: $0.fd) }) ?? FileOps.uncheckableVolume(atPath: Paths.parent(srcReal)) {   // X5
             throw FileOps.Failure(refusal)
         }
         let (nearest, _) = try FileOps.nearestExistingFolder(Paths.parent(to))

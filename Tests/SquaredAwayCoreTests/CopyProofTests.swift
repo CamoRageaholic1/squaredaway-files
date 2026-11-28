@@ -196,6 +196,9 @@ import Testing
         defer { d.remove() }
         #expect(FileOps.uncheckableVolume(atPath: d.path) == nil)
         #expect(FileOps.uncheckableVolume(atPath: d.p("not/made/yet")) == nil, "the nearest existing folder decides")
+        // X5: what is not a folder is asked by path, never opened (a pipe here would wait for a writer if it were).
+        #expect(mkfifo(d.p("pipe"), 0o600) == 0)
+        #expect(FileOps.uncheckableVolume(atPath: d.p("pipe")) == nil)
     }
 
     // MARK: AC9: the link's copy, on the descriptors whose identity is returned
