@@ -93,6 +93,17 @@ the move is journaled, and a sandboxed build would be stopped by the kernel sand
   this alone stops all three proofs; (3) add `RENAME_RESOLVE_BENEATH` / `O_RESOLVE_BENEATH` as a kernel backstop
   where the running macOS accepts them (present in this SDK; check macOS 14; `mkdirat` has no such flag).
   Requirements: SR-B1 amended, SR-B5 added.
+- **Every Character-based separator or prefix test at 9d2a423** (so the fix is complete in one pass):
+  - Decides safety, must change: `Paths.swift:17,26,31,37,63,92-93`; `SafetyGate.swift:30` (`spelled.split(separator: "/")`);
+    `ProtectedPaths.swift:91-92` and `RulePlanner.swift:135` (new in 38cafdc: `hasPrefix`, `lastIndex(of: "/")`);
+    `Template.swift:29` (rename template slash check), `:131` (`NameRules.validNewName`), `:139` (`validFolder`);
+    `RulePlanner.swift:115-116` (absolute and `~/` detection).
+  - Wrong but harmless today, fix for consistency: `Template.swift:31,133` (the "would hide the file" rule misses
+    `.` + combining mark, so a rule can produce a hidden name), `IgnoreList.swift:20`, `ItemInfo.swift:92,113`,
+    `RuleValidator.swift:109,157`.
+  - App (sonnet): `Model/AppModel.swift:435` (inline rename accepts `../<mark>x`, the user-typed path to proof (a)),
+    `Model/RuleDrafts.swift:158`, `Tree/TreeController.swift:233-234,350` (UI only).
+  - Not affected: NUL checks (`contains("\u{0}")`): a control character never fuses with its neighbors.
 
 ### SEC-040 "Inside" checks are grapheme-based — Medium (confirmed)
 Medium: the single function behind every "is this path inside that folder" decision gives the wrong answer for a
