@@ -202,7 +202,7 @@ private func targets(_ p: Plan) -> [String] { p.items.compactMap { $0.op.destina
         #expect(one.items.map(\.op) == two.items.map(\.op) && one.items.map(\.issues) == two.items.map(\.issues))
         let snapshot = try #require(one.items.first?.expectedSource)
         #expect(snapshot.kind == .file && snapshot.size == 1 && snapshot.fileID == FileIdentity.of(d.p("a.txt"))?.inode)
-        #expect(registry.consume(one.id)?.items.map(\.op) == one.items.map(\.op))
+        #expect(registry.consume(one.id)?.seals.count == one.items.count)
         #expect(registry.consume(one.id) == nil)              // single use
         #expect(registry.consume(UUID()) == nil)              // unknown
     }
@@ -230,5 +230,27 @@ private func targets(_ p: Plan) -> [String] { p.items.compactMap { $0.op.destina
         let long = try await planner.plan(manual: [.rename(from: d.at("a"), to: d.at(String(repeating: "n", count: 300)))], roots: [d.url])
         #expect(long.items.count == 1 && long.items[0].isBlocked)
         #expect(long.items[0].issues.contains { if case .cannotApply = $0 { return true } else { return false } })
+    }
+
+    @Test func registryKeepsFingerprintsWithinBoundsAndNeverTheNewest() {
+        func plan(_ n: Int, created: Date = Date()) -> Plan {
+            Plan(createdAt: created, roots: [], items: (0..<n).map { i in
+                PlanItem(ruleID: UUID(), ruleName: "r", op: .trash(url: URL(fileURLWithPath: "/tmp/x\(i)")))
+            })
+        }
+        let registry = PlanRegistry(capacity: 8, maximumItems: 1_000)
+        var ids: [UUID] = []
+        for _ in 0..<20 { let p = plan(300); ids.append(p.id); registry.register(p, name: "p") }
+        #expect(registry.storedItemCount <= 1_000)
+        #expect(registry.consume(ids.last!) != nil)          // the newest (the one on screen) is kept
+        #expect(registry.consume(ids.first!) == nil)         // abandoned old ones are gone
+        let huge = plan(5_000)                                // bigger than the whole budget: still accepted alone
+        registry.register(huge, name: "huge")
+        #expect(registry.consume(huge.id)?.seals.count == 5_000)
+
+        let expired = plan(10, created: Date().addingTimeInterval(-25 * 3600))
+        registry.register(expired, name: "old")
+        registry.register(plan(10), name: "new")             // registering sweeps what is past 24 h
+        #expect(registry.consume(expired.id) == nil)
     }
 }

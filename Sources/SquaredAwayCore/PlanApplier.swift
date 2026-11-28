@@ -89,16 +89,18 @@ public struct PlanApplier: PlanApplying {
     /// some out (the user unticked them) is fine; anything added, edited or repeated rejects the whole
     /// plan. Issued order is apply order.
     static func authorizedItems(_ plan: Plan, issued: PlanRegistry.Issued) throws -> [PlanItem] {
-        let byID = Dictionary(issued.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var seen = Set<UUID>()
+        var ordered: [(Int, PlanItem)] = []
+        ordered.reserveCapacity(plan.items.count)
         for item in plan.items {
-            guard let original = byID[item.id], original.op == item.op, original.ruleID == item.ruleID,
-                  original.issues == item.issues, original.expectedSource == item.expectedSource,
+            guard let seal = issued.seals[item.id], seal.matches(PlanSeal(item, position: 0)),
                   seen.insert(item.id).inserted else {
                 throw SquaredAwayError.invalidPlan(reason: "it was changed after the preview.")
             }
+            ordered.append((seal.position, item))
         }
-        return issued.items.filter { seen.contains($0.id) }
+        // Verified identical to what was issued, so these are the issued items, in issued order.
+        return ordered.sorted { $0.0 < $1.0 }.map(\.1)
     }
 
     /// Runs one item. Per-item problems are recorded on the entry; only a log failure throws.

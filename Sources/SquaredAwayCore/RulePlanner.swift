@@ -217,36 +217,63 @@ extension PlanItem.Op {
     }
 }
 
-/// Every preview this engine issued, exactly as issued: operations, source snapshots and blockers.
-/// Apply accepts a plan only if its id is here, and consumes the entry, so a preview is used once
-/// (also when that apply fails or is cancelled). A new engine instance starts empty: it needs a new preview.
+/// Every preview this engine issued, as a fingerprint per item (SEC-049: never the items themselves).
+/// Apply accepts a plan only if its id is here and every item it hands over matches a fingerprint, and
+/// consumes the entry, so a preview is used once (also when that apply fails or is cancelled). Entries
+/// older than 24 hours are dropped, and the total kept is bounded, so previews that are never applied
+/// (the app re-plans on every activation) cannot pile up. A new engine instance starts empty.
 final class PlanRegistry: @unchecked Sendable {
     struct Issued {
         var name: String
         var createdAt: Date
-        var items: [PlanItem]
+        var seals: [UUID: PlanSeal]
     }
 
     static let maximumAge: TimeInterval = 24 * 3600
     private let lock = NSLock()
     private var issued: [UUID: Issued] = [:]
     private var order: [UUID] = []
-    // The app re-plans in the background on every activation to spot stale previews; the preview on screen
-    // must not be evicted by those (O9). Entries are small (ops, snapshots).
-    private let capacity = 4_096
+    private var storedItems = 0
+    /// Previews waiting to be applied. The newest is never evicted, so the preview on screen stays valid (O9).
+    private let capacity: Int
+    /// Fingerprints kept across all waiting previews: about 100 bytes each, so about 40 MB at the default
+    /// (four waiting 100,000-file previews).
+    private let maximumItems: Int
+
+    init(capacity: Int = 4_096, maximumItems: Int = 400_000) {
+        self.capacity = capacity
+        self.maximumItems = maximumItems
+    }
 
     func register(_ plan: Plan, name: String) {
+        var seals: [UUID: PlanSeal] = [:]
+        seals.reserveCapacity(plan.items.count)
+        for (i, item) in plan.items.enumerated() { seals[item.id] = PlanSeal(item, position: i) }
         lock.lock(); defer { lock.unlock() }
-        issued[plan.id] = Issued(name: name, createdAt: plan.createdAt, items: plan.items)
+        let now = Date()
+        while let oldest = order.first, let entry = issued[oldest], now.timeIntervalSince(entry.createdAt) > Self.maximumAge {
+            drop(oldest)
+        }
+        issued[plan.id] = Issued(name: name, createdAt: plan.createdAt, seals: seals)
         order.append(plan.id)
-        while order.count > capacity { issued[order.removeFirst()] = nil }
+        storedItems += seals.count
+        while order.count > 1, order.count > capacity || storedItems > maximumItems { drop(order[0]) }
     }
 
     /// Removes and returns the issued plan, or nil if it is unknown, already used or expired.
     func consume(_ id: UUID) -> Issued? {
         lock.lock(); defer { lock.unlock() }
-        guard let entry = issued.removeValue(forKey: id) else { return nil }
-        order.removeAll { $0 == id }
+        guard let entry = issued[id] else { return nil }
+        drop(id)
         return Date().timeIntervalSince(entry.createdAt) <= Self.maximumAge ? entry : nil
+    }
+
+    /// Fingerprints currently kept (tests and diagnostics).
+    var storedItemCount: Int { lock.lock(); defer { lock.unlock() }; return storedItems }
+
+    private func drop(_ id: UUID) {
+        guard let entry = issued.removeValue(forKey: id) else { return }
+        storedItems -= entry.seals.count
+        order.removeAll { $0 == id }
     }
 }
