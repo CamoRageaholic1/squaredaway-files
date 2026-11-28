@@ -47,19 +47,17 @@ The executable is `.build/local/Arbor`.
 
 ## Run
 
-Run the executable the build wrote:
+With the Command Line Tools:
 
 ```sh
-.build/local/Arbor
+./scripts/build.sh
+./scripts/bundle.sh
+open .build/local/Arbor.app
 ```
 
-or, after `swift build`:
+`./scripts/bundle.sh --build` runs the build first. The bundle identifier is `dev.camozeroday.arbor`. The script signs the app ad hoc so it can launch on this Mac. You can also run the bare executable at `.build/local/Arbor`. After `swift build`, that executable is `.build/debug/Arbor`.
 
-```sh
-.build/debug/Arbor
-```
-
-Packaging a double-clickable `Arbor.app` is `scripts/bundle.sh`, with bundle identifier `dev.camozeroday.arbor`. Until that script is in the tree, run the executable above.
+This checkout still applies changes through an in-memory engine. Browsing a real folder does not write it. Apply skips real files. Export writes only the JSON file you choose, and it will not replace a file that is already there.
 
 ## Permissions
 
