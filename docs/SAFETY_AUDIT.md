@@ -2,7 +2,9 @@
 
 ## Current verdict
 
-**TEN OPEN FINDINGS IN THIS FILE, none above Medium (Fable, 2026-11-28 09:35), all from Astra's independent read; nine reproduced by test, one suspected. Medium: AS-028 (undo sends a run's verified copy to the Trash from a folder that is no longer added) and AS-030 (a temporary copy replaced after verification is published and the original goes to the Trash). Low: AS-026, AS-027, AS-029, AS-031, AS-032, AS-033, AS-034, and AS-035 (suspected). Nothing is destroyed in any of them. A High is open in the security review (Mythos's SEC-053, recovery); see `docs/SECURITY_REVIEW.md`.**
+**STATE AT 2026-11-28 09:55 (Fable), engine 4af37b7, safety suite 147 tests PASS with 5 known issues. NO MEDIUM OR HIGHER IS OPEN IN THIS FILE. Open, all Low: the remainder of AS-030 (the cleanup removes a file someone else put in the mover's copy folder), the AS-026 follow-up (a preview changes an existing journal's mode and switches on its write-ahead log), AS-036 and AS-037 (the mover's cleanup of its own copy folder, from Astra's read of 38bda54), and AS-035 (suspected only, no test). NOT YET TESTED BY ME, from Astra's reads: recovery's grants frozen for a whole batch, the copy folder's identity without its volume (R13), two first opens migrating at once (R12), "Check Again" (R11), and the v1 journal cases. The engine is about to be rebuilt around one choke point (chief, 09:55); every status below will need re-testing on that commit.**
+
+**Verified fixed since the third green run, each with its test passing after the known-issue wrapper was removed: AS-026 (missing and damaged journal), AS-027, AS-028 (both paths; whole step blocked, copy and original both left intact, the same undo finishes once the folder is added again) and AS-029 in a07ce18; AS-031 in 38bda54; AS-032, AS-033, AS-034 and the publishing part of AS-030 in 4af37b7. The status lines inside those sections below still read OPEN and are superseded by this paragraph.**
 
 **The third full check was GREEN at fe033d5 (2026-11-28 08:55, every check passed: core 126/126, safety 132/132, security 134/134, app-model probes 16/16, soak live heap flat at 1.8 MB) and is the first green that covers the undo preview. It was run BEFORE these four were found and does not cover them. Not a clearance to distribute.**
 
@@ -586,6 +588,14 @@ The question for the whole class: after its last pause and before it acts, does 
 **Failing tests:** `aSourceFolderMovedOutOfTheAddedFolderIsNotActedOn` (the file is taken out of the relocated folder into the added folder) and `aDestinationFolderMovedOutOfTheAddedFolderGetsNothing` (the file follows the relocated folder out of the added folder). In both the bytes exist exactly once.
 
 **Fix:** after the last await, ask each open folder handle where it is now (`F_GETPATH`) and require that place to be granted, not the recorded path.
+
+### AS-036 — Low: the mover's cleanup sends its copy folder to the Trash with no fresh grant check (Astra's read of 38bda54)
+
+**Status:** OPEN on 4af37b7. **Owner:** opus. **Test:** `theCopyFolderIsLeftAloneOnceItsFolderIsRemoved` (known issue): the destination folder is removed from the grants while the copy folder's creation is journaled; the move is refused, and the cleanup then trashes the copy folder there. Only the engine's own empty hidden folder is involved. **Fix:** the cleanup goes through the same re-check as the move (the choke point).
+
+### AS-037 — Low: the cleanup proves the copy folder through the open handle and then acts on the remembered path (Astra's read of 38bda54)
+
+**Status:** OPEN on 4af37b7. **Owner:** opus. **Test:** `aLookAlikeAtTheOldPathIsNotTrashedByTheCleanup` (known issue): the destination folder is moved aside during that journal write and another folder with the same hidden name is put at the old path with a file in it; the cleanup sends that look-alike to the Trash. It needs someone to recreate the engine's hidden name at the old path; recoverable. **Fix:** act through the handle that was proved, or prove the path again (the choke point).
 
 ### AS-035 — Low, SUSPECTED, not reproduced: undo removes a run's empty created folders with grants read before a journal read (R9)
 

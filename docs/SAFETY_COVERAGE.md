@@ -7,7 +7,12 @@ Paths used below:
 - **M** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwaySecurityTests/` (Mythos owns these; read-only for Astra)
 - **C** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwayCoreTests/` (Opus/Sonnet)
 
-Fable, 2026-11-28 09:35 (newest; supersedes everything below where it differs):
+Fable, 2026-11-28 09:55 (newest; supersedes everything below where it differs):
+- Safety suite on engine 4af37b7: 147 tests PASS with 5 known issues in 4 tests: the AS-030 remainder, AS-036, AS-037 (all in `S/MoverAuthorityTests.swift`, now 8 tests) and the AS-026 follow-up (`aPreviewLeavesAnExistingJournalExactlyAsItIs` in `S/UndoPreviewSafetyTests.swift`, now 22 tests). All other AS-026 to AS-034 tests pass with their wrappers removed.
+- NO TEST YET for: recovery's grants frozen across a batch, the copy folder's identity without its volume, two first opens migrating at once, "Check Again" re-proving the original (R11), a populated v1 journal migrated field by field, a v1 journal previewed without migrating, AS-035.
+- No full check has run with any of this. The engine is about to change again (one choke point for every action on a user file); these tests are the regression net for that change.
+
+Fable, 2026-11-28 09:35 (superseded where the paragraph above differs):
 - **Authority after the last pause (Astra's class review R6 to R10):** new file `S/MoverAuthorityTests.swift`, 6 tests on the real `Mover` driven through its own hooks, all six reproduce and are carried as known issues: AS-030 (Medium; replaced temporary copy published, original trashed), AS-031 (preexisting temporary file trashed on a failed copy), AS-032 (no grant re-check after the copy is journaled), AS-033 (folders created before current grants are asked), AS-034 (source or destination folder relocated outside the added folder, both directions). AS-035 (undo's created-folder cleanup) is suspected by reading only: NO TEST.
 - Safety suite is 144 tests; 12 of them carry known issues (AS-026 to AS-034). No full check has run with these.
 - NOT covered: Mythos's SEC-053 (recovery acts on the journal's temp path) is tested in M, not here.

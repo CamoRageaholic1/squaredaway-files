@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SQLite3
 import Testing
 @testable import SquaredAwayCore
 
@@ -312,12 +313,9 @@ struct UndoPreviewSafetyTests {
         let after = try observable(f)
         let added = Set(after.keys).subtracting(before.keys).sorted()
         print("UNDO-PREVIEW-NOTE R1a: journal files before the preview: \(before.keys.filter { $0.contains("Journal") }.sorted()); added by the preview: \(added); error: \(String(describing: thrown))")
-        // AS-026 (Low, open): recorded as a known issue so the finding stays visible without failing the
-        // suite; when the engine is fixed this wrapper fails on purpose until it is removed.
-        withKnownIssue("AS-026: a preview creates the journal on first access") {
-            #expect(added.isEmpty, "asking for a preview created: \(added)")
-            #expect(after == before, "asking for a preview changed files under the fixture")
-        }
+        // AS-026: before a07ce18 the preview left a new Journal folder and database here.
+        #expect(added.isEmpty, "asking for a preview created: \(added)")
+        #expect(after == before, "asking for a preview changed files under the fixture")
         await e.roots.stopAccessingAll()
     }
 
@@ -338,9 +336,49 @@ struct UndoPreviewSafetyTests {
         #expect(thrown != nil)
         let after = try observable(f)
         print("UNDO-PREVIEW-NOTE R1b: error: \(String(describing: thrown)); journal folder after: \(((try? f.fm.contentsOfDirectory(atPath: journal.path)) ?? []).sorted())")
-        withKnownIssue("AS-026: a preview moves a damaged journal aside") {   // see the test above
-            #expect((try? Data(contentsOf: database)) == garbage, "the damaged journal was moved or rewritten by a preview")
-            #expect(after == before, "asking for a preview changed files under the fixture")
+        #expect((try? Data(contentsOf: database)) == garbage, "the damaged journal was moved or rewritten by a preview")
+        #expect(after == before, "asking for a preview changed files under the fixture")
+        await e.roots.stopAccessingAll()
+    }
+
+    /// AS-026 follow-up (Astra 09:27, chief 09:35): a VALID journal that is closed, not in write-ahead
+    /// mode, and readable by the group (0640). A preview must read the stored run and leave the journal
+    /// byte for byte, with its mode, and add no file next to it.
+    @Test func aPreviewLeavesAnExistingJournalExactlyAsItIs() async throws {
+        let f = try SafetyFixture()
+        let a = try f.file("a.txt", "A")
+        let a2 = f.root.appendingPathComponent("a-moved.txt")
+        let runID = UUID(), entryID = UUID()
+        do {   // seed one finished step with the engine's own log calls, then let that log go away
+            let original = try #require(FileIdentity.of(a.path))
+            let log = OperationLog(supportDirectory: f.support)
+            try await log.beginRun(id: runID, date: Date(), ruleSetName: "Existing journal", entries: [
+                OperationLog.Entry(id: entryID, position: 0, kind: "rename", fromPath: a.path, toPath: a2.path, state: .pending, crossVolume: false)])
+            try await log.markStarted(entryID, original: original)
+            try f.fm.moveItem(at: a, to: a2)
+            try await log.finish(entryID, .done, result: FileSnapshot.of(a2.path))
+            try await log.finishRun(runID, completion: .completed)
+        }
+        let journal = f.support.appendingPathComponent("Journal", isDirectory: true)
+        let database = journal.appendingPathComponent("operations.sqlite")
+        var plain: OpaquePointer?
+        try #require(sqlite3_open_v2(database.path, &plain, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+        let switched = sqlite3_exec(plain, "PRAGMA journal_mode=DELETE", nil, nil, nil)
+        sqlite3_close(plain)
+        try #require(switched == SQLITE_OK, "precondition: the journal could be put into rollback-journal mode")
+        try #require(!f.fm.fileExists(atPath: database.path + "-wal"), "precondition: the journal is closed, no -wal left")
+        try #require(chmod(database.path, 0o640) == 0)
+        let before = try f.snapshot(journal)
+
+        let e = try await f.live()
+        let preview = try await e.undoer.undoPreview(for: OperationRun(id: runID, ruleSetName: "caller's copy", entries: []))
+        let after = try f.snapshot(journal)
+        var st = stat(); _ = lstat(database.path, &st)
+        print("UNDO-PREVIEW-NOTE AS-026 follow-up: entries \(preview.entries.count); journal folder before \(before.keys.sorted()), after \(after.keys.sorted()); mode after \(String(st.st_mode & 0o777, radix: 8))")
+        #expect(preview.entries.map(\.id) == [entryID])
+        withKnownIssue("AS-026 follow-up: a preview reconfigures an existing journal (mode, write-ahead log)") {
+            #expect(after == before, "the journal folder changed: before \(before.keys.sorted()), after \(after.keys.sorted())")
+            #expect(st.st_mode & 0o777 == 0o640, "the journal's mode was changed to \(String(st.st_mode & 0o777, radix: 8))")
         }
         await e.roots.stopAccessingAll()
     }
@@ -376,12 +414,10 @@ struct UndoPreviewSafetyTests {
         defer { _ = chflags(copy.path, 0) }   // test fixture cleanup only
         let e = try await f.live()
         let run = try #require(try await e.undoer.lastRun())
-        // AS-027 (Low, open): the preview promises the step, undo skips it. Known issue, see AS-026's note.
-        var report: UndoReport?
-        await withKnownIssue("AS-027: a locked copy's cleanup is promised by the preview") {
-            report = try await previewThenUndo(f, e, run).1
-        }
-        #expect(report?.restored == 0 && report?.skipped.count == 1)
+        // AS-027: before a07ce18 the preview promised this step and undo skipped it.
+        let (preview, report) = try await previewThenUndo(f, e, run)
+        #expect(preview.blocked.count == 1, "blocked: \(preview.blocked.values.sorted())")
+        #expect(report.restored == 0 && report.skipped.count == 1)
         #expect(try f.content(original) == "contents" && f.content(copy) == "contents")
         await e.roots.stopAccessingAll()
     }
@@ -406,13 +442,13 @@ struct UndoPreviewSafetyTests {
         let report = try await e.undoer.undo(run)
         let stillThere = f.fm.fileExists(atPath: copy.path)
         print("UNDO-PREVIEW-NOTE R3: preview blocked \(preview.blocked.count), undo restored \(report.restored), skipped \(report.skipped.count) \(report.skipped.map { $0.message ?? "" }); copy still in the removed folder: \(stillThere)")
-        // AS-028 (Medium, open): undo trashes the copy although its folder is no longer added.
-        withKnownIssue("AS-028: undo trashes a verified copy in a folder that was removed") {
-            #expect(stillThere, "undo sent a file to the Trash from a folder that is no longer added")
-            #expect(report.restored == 0 && report.skipped.count == 1)
-            #expect(preview.blocked.count == 1)
-        }
+        // AS-028: before a07ce18 undo sent the copy to the Trash although its folder was no longer added.
+        #expect(stillThere, "undo sent a file to the Trash from a folder that is no longer added")
+        #expect(report.restored == 0 && report.skipped.count == 1)
+        #expect(preview.blocked.count == 1)
+        #expect(Set(preview.blocked.keys) == Set(report.skipped.map(\.id)))
         #expect(try f.content(original) == "contents")
+        #expect((try? String(contentsOf: copy, encoding: .utf8)) == "contents")
         await e.roots.stopAccessingAll()
     }
 
@@ -434,17 +470,25 @@ struct UndoPreviewSafetyTests {
         try #require(volume.owns(try #require(entry.sourceTrashPath)))
         try await e.roots.removeRoot(destinationRoot)
 
-        var report: UndoReport?
-        // AS-028 (Medium, open): known issue until the engine leaves the copy alone.
-        await withKnownIssue("AS-028: undo trashes the copy in a removed folder after restoring the original") {
-            report = try await previewThenUndo(f, e, run).1
-            #expect(f.fm.fileExists(atPath: destination.path), "undo sent the copy to the Trash from a folder that is no longer added")
-        }
+        // AS-028: before a07ce18 undo restored the original and then trashed the copy in the removed folder.
+        // Chief's decision (09:25): the whole step is blocked; the copy stays where the run put it, the
+        // original stays in its volume's Trash, and the sentence says where both are.
+        let (preview, report) = try await previewThenUndo(f, e, run)
         let atSource = try? f.content(source), atCopy = try? String(contentsOf: destination, encoding: .utf8)
         let inTrash = try? String(contentsOfFile: try #require(entry.sourceTrashPath), encoding: .utf8)
-        print("UNDO-PREVIEW-NOTE AS-028 ordinary path: undo restored \(report?.restored ?? -1), skipped \(report?.skipped.map { $0.message ?? "" } ?? []); original back: \(atSource != nil), original still in the Trash: \(inTrash != nil), copy still in the removed folder: \(atCopy != nil)")
-        #expect([atSource, atCopy, inTrash].compactMap { $0 }.allSatisfy { $0 == "one of two places" })
-        #expect(atSource != nil || atCopy != nil || inTrash != nil, "the bytes must still exist somewhere")
+        print("UNDO-PREVIEW-NOTE AS-028 ordinary path: undo restored \(report.restored), skipped \(report.skipped.map { $0.message ?? "" }); original back: \(atSource != nil), original still in the Trash: \(inTrash != nil), copy still in the removed folder: \(atCopy != nil)")
+        #expect(preview.blocked.count == 1 && report.restored == 0 && report.skipped.count == 1)
+        #expect(atCopy == "one of two places", "undo touched the copy in a folder that is no longer added")
+        #expect(inTrash == "one of two places", "the original must stay intact in its volume's Trash")
+        #expect(atSource == nil, "a blocked step must not move the original")
+        #expect(report.skipped.first?.message?.contains(destination.lastPathComponent) == true, "the reason must say where the copy is")
+
+        // Adding the folder again lets the same undo finish.
+        try await e.roots.addRoot(destinationRoot)
+        let again = try await e.undoer.undo(run)
+        #expect(again.restored == 1)
+        #expect(try f.content(source) == "one of two places")
+        #expect(!f.fm.fileExists(atPath: destination.path))
         await e.roots.stopAccessingAll()
     }
 
@@ -476,12 +520,10 @@ struct UndoPreviewSafetyTests {
         let report = try await e.undoer.undo(run)
         let back = try? f.fm.destinationOfSymbolicLink(atPath: link.path)
         print("UNDO-PREVIEW-NOTE R4: preview blocked \(preview.blocked.count) \(preview.blocked.values.sorted()), undo restored \(report.restored), skipped: \(report.skipped.map { $0.message ?? "" }); link back at its place: \(back ?? "no")")
-        // AS-029 (Low, open): the check added in 64e523c asks read access through the link and refuses.
-        withKnownIssue("AS-029: undo refuses to copy a dangling link back across volumes") {
-            #expect(report.restored == 1, "undo refused to copy a link back: \(report.skipped.map { $0.message ?? "" })")
-            #expect(preview.blocked.isEmpty)
-            #expect(back == "no-such-target-in-this-fixture")
-        }
+        // AS-029: between 64e523c and a07ce18 the check asked read access through the link and refused.
+        #expect(report.restored == 1, "undo refused to copy a link back: \(report.skipped.map { $0.message ?? "" })")
+        #expect(preview.blocked.isEmpty)
+        #expect(back == "no-such-target-in-this-fixture")
         // Proof that the refusal is the check's and not the system's: the mover itself, without that
         // check (as apply uses it), copies the same link back. Skipped once undo does it.
         if report.restored == 0 {
