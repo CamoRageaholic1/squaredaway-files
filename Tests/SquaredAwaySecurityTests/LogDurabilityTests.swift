@@ -677,6 +677,71 @@ struct TamperedJournalTests {
         await back.roots.stopAccessingAll()
     }
 
+    // AC6 (astra's second-vendor read of 0d432c9, 13:57), in the SEC-055 path. Check Again asks "inside the added
+    // folders?" with ONE list of folders, read before the batch, and writes the journal between items. A folder that
+    // is removed from the app while an earlier item is being recorded is still treated as added for a later item, so
+    // that item is recorded as done at a place outside the folders added by then, and the sheet has again promised
+    // an undo that undo refuses. Shown without a seam by making the batch long: 150 uncertain steps in one folder,
+    // then one in a second folder, which is removed as soon as the first few steps are recorded.
+    // Required: nothing is moved and the undo preview does not promise that step. Known issue until it is fixed: the
+    // step must stay uncertain and the sheet must say its folder has to be added again.
+    // (The only edit to the journal is the steps' state, to stand for uncertain steps; every path is genuine.)
+    @Test(.timeLimit(.minutes(3))) func checkAgainDoesNotRecordAPlaceWhoseFolderWasRemovedDuringTheBatch() async throws {
+        let f = try SecFixture("check-batch"); let e = try await f.live()
+        let second = f.base.appendingPathComponent("second", isDirectory: true)
+        try f.fm.createDirectory(at: second, withIntermediateDirectories: true)
+        try await e.roots.addRoot(second)
+        var ops: [PlanItem.Op] = []
+        for i in 0..<150 {
+            let a = try f.file(String(format: "a%03d.txt", i), "a")
+            ops.append(f.move(a, f.root.appendingPathComponent("moved/" + a.lastPathComponent)))
+        }
+        let y = try f.file("y.txt", "last", in: second)
+        let arrived = second.appendingPathComponent("moved/y.txt")
+        ops.append(f.move(y, arrived))
+        let run = try await f.applyOps(e, ops, roots: [f.root, second])
+        #expect(run.entries.count == 151 && run.entries.allSatisfy { $0.outcome == .done }, "fixture: not every move was made")
+        await e.roots.stopAccessingAll()
+        let db = try #require(sqliteFiles(in: f.support).first)
+        do {
+            let probe = try #require(SQLiteProbe(db.path))
+            #expect(probe.exec("UPDATE entries SET state='needsRecovery' WHERE run_id='\(run.id.uuidString)'") == SQLITE_OK,
+                    "schema changed? could not mark the steps uncertain")
+        }
+
+        let fresh = try await f.relaunch()
+        let runs = try await fresh.undoer.recentRuns(limit: 5)
+        let stored = try #require(runs.first { $0.id == run.id }, "the run is gone")
+        let last = try #require(stored.entries.last { $0.fromPath == y.path }, "the step in the second folder is not in the run")
+        let reader = try #require(SQLiteProbe(db.path, readOnly: true))
+        func recorded() -> Int { Int(reader.scalar("SELECT COUNT(*) FROM entries WHERE run_id='\(run.id.uuidString)' AND state='done'") ?? "0") ?? 0 }
+
+        // Check Again starts; once it has recorded its first few steps (so its list of folders is already read),
+        // the second folder is removed from the app.
+        let check = Task { try await fresh.undoer.checkAgain(stored) }
+        let deadline = Date().addingTimeInterval(60)
+        while recorded() < 5 && Date() < deadline { try await Task.sleep(nanoseconds: 500_000) }
+        try await fresh.roots.removeRoot(second)
+        let atRemoval = recorded()
+        let report = try await check.value
+
+        let after = (try? await fresh.undoer.recentRuns(limit: 5))?.first { $0.id == run.id } ?? stored
+        let step = after.entries.first { $0.id == last.id }
+        let item = report.items.first { $0.id == last.id }
+        let preview = try? await fresh.undoer.undoPreview(for: after)
+        let promised = preview.map { p in p.entries.contains { $0.id == last.id } && p.blocked[last.id] == nil } ?? false
+        print("note: Check Again over 151 uncertain steps; the second folder was removed when \(atRemoval) were recorded; its step is now \(step.map { "\($0.outcome)" } ?? "?"); the sheet says: \(item?.explanation ?? "(no longer listed as uncertain)"); the undo preview promises it: \(promised)")
+        try #require(atRemoval >= 5 && atRemoval < 151, "the batch was not under way when the folder was removed (\(atRemoval) of 151 recorded): the case was not reached")
+        #expect(f.content(arrived) == "last" && !f.exists(y), "Check Again moved something")
+        #expect(!promised, "the undo preview promises to put an item back into a folder that was removed from the app")
+        withKnownIssue("AC6 (astra, 13:57): Check Again records a step as done at a place whose folder was removed while the batch ran") {
+            #expect(step?.outcome != .done, "Check Again recorded a step as done in a folder that was no longer added when it was recorded")
+            #expect(item?.explanation.lowercased().contains("again") == true,
+                    "the sheet does not say that the folder has to be added again: \(item?.explanation ?? "(the step is no longer listed as uncertain)")")
+        }
+        await fresh.roots.stopAccessingAll()
+    }
+
     // The one exception undo keeps is the Trash. A forged entry that CLAIMS to be a trash restore must not get
     // through with a source that is not in the Trash at all.
     @Test func forgedTrashEntryCannotPullAnOutsideFileIntoARoot() async throws {
