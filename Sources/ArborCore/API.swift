@@ -301,6 +301,11 @@ public protocol OperationUndoing: Sendable {
     /// records per-entry undo completion so a run cannot be undone twice, and fails closed (skipped, with a reason)
     /// on records it cannot prove.
     func undo(_ run: OperationRun) async throws -> UndoReport
+    /// Read-only. Looks for each uncertain entry's item by identity; changes nothing, not even the journal.
+    func recoveryReport(for run: OperationRun) async throws -> RecoveryReport
+    /// Takes the run lease, looks again, and settles each entry that is now provable (found in exactly one place),
+    /// so undo can act on it. Writes only the journal, never a user file. Undo still never acts on an unproven entry.
+    func checkAgain(_ run: OperationRun) async throws -> RecoveryReport
 }
 
 // MARK: - Recovery (runs the engine could not finish proving)
@@ -332,13 +337,11 @@ public struct RecoveryReport: Sendable {
 }
 
 public extension OperationUndoing {
-    /// Read-only. Looks for each uncertain entry's item by identity; changes nothing, not even the journal.
-    /// Default (for mocks): an empty report. The real undoer must implement it.
+    /// Defaults so test doubles compile. Both are protocol REQUIREMENTS above, so a call through
+    /// `any OperationUndoing` reaches the real undoer's implementation, never these.
     func recoveryReport(for run: OperationRun) async throws -> RecoveryReport {
         RecoveryReport(runID: run.id, items: [])
     }
-    /// Takes the run lease, looks again, and settles each entry that is now provable (found in exactly one place),
-    /// so undo can act on it. Writes only the journal, never a user file. Undo still never acts on an unproven entry.
     func checkAgain(_ run: OperationRun) async throws -> RecoveryReport {
         try await recoveryReport(for: run)
     }

@@ -250,3 +250,17 @@ Overall: careful. No app-side safety policy; quit cancels, waits for apply and u
 - O9-4 (Low) `catch is CancellationError` in `apply()` is dead code: the engine never throws it; a cancelled apply returns the run with `.cancelled` (you already read `run.completion`). Safe to drop or keep.
 - O9-5 (Low) Progress updates hop through separate `Task { @MainActor }` blocks, so two can arrive out of order (the bar can step back briefly). Keep the highest `completed` seen.
 - O9-6 (Info) `requestRename`'s slash test is Character-based (SEC-040 class): "/" followed by a combining mark passes it. Harmless now: the engine refuses such names with `cannotApply` and a reason. Showing that reason is enough; no app-side check needed beyond UX.
+
+## 2026-11-28 opus: O8 dispatch fix needed in API.swift (blocking for the app)
+What / why: `recoveryReport(for:)` and `checkAgain(_:)` are in API.swift only as a protocol EXTENSION. Extension methods dispatch statically, so `engine.undoer.recoveryReport(for:)` (type `any OperationUndoing`) always runs the empty default and never reaches the real implementation in RecoveryReporting.swift (874b097). Proposed: declare both as requirements in `protocol OperationUndoing` and keep the extension bodies as defaults for mocks:
+```swift
+func recoveryReport(for run: OperationRun) async throws -> RecoveryReport
+func checkAgain(_ run: OperationRun) async throws -> RecoveryReport
+```
+No other change: OperationUndoer already has both under these names.
+Chief's answer: DONE 2026-11-28. Both are protocol requirements on `OperationUndoing` in API.swift now; the extension keeps defaults only so test doubles compile. Core and app build.
+
+## 2026-11-28 opus: O11, Package.swift and layout (checked by reading: SwiftPM cannot run on this Mac)
+Changed in 161e7ee: Swift 5 mode through `swiftLanguageModes: [.v5]` (tools 6.0) instead of per-target `unsafeFlags`, which also blocked using the package as a dependency; the safety suite's helper scripts (write_jail.py, run_bounded.py, run_app_model.sh) are excluded so SwiftPM does not report them as unhandled files; `scripts/test.sh` now finds Swift Testing and its macro plugin under Xcode (`xcode-select -p` ending in .app/Contents/Developer) as well as under the Command Line Tools. The Xcode paths are the standard layout but could not be tried here.
+Checked and fine: five targets match the five folders; the one resource (the maker's mark SVG) is declared with .copy; macOS 14; no dependencies; SQLite3 is the SDK's system module and needs no declaration; Debug/ in the app is compiled everywhere and gated with #if DEBUG in source.
+Known limit for contributors, by design: plain `swift test` builds everything, but the suites refuse to run without ARBOR_TEST_TEMP_ROOT (approved: fixtures only inside the write jail), and the child-process tests re-launch the test binary with Swift Testing's --filter, which assumes the scripts/test.sh runner. The supported command is `scripts/test.sh` (or `scripts/check.sh`). README/CONTRIBUTING should say so (grok).
