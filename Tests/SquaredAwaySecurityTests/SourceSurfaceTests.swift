@@ -33,6 +33,10 @@ private let reviewedSites: [(String, String)] = [
     ("OperationLog.swift", "WHERE run_id IN (\\(doomed))\", args)"),
     ("OperationLog.swift", "WHERE id IN (\\(doomed))\", args)"),
     ("OperationLog.swift", "PRAGMA journal_size_limit=\\(walSizeLimitBytes);"),   // a compile-time constant
+    // The ONE place the app asks the system to open something: the "Open Privacy Settings" button. This exact line is
+    // exempt only because `privacySettingsLinksAreFixedSystemAddresses` (below) proves what `pane` can be: one of
+    // the fixed x-apple.systempreferences: literals declared in the same private enum, and nothing else.
+    ("ContentView.swift", "if let pane { NSWorkspace.shared.open(pane) }"),
 ]
 
 private struct Hit: CustomStringConvertible {
@@ -109,6 +113,56 @@ struct SourceSurfaceTests {
             "NSWorkspace\\.shared\\.open\\(", "openApplication", "\\bLSOpen", "openFile\\(", "CFBundleURLTypes", "NSAppleEventManager",
         ])
         #expect(hits.isEmpty, "process / script / open surface:\n\(listing(hits))")
+    }
+
+    // The narrow allowance behind the exemption above. `NSWorkspace.shared.open` may appear exactly once in all of
+    // Sources, inside `enum PrivacySettings`, reachable only through a private function whose every caller passes a
+    // constant declared in that enum, and every such constant must be a plain literal that opens a System Settings
+    // page: no interpolation, no concatenation, no file or web address, no outside data.
+    @Test func privacySettingsLinksAreFixedSystemAddresses() throws {
+        var sites: [(file: String, line: String)] = []
+        for url in Self.allSources {
+            let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            for raw in text.components(separatedBy: "\n") where codePart(raw).contains("NSWorkspace.shared.open(") {
+                sites.append((url.lastPathComponent, raw.trimmingCharacters(in: .whitespaces)))
+            }
+        }
+        guard !sites.isEmpty else { return }     // the button was removed: nothing to allow
+        #expect(sites.count == 1, "NSWorkspace.shared.open appears \(sites.count) times: \(sites)")
+        #expect(sites.first?.file == "ContentView.swift")
+        #expect(sites.first?.line == "if let pane { NSWorkspace.shared.open(pane) }", "the open call changed: \(sites.first?.line ?? "")")
+
+        let file = try #require(Self.allSources.first { $0.lastPathComponent == "ContentView.swift" })
+        let lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
+        let start = try #require(lines.firstIndex { $0.hasPrefix("enum PrivacySettings {") }, "enum PrivacySettings not found")
+        let end = try #require(lines[start...].firstIndex { $0 == "}" }, "end of enum PrivacySettings not found")
+        let block = lines[start...end].map(codePart)
+        #expect(block.contains { $0.contains("NSWorkspace.shared.open(pane)") }, "the open call is not inside enum PrivacySettings")
+        #expect(block.contains { $0.contains("private static func open(_ pane: URL?)") }, "open(_:) is no longer private to the enum")
+        #expect(!block.contains { $0.contains("\\(") }, "string interpolation inside enum PrivacySettings")
+
+        let declaration = try NSRegularExpression(
+            pattern: "^\\s*private static let (\\w+) = URL\\(string: \"x-apple\\.systempreferences:[A-Za-z0-9._?=&-]+\"\\)\\s*$")
+        var constants: Set<String> = []
+        for line in block where line.contains("URL(") {
+            let range = NSRange(line.startIndex..., in: line)
+            if let m = declaration.firstMatch(in: line, range: range), let r = Range(m.range(at: 1), in: line) {
+                constants.insert(String(line[r]))
+            } else {
+                Issue.record("a URL in enum PrivacySettings is not a fixed x-apple.systempreferences: literal: \(line.trimmingCharacters(in: .whitespaces))")
+            }
+        }
+        #expect(!constants.isEmpty, "no fixed System Settings address found in enum PrivacySettings")
+
+        let caller = try NSRegularExpression(pattern: "(?<![\\w.])open\\(([^)]*)\\)")
+        for line in block where !line.contains("func open(") && !line.contains("NSWorkspace.shared.open(") {
+            let range = NSRange(line.startIndex..., in: line)
+            for m in caller.matches(in: line, range: range) {
+                let argument = Range(m.range(at: 1), in: line).map { String(line[$0]) } ?? ""
+                #expect(constants.contains(argument), "open(\(argument)) is called with something other than a fixed address")
+            }
+        }
+        // And nobody outside the enum can reach it: the function is private, so a second caller would not compile.
     }
 
     // Invariant 2 (SEC-032 guard): code that touches user files has no path that deletes or truncates.
