@@ -20,8 +20,8 @@ a new apply-side fuzzer that catches it on the old engine and not on the new one
 about how young this code is: one night of fuzzing found a boundary break that review and 100 tests had missed.
 
 What stops me: three Lows are open (SEC-046, SEC-045, SEC-041), two residual risks wait for the owner's written
-acceptance (SEC-042, SEC-043), the sandboxed build has never been launched, the 100,000-file soak was still
-running when this was written, and nobody has used the app on real folders, which the release gate requires anyway. More fuzzing time
+acceptance (SEC-042, SEC-043), the sandboxed build has never been launched, and nobody has
+used the app on real folders, which the release gate requires anyway. More fuzzing time
 before the owner's trial would be well spent.
 
 ## Status
@@ -256,7 +256,7 @@ All retests ran inside the write jail against committed code (commit in the Stat
 ## Not checked yet (do not assume)
 - **The sandboxed build has never been launched.** Bookmark scope, Trash and `renameatx_np` behavior under the App
   Sandbox are untested. Notarization is out of reach here (no Developer ID).
-- **Soak at 100,000 files**: not run. Measured so far at 20,000 files in one flat folder (engine `9e290eb`, before
+- **Soak** (now run, numbers below; it is opt-in with `ARBOR_SEC_SOAK=1` because it takes 25 minutes). At 20,000 files in one flat folder (engine `9e290eb`, before
   Opus's performance commit 38cafdc): first level listed in 0.75 s; plan 279 s (the quadratic conflict pass that
   38cafdc replaces); apply 66.7 s (3.3 ms per file, each with fully flushed journal commits); undo 38.4 s; all
   20,000 restored; 7 open descriptors and 189 MB resident after the cycle. Second cycle: plan 284 s, apply 79.5 s,
@@ -264,8 +264,13 @@ All retests ran inside the write jail against committed code (commit in the Stat
   **Four cycles on the engine after 38cafdc (tests f22359e), 20,000 files:** first level 0.38 s; plan 4.1 to 4.4 s
   (was 279 s); apply 39.9 / 47.6 / 90.7 / 36.4 s; undo 27.6 / 32.7 / 34.4 / 21.9 s; all 20,000 restored each
   time; descriptors 7 / 7 / 7 / 7; resident memory 94 / 99 / 78 / 98 MB. Memory and descriptors are flat and there
-  is no slowdown trend (the times vary with what the other panes were running). The 100,000-file run was started
-  after this and is not finished.
+  is no slowdown trend (the times vary with what the other panes were running).
+  **100,000 files in one flat folder, three cycles (engine with 38cafdc, 01:43 local):** first level 2.3 s; plan
+  25.1 / 30.0 / 24.7 s; apply 187 / 311 / 231 s (about 2 to 3 ms per file); listing the 100,000 moved files 4.0 /
+  4.6 / 6.7 s; undo 195 / 140 / 200 s; all 100,000 restored each cycle; descriptors 7 / 7 / 7; resident memory
+  102 / 103 / 102 MB; journal 192 MB after the three runs (SEC-045). Memory and descriptors are flat at this size
+  too. Listing a 100,000-entry folder is not instant; that is a performance note for the engine lead, not a safety
+  matter. My sanitizer runs were sharing the machine during cycles 1 and 2.
 - **A true mid-copy unmount**: in `destinationUnmountedMidCopyNeverLosesSource` the 256 MB move finished before the
   forced detach took effect on this Mac, so the test verified the completed-move outcome. The SIGKILL test covers an
   interrupted copy; a volume that disappears during the copy itself has not been observed.
