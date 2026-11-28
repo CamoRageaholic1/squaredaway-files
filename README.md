@@ -77,6 +77,7 @@ Details are in [docs/PERMISSIONS.md](docs/PERMISSIONS.md).
 - [Testing](docs/TESTING.md)
 - [Non-goals](docs/NON_GOALS.md)
 - [First trial](docs/FIRST_TRIAL.md)
+- [Glossary](docs/GLOSSARY.md)
 - [Rules](docs/RULES.md)
 - [Privacy](docs/PRIVACY.md)
 - [Permissions](docs/PERMISSIONS.md)
