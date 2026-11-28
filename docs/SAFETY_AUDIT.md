@@ -2,7 +2,14 @@
 
 ## Current verdict
 
-**NO OPEN FINDING IN THIS FILE (Fable, 2026-11-28 02:12). AS-001 to AS-023 are fixed and independently verified with their tests: full jailed safety suite 110/110 and app-model probes 13/13 at engine 99873c7. This is not a release clearance: the full release check has not yet been seen green (Phase D, on the frozen tree), and the limits listed in `docs/SAFETY_COVERAGE.md` stand. The full all-team release check has not yet been seen green.**
+**NO OPEN FINDING IN THIS FILE (Fable, 2026-11-28 06:09). AS-001 to AS-023 are fixed and independently verified with their tests. The full release check (`scripts/check.sh`, with the 100,000-file soak) was GREEN on all 21 checks at commit 7c48584 on a frozen tree (2026-11-28 04:38; tag `release-gate-green-1`): core 118/118, safety 110/110, security 123/123, app-model probes 13/13, smoke passed, both audit gates, release-binary tripwires. This is not a release clearance: the gate itself says it is not permission to distribute, the owner's trial and sign-off remain, and the limits listed in `docs/SAFETY_COVERAGE.md` stand.**
+
+What that green does and does not say (details in `docs/STATUS.md`, 04:38):
+- The soak passes on Mythos's measure of 7079c2d (live heap sampled after each cycle; rule and 64 MB limit unchanged), accepted by the chief. On the earlier measure (resident size sampled mid-cycle) the 02:59 run was red. Peak memory during a 100,000-file cycle was 381 to 455 MB.
+- Live heap grew 9.1 MB per 100,000-file cycle in that run. Mythos reports the cause (04:42, its own probes): the autoreleased name list from `FileManager.contentsOfDirectory`, held until the calling thread idles; not a leak. I have not measured that myself. A one-line engine change is routed to Opus.
+- Peer review of Opus's SEC-049 fix (ebf62ef, the plan registry keeps a fingerprint per issued item and apply acts on the handed item) for file integrity, by reading: no regression found. Every field the old comparison checked is in the fingerprint; subsets keep issued order; repeated and unknown items are refused. `ruleName` is outside the fingerprint and is used only at planning, never by the applier or the journal. A large older preview can be evicted from the registry and is then refused at apply, which changes nothing on disk. My plan-authority tests (forged, edited, cleared blocker, replayed, other engine) pass on it.
+
+File and line references in the sections below were written before the internal rename (eb01a07) and before later edits; the names were rewritten mechanically and the line numbers are historical.
 
 The live factory landed in cb0b006; `SafetyRuntime.engineAvailable` is now true. Test execution uses `scripts/check.sh` and the fail-closed `write_jail.py` wrapper. Compilation is outside the jail; each test binary and its descendants may write only its dedicated temp root, `.build`, the user's Trash, and `/dev`. The wrapper's owned canaries verify denied outside write, source rename and symlink escape before any test runs. Foundation ignores TMPDIR under this sandbox on this Mac, so fixtures must use `SQUAREDAWAY_TEST_TEMP_ROOT` explicitly.
 
