@@ -410,7 +410,7 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 
 **Severity reason:** it reopens the AS-016 gap, but only as wide as one await on the folder-access actor (normally microseconds); nothing is overwritten and undo works.
 
-**Status:** OPEN. **Owner:** opus. **Where:** `Sources/ArborCore/FileOps.swift:253-264`, `requireStillAllowed` (added in dcc0962): identity check at :254-257, then `await currentGrants()` at :259, then the rename or copy. The Trash and tag paths in `PlanApplier.swift` have the right order (grants awaited first, identity checked last).
+**Status:** FIXED — 711c28f (Mover) and d4203ca (Trash, tag), verified by Fable 2026-11-28: `identityIsCheckedAfterTheLastAwaitBeforeTheRename` PASS in a jailed run with the other window tests (8/8); diff read: the grant read is now the last await and the identity check follows it with no suspension point before the syscall. **Owner:** opus. **Where (original):** `Sources/ArborCore/FileOps.swift:253-264`, `requireStillAllowed` (added in dcc0962): identity check at :254-257, then `await currentGrants()` at :259, then the rename or copy. The Trash and tag paths in `PlanApplier.swift` have the right order (grants awaited first, identity checked last).
 
 **Failing test:** `CheckToChangeWindowTests.identityIsCheckedAfterTheLastAwaitBeforeTheRename`. No timing: the test's grants closure swaps `a.txt` for a different file while the Mover awaits it. Result: the never-checked replacement is at `b.txt` (two failed assertions).
 
