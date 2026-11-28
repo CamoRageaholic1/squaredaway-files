@@ -82,7 +82,7 @@ It appears only in a debug build started with `SQUAREDAWAY_MOCK=1`. The tree is 
 
 ## Does a large folder use a lot of memory?
 
-While a folder is being listed or planned, the app holds the names it just read. That memory is released when the app is idle between actions. A preview you close without applying no longer keeps the whole file list. The engine keeps a short fingerprint of what it issued, and drops fingerprints older than 24 hours. The recorded 100,000-file soak planned and restored every file. Its live heap after each cycle was 15.5, 24.6, and 33.8 MB. The footprint while a cycle was running still peaked around 381 to 455 MB. This note did not repeat that run. A large folder can still make the Mac busy for a while.
+While a folder is being listed or planned, the app holds the names it just read. That memory is released when the app is idle between actions. A preview you close without applying no longer keeps the whole file list. The engine keeps a short fingerprint of what it issued, and drops fingerprints older than 24 hours. A 100,000-file soak planned and restored every file. After the listing change in `19e9e17`, Mythos's pinned soak measured a flat live heap: 1.80, 1.76, and 1.77 MB after the three cycles. The footprint while a cycle was running still peaked at 434, 434, and 497 MB. The earlier green check, before that change, measured 15.5, 24.6, and 33.8 MB and a peak around 381 to 455 MB. This note did not repeat either run. A large folder can still make the Mac busy for a while.
 
 ## Is the app on the App Store, Homebrew, or a public site?
 
