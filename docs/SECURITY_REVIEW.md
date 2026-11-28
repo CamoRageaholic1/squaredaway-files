@@ -11,7 +11,14 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet.** **14:30: the three cases below are fixed in `bc8fc33` (journal schema 4) and both
+**Would I ship today? Not yet.** **15:20: on `fa75120` my suite passes in all three builds (152 tests; plain,
+ThreadSanitizer, AddressSanitizer; no reports). That commit closes the file, folder and link cases of "an identity
+read by name after the engine's own act" (AC7, AC8, AC9) and adds a "this copy was checked" mark to the journal.
+One correction to it is already decided and not yet committed: the folder case's proof was too strict for FAT and
+exFAT disks (they report one fixed mode and unreliable birth times), so it will keep "empty, on the handle that was
+opened" and drop the mode and birth-time tests. The harmful case needed a folder that held something, and that
+stays refused. Then a sixth full run; no tag before it.** What follows is the text of 14:30 and 14:05.
+**14:30: the three cases below are fixed in `bc8fc33` (journal schema 4) and both
 independent readers call them closed; one more of the same kind is open (AC7, the second vendor's again): the file
 made for a copy is identified by name after its descriptor is closed, so a replacement in that instant would be
 journaled as the engine's own. A small fix is with the engine lead. On `bc8fc33` my suite passes in all three
@@ -77,7 +84,7 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
-| SEC-056 | `UserFiles.makeFolder` creates a folder with `mkdirat` and then opens it by name: a directory put at that name between the two calls is adopted as the folder the engine made (the folder sibling of the second vendor's AC7). For the top of a folder copy the adopted directory is journaled as the copy target, and a failed copy then sends it, with whatever it holds, to the Trash | Low | opus | **open**, source finding 14:45 at `66266e2`, not reproduced (needs a seam between the two calls) |
+| SEC-056 | `UserFiles.makeFolder` creates a folder with `mkdirat` and then opens it by name: a directory put at that name between the two calls is adopted as the folder the engine made (the folder sibling of the second vendor's AC7). For the top of a folder copy the adopted directory is journaled as the copy target, and a failed copy then sends it, with whatever it holds, to the Trash | Low | opus | the second reader's AC8 (same finding, posted first). **Fixed** fa75120 (the opened handle must be a fresh, empty folder of this user's); shown by the data-integrity lead's seam tests, not mine. Being relaxed for FAT and exFAT disks (mode and birth-time tests dropped, "empty on the handle" kept): not committed at 15:20 |
 | SEC-055 | The recovery report and Check Again take a journal-named place without asking whether it is inside the added folders: for an uncertain step whose item sits outside (forged journal, or a folder since removed from the app) the sheet offers "Check again, then Undo can put it back" and Check Again records the step as done there. Undo then refuses, so nothing on disk changes | Info | opus | **fixed** 8017bf8 + 0d432c9, retested 13:00 (a place outside: not found, not offered, "not inside the folders you added", nothing recorded; the folder the item came from no longer added, the end the second reader found: not offered, the sheet names that folder and says it must be added again; once it is added again the step is offered and undo puts the item back) |
 | SEC-054 | A cross-volume move of a FOLDER killed during the copy leaves its hidden copy folder (up to the full size of the folder) in the destination for good: recovery cannot prove what is inside is its own, leaves it, and no later launch looks again. The original is intact and the step names the place | Low | opus | **fixed** 6b0791a, retested 11:40 (found 11:05 at `5f75484`: 5 of 8 kills left 44 to 96 MB; on `6b0791a` 0 of 12 kills leave anything hidden, and in 7 of 8 the copy folder is in the destination volume's Trash with its copy; a failed copy leaves nothing either) |
 | SEC-053 | Recovery sends whatever exists at the journal's `temp_path` to the Trash, with no identity, containment or name check: a forged interrupted entry gets a never-added file or folder trashed when the journal is next read (at launch) | **High** | opus | **fixed** 38bda54, retested 09:45 (the forged entry gets nothing trashed, outside or inside the added folders; found 09:24 in the journal-side sweep, and independently by astra as R5) |
@@ -117,7 +124,13 @@ owner's trial would be well spent.
 
 ## Open findings
 
-### SEC-056 A folder the engine creates is identified by name, not by its creation — Low (OPEN, source finding 14:45 at `66266e2`)
+### SEC-056 A folder the engine creates is identified by name, not by its creation — Low (the second reader's AC8; fixed fa75120, one adjustment pending)
+**15:20.** Fixed in `fa75120`: what `makeFolder` opened must prove on its own handle that it is a fresh, empty
+folder of this user's. The data-integrity lead's tests drive it through a seam (a folder holding a file, and an
+empty but older folder, each put at the name): refused, left as it was, nothing journaled. One adjustment is
+decided and not committed yet: on FAT and exFAT disks the mode and birth-time tests would refuse the engine's own
+folders, so they go; "empty, on the handle that was opened" stays, and with it the refusal of anything that holds
+something. *As written at 14:45:*
 **This is the second reader's AC8, not a new finding.** The second reader posted it at 14:39, with the same three
 callers and the same fix, a few minutes before my line; I had not read the board since 14:40 when I wrote mine.
 The ID stays here only so that this file points at it; AC8 is the name the team uses. The same post has AC9, which
@@ -847,6 +860,19 @@ All retests ran inside the write jail against committed code (commit in the Stat
   issue (13:00). The data-integrity lead's fifth full run of the gate was green on that engine at 13:30, the
   security suite inside it 146 of 146. Sanitizers were last run on `8017bf8` (clean, 146 tests each); `0d432c9`
   differs from it in one reporting file.
+- **`fa75120` (15:20; AC8, AC9, the "copy was checked" mark, the older-record wording).** Whole suite, engine,
+  tests and scanned sources from one commit, jailed: plain 152 tests in 31 suites, pass, no known issue;
+  ThreadSanitizer 152, pass, no reports; AddressSanitizer 152, pass, no reports. What my suite adds for it:
+  - **The four test seams in the choke point are fenced by name** (`betweenCaseSteps`,
+    `betweenFileCreateAndIdentity`, `betweenFolderCreateAndOpen`, `betweenLinkCopyAndIdentity`): each declared once
+    and called once in `UserFiles.swift`, assigned nowhere under Sources; any other hook of that shape fails the test.
+  - **A forged "checked" mark.** With the copy's true volume and inode but the mark at 0 or absent, the named file is
+    not adopted: the step stays uncertain and says the copy "was never checked, so undo leaves it alone". With the
+    mark set (the control) it is adopted. The three wrong-volume cases now carry the mark, so they differ from the
+    control in the volume alone.
+  - **A schema 4 journal from before the mark** (it numbered itself 4 and lacked the column) opens, gains the column
+    once, keeps its rows and integrity, and proves no copy; schema 1, 2 and 3 as before.
+  The folder and link cases themselves are driven through the seams by the data-integrity lead's tests, not mine.
 - **`bc8fc33` (14:30; the second vendor's AC4 to AC6 and the sweep items S1 to S3; journal schema 4).** Whole
   suite, engine from the commit, jailed: plain 152 tests in 31 suites, pass, no known issue; AddressSanitizer 152,
   pass, no reports; ThreadSanitizer 152, pass, no reports (its first run was 151 of 152 with no reports: the one
