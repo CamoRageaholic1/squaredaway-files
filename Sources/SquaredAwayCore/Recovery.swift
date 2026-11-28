@@ -52,12 +52,17 @@ enum Recovery {
                     // Original untouched. A finished, verified copy at the destination is ours; a partial one is not trusted.
                     let (cleanup, note) = ownCopyFolder(e, run: run)
                     if let copy = e.copyInode, let result = holds(e.toPath, inode: copy) {
+                        // R1: done on a found copy only if the journal marks it verified.
+                        guard e.copyVerified else {
+                            return Settled(state: .needsRecovery, message: "Interrupted while copying; the original was not moved, and the copy at \(e.toPath ?? "its destination") was never checked, so undo leaves it alone." + note, cleanup: cleanup)
+                        }
                         return Settled(state: .done, message: "Copied and verified; the original is still at \(e.fromPath)." + note,
                                        result: result, cleanup: cleanup)
                     }
                     return Settled(state: .skipped, message: "Interrupted while copying; the original was not moved." + note, cleanup: cleanup)
                 }
-                if let copy = e.copyInode, let result = holds(e.toPath, inode: copy) {
+                // R1: never settled done, and the original never counted as replaced, on an unverified copy.
+                if let copy = e.copyInode, e.copyVerified, let result = holds(e.toPath, inode: copy) {
                     let trashed = findInTrash(original, near: e.fromPath)
                     let (cleanup, note) = ownCopyFolder(e, run: run)
                     return Settled(state: .done, message: note.isEmpty ? nil : String(note.dropFirst()), result: result,

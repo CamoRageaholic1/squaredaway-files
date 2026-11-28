@@ -39,6 +39,11 @@ enum UserFiles {
     /// identity, so a test can replace the name there (AC7).
     nonisolated(unsafe) static var betweenFileCreateAndIdentity: (() -> Void)?
 
+    /// TEST SEAMS, never set by the app (AC8, AC9): between creating a folder and opening it, and between copying a
+    /// link and reading its identity, so a test can replace the name there.
+    nonisolated(unsafe) static var betweenFolderCreateAndOpen: (() -> Void)?
+    nonisolated(unsafe) static var betweenLinkCopyAndIdentity: (() -> Void)?
+
     /// What a folder may hold when it goes to the Trash, checked after the grants read, right before the call.
     enum Contents: Sendable {
         case anything
@@ -157,6 +162,14 @@ enum UserFiles {
             try FileOps.copyFolderVerified(from: place, expected: expected, into: folder, name, target: target)
         } else if let target {
             try FileOps.copyFileVerified(from: place, expected: expected, into: folder, name, target: target)
+        } else if expected.isSymlink {
+            // AC9: a link's copy is verified and identified as ONE object: opened itself (O_SYMLINK), required to be
+            // a link whose text is the original's, and its identity taken from that same descriptor.
+            try FileOps.copyVerified(from: place.canonical, to: destination)
+            betweenLinkCopyAndIdentity?()
+            let linkCopy = try FileOps.linkIdentity(of: name, in: folder, sameTextAs: place)
+            if let target, !linkCopy.isSameItem(target) { throw Refused("The copy at \(destination) is not the one this step made.") }
+            return linkCopy
         } else {
             try FileOps.copyVerified(from: place.canonical, to: destination)
         }
@@ -189,12 +202,25 @@ enum UserFiles {
         try FileOps.requireOneComponent(name)
         let gate = SafetyGate(grantedRoots: await grants())   // the last await
         try proveTarget(folder, name, gate: gate)
+        var began = timespec()
+        clock_gettime(CLOCK_REALTIME, &began)
         guard mkdirat(folder.fd, name, mode) == 0 else {
             throw Refused("The folder \(Paths.join(folder.realPath, name)) could not be created: \(FileOps.errnoText()).")
         }
+        betweenFolderCreateAndOpen?()
         let fd = openat(folder.fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw Refused("The new folder \(Paths.join(folder.realPath, name)) could not be opened: \(FileOps.errnoText()).") }
         let made = try FileOps.Folder(fd: fd)
+        // AC8: a folder cannot be created and held in one call, so what was opened must prove, on its own handle,
+        // that it is the one this call made and holds nothing of the user's: empty, owned by this user, no wider
+        // mode than asked, and (where the volume records it) born no earlier than this call began.
+        var st = stat()
+        guard fstat(made.fd, &st) == 0, st.st_mode & S_IFMT == S_IFDIR, st.st_uid == geteuid(),
+              (st.st_mode & 0o7777) & ~mode == 0,
+              st.st_birthtimespec.tv_sec == 0 || st.st_birthtimespec.tv_sec >= began.tv_sec - 1,
+              let inside = FileOps.names(inOpened: made), inside.isEmpty else {
+            throw Refused("The folder at \(made.realPath) is not the one this step just made, so it was left alone.")
+        }
         guard let identity = FileOps.identity(in: made) else { throw Refused("The new folder \(made.realPath) could not be read.") }
         return (made, identity)
     }

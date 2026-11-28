@@ -141,8 +141,8 @@ public struct PlanApplier: PlanApplying {
                     try await log.markStarted(entry.id, original: source.identity, tempPath: temp, crossVolume: cross)
                 }
                 mover.onTempCreated = { box in try await log.recordTempIdentity(entry.id, device: box.device, inode: box.inode) }
-                mover.onCopyTarget = { copy in try await log.recordCopy(entry.id, copyInode: copy.inode, device: copy.device) }
-                mover.onCopied = { copy in try await log.recordCopy(entry.id, copyInode: copy.inode, device: copy.device) }
+                mover.onCopyTarget = { copy in try await log.recordCopy(entry.id, copyInode: copy.inode, device: copy.device, verified: false) }
+                mover.onCopied = { copy in try await log.recordCopy(entry.id, copyInode: copy.inode, device: copy.device, verified: true) }
                 mover.onSourceTrashed = { path in try await log.recordSourceTrash(entry.id, path: path) }
                 let (note, placed) = try await mover.moveProving(from: Paths.standardized(from), to: Paths.standardized(to),
                                                                  expected: source.identity, source: .granted)

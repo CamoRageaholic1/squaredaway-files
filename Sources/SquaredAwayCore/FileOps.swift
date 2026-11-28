@@ -149,6 +149,44 @@ enum FileOps {
         return (names, { child in identity(in: folder, child) })
     }
 
+    /// The names inside an already opened folder, read through that handle; nil if it cannot be read.
+    static func names(inOpened folder: Folder) -> [String]? {
+        let listing = dup(folder.fd)
+        guard listing >= 0, let dir = fdopendir(listing) else { if listing >= 0 { close(listing) }; return nil }
+        defer { closedir(dir) }
+        var names: [String] = []
+        while let entry = readdir(dir) {
+            let entryName = withUnsafePointer(to: &entry.pointee.d_name) { String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self)) }
+            if entryName != ".", entryName != ".." { names.append(entryName) }
+        }
+        return names
+    }
+
+    /// AC9: the link `name` in `folder`, opened itself (O_SYMLINK, never followed), required to be a link whose text
+    /// is the text of the original link at `original`; its identity is read from that same descriptor.
+    static func linkIdentity(of name: String, in folder: Folder, sameTextAs original: UserFiles.Place) throws -> FileIdentity {
+        func text(_ fd: Int32) -> String? {
+            var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) + 1)
+            let n = freadlink(fd, &buffer, buffer.count - 1)
+            guard n >= 0 else { return nil }
+            buffer[n] = 0
+            return String(cString: buffer)
+        }
+        let copyFD = openat(folder.fd, name, O_RDONLY | O_SYMLINK | O_CLOEXEC)
+        guard copyFD >= 0 else { throw Failure("The copied link could not be opened: \(errnoText()).") }
+        defer { close(copyFD) }
+        let originalFD = original.folder.map { openat($0.fd, original.name, O_RDONLY | O_SYMLINK | O_CLOEXEC) }
+            ?? open(original.canonical, O_RDONLY | O_SYMLINK | O_CLOEXEC)
+        guard originalFD >= 0 else { throw Failure("The original link could not be opened: \(errnoText()).") }
+        defer { close(originalFD) }
+        var st = stat()
+        guard fstat(copyFD, &st) == 0, st.st_mode & S_IFMT == S_IFLNK,
+              let copied = text(copyFD), let source = text(originalFD), copied == source else {
+            throw Failure("The copy of the link is not the link that was copied, so it was left alone.")
+        }
+        return FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino), isDirectory: false, isSymlink: true)
+    }
+
     static func identity(in folder: Folder, _ name: String) -> FileIdentity? {
         guard (try? requireOneComponent(name)) != nil else { return nil }
         var st = stat()

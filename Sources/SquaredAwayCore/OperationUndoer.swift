@@ -285,6 +285,10 @@ public struct OperationUndoer: OperationUndoing {
     /// copy); a result that disagrees is not used as a proof and the step is left alone.
     static func recordedResult(_ entry: OperationLog.Entry) throws -> FileSnapshot? {
         guard entry.resultIdentity != nil else { return nil }
+        // R2: a cross-volume step recorded before the copy's volume was journaled says so, not 'does not match'.
+        if entry.crossVolume, entry.copyDevice == nil {
+            throw Skip("This step was recorded by an older version, which did not write down which disk its copy is on, so it cannot be proven and was left alone.")
+        }
         guard let proven = Recovery.provenResult(entry) else {
             throw Skip("The record of where this item went does not match the item it was, so it was left alone.")
         }

@@ -82,7 +82,7 @@ extension OperationUndoer {
         if places.isEmpty, let trashed = Recovery.findInTrash(original, near: e.fromPath) { places.append(.trash(trashed)) }
         var copyNote = ""
         // AC5: a verified copy only by the copy's own journaled volume AND inode.
-        if e.crossVolume, let to = e.toPath, mayLook(to, inTrash: false, gate: gate), let copy = e.copyInode, let copyDevice = e.copyDevice,
+        if e.crossVolume, e.copyVerified, let to = e.toPath, mayLook(to, inTrash: false, gate: gate), let copy = e.copyInode, let copyDevice = e.copyDevice,
            let now = FileIdentity.of(Paths.standardized(to)), now.inode == copy, now.device == copyDevice {
             copyNote = " A verified copy is at \(to)."
         }
