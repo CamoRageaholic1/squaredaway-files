@@ -34,5 +34,11 @@ let package = Package(
             dependencies: ["ArborCore"],
             swiftSettings: [.unsafeFlags(["-swift-version", "5"])]
         ),
+        // Security review tests (owner: the security reviewer).
+        .testTarget(
+            name: "ArborSecurityTests",
+            dependencies: ["ArborCore"],
+            swiftSettings: [.unsafeFlags(["-swift-version", "5"])]
+        ),
     ]
 )
