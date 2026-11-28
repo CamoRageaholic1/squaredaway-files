@@ -1,0 +1,148 @@
+import Darwin
+import Foundation
+import Testing
+@testable import ArborCore
+
+// Resource exhaustion and crash vectors in hostile trees and rule sets. Anything that could crash, hang or
+// blow the stack runs in a child process with a timeout, so a failure is reported instead of killing the run.
+
+/// Builds a chain of `depth` nested one-letter folders with openat/mkdirat (the full path exceeds PATH_MAX).
+func makeDeepTree(at start: URL, depth: Int) throws {
+    var fd = open(start.path, O_RDONLY | O_DIRECTORY)
+    guard fd >= 0 else { throw SecError.setup("open \(start.path)") }
+    for _ in 0..<depth {
+        guard mkdirat(fd, "d", 0o700) == 0 else { close(fd); throw SecError.setup("mkdirat errno \(errno)") }
+        let next = openat(fd, "d", O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        close(fd)
+        guard next >= 0 else { throw SecError.setup("openat errno \(errno)") }
+        fd = next
+    }
+    _ = "leaf".withCString { name in
+        let leaf = openat(fd, name, O_CREAT | O_WRONLY, 0o600); if leaf >= 0 { close(leaf) }
+    }
+    close(fd)
+}
+
+/// Removes a tree made by makeDeepTree from the bottom up, without ever building a long path.
+func removeDeepTree(at start: URL) {
+    var fd = open(start.path, O_RDONLY | O_DIRECTORY)
+    guard fd >= 0 else { return }
+    var depth = 0
+    while true {
+        let next = openat(fd, "d", O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        if next < 0 { break }
+        close(fd); fd = next; depth += 1
+    }
+    _ = unlinkat(fd, "leaf", 0) // test fixture cleanup only
+    while depth > 0 {
+        let parent = openat(fd, "..", O_RDONLY | O_DIRECTORY)
+        close(fd)
+        guard parent >= 0 else { return }
+        _ = unlinkat(parent, "d", AT_REMOVEDIR) // test fixture cleanup only
+        fd = parent; depth -= 1
+    }
+    close(fd)
+}
+
+@Suite("Exhaustion and crash vectors", .enabled(if: SecurityRuntime.engineAvailable), .serialized)
+struct ExhaustionTests {
+
+    // SEC-016: a FIFO in the tree must never be opened (open blocks forever) by scan, summary or plan.
+    @Test func fifoInTreeIsNeverOpened() async throws {
+        let f = try await preparedFixture("fifo") { f in
+            #expect(mkfifo(f.root.appendingPathComponent("pipe.txt").path, 0o600) == 0)
+            try f.file("ordinary.txt", "x")
+        }
+        let outcome = try Child.run("childScanPlan", arg: f.base.path, timeout: 30, env: conditionsEnv([.extensionIn(["txt"])]))
+        #expect(outcome.cleanExit, "scan/summary/plan over a FIFO hung or crashed: \(outcome)")
+        var st = stat(); lstat(f.root.appendingPathComponent("pipe.txt").path, &st)
+        #expect(st.st_mode & S_IFMT == S_IFIFO)
+    }
+
+    // SEC-008: 600 empty sparse files of 16 PiB each sum past Int64.max. Summaries must not trap.
+    @Test func sparseFilesDoNotOverflowSummaries() async throws {
+        let f = try await preparedFixture("sparse") { f in
+            for i in 0..<600 {
+                let fd = open(f.root.appendingPathComponent("sparse-\(i)").path, O_CREAT | O_WRONLY, 0o600)
+                defer { close(fd) }
+                #expect(ftruncate(fd, 16 << 50) == 0)
+            }
+        }
+        let outcome = try Child.run("childScanPlan", arg: f.base.path, timeout: 60,
+                                    env: conditionsEnv([.sizeAtLeast(Int64.max), .sizeAtMost(0)]))
+        #expect(outcome.cleanExit, "summarizing sparse files crashed (Int64 overflow trap?): \(outcome)")
+    }
+
+    // SEC-017: 10,000 nested folders (path far beyond PATH_MAX). Summary must finish or fail, never crash.
+    @Test(.timeLimit(.minutes(5)))
+    func deepNestingDoesNotCrash() async throws {
+        let depth = Env.int("ARBOR_SEC_DEPTH", 10_000)
+        let f = try await preparedFixture("deep") { f in try makeDeepTree(at: f.root, depth: depth) }
+        f.cleanup.append { removeDeepTree(at: f.root) }
+        let outcome = try Child.run("childScanPlan", arg: f.base.path, timeout: 240)
+        #expect(outcome.cleanExit, "deep tree (\(depth) levels) crashed or hung the scanner/planner: \(outcome)")
+    }
+
+    // SEC-009: catastrophic-backtracking regex from a hostile rule set against an attacker-named file.
+    @Test func regexBacktrackingIsBounded() async throws {
+        let f = try await preparedFixture("redos") { f in try f.file(String(repeating: "a", count: 48) + "!", "x") }
+        let start = Date()
+        let outcome = try Child.run("childPlanConditions", arg: f.base.path, timeout: 30, env: conditionsEnv([.nameRegex("^(a+)+$")]))
+        #expect(outcome.cleanExit, "planning with (a+)+$ did not finish in 30 s: \(outcome.timedOut ? "timed out" : "\(outcome)")")
+        print("note: ReDoS plan took \(Date().timeIntervalSince(start))s")
+    }
+
+    // SEC-009: glob with many stars against a long attacker-named file.
+    @Test func globBacktrackingIsBounded() async throws {
+        let f = try await preparedFixture("globdos") { f in try f.file(String(repeating: "a", count: 250), "x") }
+        let pattern = String(repeating: "*a", count: 16) + "*b"
+        let outcome = try Child.run("childPlanConditions", arg: f.base.path, timeout: 30, env: conditionsEnv([.nameGlob(pattern)]))
+        #expect(outcome.cleanExit, "planning with a 16-star glob did not finish in 30 s: \(outcome.timedOut ? "timed out" : "\(outcome)")")
+    }
+
+    // SEC-018: extreme numbers in conditions (days * 86400 overflows Int) must not trap the planner.
+    @Test(arguments: [[Condition.olderThan(days: Int.max)], [.newerThan(days: Int.max)], [.olderThan(days: Int.min)],
+                      [.newerThan(days: Int.min)], [.sizeAtLeast(Int64.min)], [.sizeAtMost(Int64.max)], [.olderThan(days: 106_751_991_167_301)]])
+    func extremeNumbersDoNotTrap(conditions: [Condition]) async throws {
+        let f = try await preparedFixture("numbers") { f in try f.file("a.txt", "x") }
+        let outcome = try Child.run("childPlanConditions", arg: f.base.path, timeout: 30, env: conditionsEnv(conditions))
+        #expect(outcome.cleanExit, "planning with \(conditions) crashed: \(outcome)")
+    }
+
+    // Template expansion past NAME_MAX: blocked, file untouched, no partial work.
+    @Test func expansionPastNameMaxIsBlocked() async throws {
+        let f = try SecFixture("namemax"); let e = try await f.live()
+        let name = String(repeating: "n", count: 200) + ".txt"
+        let source = try f.file(name, "intact")
+        do {
+            let preview = try await f.plan(e, .rename(template: "{name}-{name}.{ext}"))
+            #expect(preview.items.allSatisfy { $0.isBlocked }, "a 400-byte destination name was not blocked")
+            _ = try await e.applier.apply(preview, progress: { _ in })
+        } catch { /* rejecting is fine */ }
+        #expect(f.content(source) == "intact")
+        #expect(try f.fm.contentsOfDirectory(atPath: f.root.path) == [name])
+    }
+
+    // Many tags on one file (a large Finder tag xattr): scanning and tag matching stay fast.
+    @Test func hugeTagListIsHandled() async throws {
+        let f = try SecFixture("tags"); let e = try await f.live()
+        let file = try f.file("tagged.txt", "x")
+        try setTags(file, (0..<5_000).map { "tag-\($0)" })
+        let start = Date()
+        let children = try await e.scanner.children(of: f.root)
+        let preview = try await f.plan(e, .addTag("extra"), [.hasTag("tag-4999")])
+        #expect(Date().timeIntervalSince(start) < 5)
+        #expect(children.count == 1)
+        #expect(preview.items.count == 1)
+    }
+
+    // A file with a 1 MB extended attribute (not a tag) must not be loaded into memory by the scanner.
+    @Test func giantXattrDoesNotSlowScan() async throws {
+        let f = try SecFixture("xattr"); let e = try await f.live()
+        let file = try f.file("big-xattr.txt", "x")
+        try setXattr(file.path, "com.example.huge", Data(count: 1 << 20))
+        let start = Date()
+        _ = try await e.scanner.children(of: f.root)
+        #expect(Date().timeIntervalSince(start) < 2)
+    }
+}
