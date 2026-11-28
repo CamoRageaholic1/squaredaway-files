@@ -1,0 +1,211 @@
+import Foundation
+
+/// RulePlanning: a dry run. Reads metadata of each root's top-level items (rules organize what sits in
+/// a root; they never reach into subfolders) and writes nothing, ever. Every preview it returns is
+/// registered with this engine, which is the only thing apply will accept.
+public struct RulePlanner: RulePlanning {
+    let grantedRoots: @Sendable () async -> [URL]
+    let registry: PlanRegistry
+
+    init(grantedRoots: @escaping @Sendable () async -> [URL], registry: PlanRegistry) {
+        self.grantedRoots = grantedRoots
+        self.registry = registry
+    }
+
+    private struct Draft {
+        var item: PlanItem
+        var sourceCanonical: String
+        var destinationCanonical: String?
+        var isDirectory: Bool
+    }
+
+    public func plan(ruleSet: RuleSet, roots: [URL]) async throws -> Plan {
+        try RuleValidator.validate(ruleSet)
+        let rules = try ruleSet.rules.filter(\.isEnabled).map(CompiledRule.init)
+        let gate = SafetyGate(grantedRoots: await grantedRoots())
+        let now = Date()
+        var drafts: [Draft] = []
+        var seenRoots = Set<String>()
+
+        for root in roots {
+            let rootPath = Paths.standardized(root)
+            guard seenRoots.insert(Paths.canonicalFolder(rootPath)).inserted else { continue }
+            let entries = try FileSystemScanner.listChildren(of: URL(fileURLWithPath: rootPath))
+            var sequence: [UUID: Int] = [:]
+            for info in entries {
+                guard let rule = try rules.first(where: { try $0.matches(info, now: now) }) else { continue }
+                sequence[rule.rule.id, default: 0] += 1
+                guard let op = operation(rule, for: info, root: rootPath, seq: sequence[rule.rule.id]!) else { continue }
+                let verdict = gate.check(op, expectedSource: info.snapshot)
+                guard verdict.refusal == nil else { continue }
+                drafts.append(draft(PlanItem(ruleID: rule.rule.id, ruleName: rule.rule.name, op: op,
+                                             issues: verdict.issues, expectedSource: info.snapshot)))
+            }
+        }
+        return issue(drafts, roots: roots, name: ruleSet.name)
+    }
+
+    /// Fixed rule id for operations the user asked for directly.
+    public static let manualRuleID = UUID(uuidString: "A4B0A4B0-0000-4000-8000-00000000A4B0")!
+
+    public func plan(manual ops: [PlanItem.Op], roots: [URL]) async throws -> Plan {
+        guard ops.count <= RuleValidationLimits.maximumManualOperations else {
+            throw ArborError.invalidPlan(reason: "more than \(RuleValidationLimits.maximumManualOperations) operations at once.")
+        }
+        let gate = SafetyGate(grantedRoots: await grantedRoots())
+        var drafts: [Draft] = []
+        for op in ops {
+            let name = Self.manualName(op)
+            let snapshot = FileSnapshot.of(Paths.standardized(op.source))
+            let verdict = gate.check(op, expectedSource: nil)
+            if let refusal = verdict.refusal { throw ArborError.invalidRule(rule: name, reason: refusal) }
+            drafts.append(draft(PlanItem(ruleID: Self.manualRuleID, ruleName: name, op: op,
+                                         issues: verdict.issues, expectedSource: snapshot)))
+        }
+        let names = Set(drafts.map(\.item.ruleName))
+        return issue(drafts, roots: roots, name: names.count == 1 ? names.first! : "Manual changes")
+    }
+
+    static func manualName(_ op: PlanItem.Op) -> String {
+        switch op {
+        case .rename: return "Rename"
+        case .move: return "Move"
+        case .trash: return "Move to Trash"
+        case .addTag: return "Add Tag"
+        }
+    }
+
+    private func draft(_ item: PlanItem) -> Draft {
+        let kind = item.expectedSource?.kind
+        return Draft(item: item, sourceCanonical: Paths.canonicalItem(Paths.standardized(item.op.source)),
+                     destinationCanonical: item.op.destination.map { Paths.canonicalItem(Paths.standardized($0)) },
+                     isDirectory: kind == .folder || kind == .package)
+    }
+
+    private func issue(_ drafts: [Draft], roots: [URL], name: String) -> Plan {
+        var drafts = drafts
+        resolveConflicts(&drafts)
+        let plan = Plan(roots: roots, items: drafts.map(\.item))
+        registry.register(plan, name: name)
+        return plan
+    }
+
+    /// Nil when the template yields no usable name for this item (empty, over 255 bytes, newly hidden).
+    private func operation(_ rule: CompiledRule, for item: ItemInfo, root: String, seq: Int) -> PlanItem.Op? {
+        let isDir = item.kind == .folder || item.kind == .package
+        switch rule.rule.action {
+        case .moveToTrash:
+            return .trash(url: item.url)
+        case .addTag(let tag):
+            return .addTag(url: item.url, tag: tag)
+        case .rename:
+            guard let template = rule.template else { return nil }
+            let expanded = template.expand(Template.Values(item: item, seq: seq))
+            guard let name = NameRules.validNewName(expanded, original: item.name) else { return nil }
+            let to = Paths.join(Paths.parent(item.path), name)
+            return .rename(from: item.url, to: URL(fileURLWithPath: to, isDirectory: isDir))
+        case .move:
+            guard let template = rule.template else { return nil }
+            var folder = template.expand(Template.Values(item: item, seq: seq))
+            if folder == "~" || folder.hasPrefix("~/") { folder = Paths.realHome + folder.dropFirst() }
+            else if !folder.hasPrefix("/") { folder = Paths.join(root, folder) }
+            folder = Paths.standardized(folder)
+            guard NameRules.validFolder(folder) else { return nil }
+            return .move(from: item.url, to: URL(fileURLWithPath: Paths.join(folder, item.diskName), isDirectory: isDir))
+        }
+    }
+
+    /// Items that would collide with each other. Plan order is apply order, so the earlier item keeps
+    /// the destination and later ones are blocked; the preview then shows exactly what apply will do.
+    private func resolveConflicts(_ drafts: inout [Draft]) {
+        func active(_ d: Draft) -> Bool { !d.item.isBlocked && !d.item.issues.contains(.noChange) }
+        func block(_ i: Int, _ issue: PlanItem.Issue) {
+            if !drafts[i].item.issues.contains(issue) { drafts[i].item.issues.append(issue) }
+        }
+
+        // Two items, one destination (compared case- and normalization-insensitively).
+        var claimed: [String: Int] = [:]
+        for i in drafts.indices where active(drafts[i]) {
+            guard let dest = drafts[i].destinationCanonical, let url = drafts[i].item.op.destination else { continue }
+            let key = Paths.key(dest)
+            if claimed[key] != nil { block(i, .destinationExists(url)) } else { claimed[key] = i }
+        }
+        // A destination inside a folder that another item moves, renames or trashes.
+        let changingFolders = drafts.indices.filter { active(drafts[$0]) && drafts[$0].isDirectory && !drafts[$0].item.op.isTag }
+        for j in drafts.indices where active(drafts[j]) {
+            guard let dest = drafts[j].destinationCanonical else { continue }
+            if changingFolders.contains(where: { $0 != j && Paths.isInside(dest, drafts[$0].sourceCanonical) }) {
+                block(j, .destinationInsideSource)
+            }
+        }
+        // A destination inside an earlier item's destination: that place will be taken by then.
+        for j in drafts.indices where active(drafts[j]) {
+            guard let dest = drafts[j].destinationCanonical else { continue }
+            for i in drafts.indices where i < j && active(drafts[i]) {
+                if let other = drafts[i].destinationCanonical, Paths.isInside(dest, other),
+                   let url = drafts[i].item.op.destination {
+                    block(j, .destinationExists(url)); break
+                }
+            }
+        }
+    }
+}
+
+extension PlanItem.Op {
+    var source: URL {
+        switch self {
+        case .move(let from, _), .rename(let from, _): return from
+        case .addTag(let url, _), .trash(let url): return url
+        }
+    }
+
+    var destination: URL? {
+        switch self {
+        case .move(_, let to), .rename(_, let to): return to
+        case .addTag, .trash: return nil
+        }
+    }
+
+    var isTag: Bool { if case .addTag = self { return true } else { return false } }
+
+    var kindName: String {
+        switch self {
+        case .move: return "move"
+        case .rename: return "rename"
+        case .addTag: return "addTag"
+        case .trash: return "trash"
+        }
+    }
+}
+
+/// Every preview this engine issued, exactly as issued: operations, source snapshots and blockers.
+/// Apply accepts a plan only if its id is here, and consumes the entry, so a preview is used once
+/// (also when that apply fails or is cancelled). A new engine instance starts empty: it needs a new preview.
+final class PlanRegistry: @unchecked Sendable {
+    struct Issued {
+        var name: String
+        var createdAt: Date
+        var items: [PlanItem]
+    }
+
+    static let maximumAge: TimeInterval = 24 * 3600
+    private let lock = NSLock()
+    private var issued: [UUID: Issued] = [:]
+    private var order: [UUID] = []
+    private let capacity = 256
+
+    func register(_ plan: Plan, name: String) {
+        lock.lock(); defer { lock.unlock() }
+        issued[plan.id] = Issued(name: name, createdAt: plan.createdAt, items: plan.items)
+        order.append(plan.id)
+        while order.count > capacity { issued[order.removeFirst()] = nil }
+    }
+
+    /// Removes and returns the issued plan, or nil if it is unknown, already used or expired.
+    func consume(_ id: UUID) -> Issued? {
+        lock.lock(); defer { lock.unlock() }
+        guard let entry = issued.removeValue(forKey: id) else { return nil }
+        order.removeAll { $0 == id }
+        return Date().timeIntervalSince(entry.createdAt) <= Self.maximumAge ? entry : nil
+    }
+}

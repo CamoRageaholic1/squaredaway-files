@@ -15,6 +15,7 @@ struct ItemInfo: Sendable {
     var isPlaceholder: Bool
     var isHidden: Bool          // dot-name or the hidden flag, except iCloud stubs
     var identity: FileIdentity
+    var snapshot: FileSnapshot
 
     var url: URL { URL(fileURLWithPath: path, isDirectory: kind == .folder || kind == .package) }
 
@@ -50,7 +51,6 @@ enum ItemReader {
 
     /// SF_DATALESS: the file's content lives in the cloud and reading it would download it.
     private static let dataless: UInt32 = 0x4000_0000
-    private static let tagsAttribute = "com.apple.metadata:_kMDItemUserTags"
     private static let iCloudDrive = Paths.realHome + "/Library/Mobile Documents"
 
     static func read(_ url: URL) throws -> ItemInfo {
@@ -85,24 +85,12 @@ enum ItemReader {
             size: kind == .file && stubName == nil ? Int64(st.st_size) : nil,
             modified: Date(timespec: st.st_mtimespec),
             created: Date(timespec: st.st_birthtimespec),
-            tags: readTags(path),
+            tags: TagStore.names(path),
             isPlaceholder: placeholder,
             isHidden: stubName == nil && (diskName.hasPrefix(".") || hiddenFlag),
             identity: FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino),
-                                   isDirectory: type == S_IFDIR, isSymlink: type == S_IFLNK))
-    }
-
-    /// Finder tags straight from their extended attribute, without following a symlink (the URL APIs
-    /// would report, and set, the link target's tags). Each entry is "Name" or "Name\n<color number>".
-    static func readTags(_ path: String) -> [String] {
-        let size = getxattr(path, tagsAttribute, nil, 0, 0, XATTR_NOFOLLOW)
-        guard size > 0, size < 1 << 20 else { return [] }
-        var data = Data(count: size)
-        let read = data.withUnsafeMutableBytes { getxattr(path, tagsAttribute, $0.baseAddress, size, 0, XATTR_NOFOLLOW) }
-        guard read > 0,
-              let list = try? PropertyListSerialization.propertyList(from: data.prefix(read), format: nil) as? [String]
-        else { return [] }
-        return list.map { $0.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? $0 }.filter { !$0.isEmpty }
+                                   isDirectory: type == S_IFDIR, isSymlink: type == S_IFLNK),
+            snapshot: FileSnapshot(stat: st, kind: kind))
     }
 
     static func isPackageFolder(_ url: URL) -> Bool {
@@ -122,6 +110,28 @@ enum ItemReader {
         guard isRegularFile, diskName.hasPrefix("."), diskName.hasSuffix(".icloud") else { return nil }
         let inner = diskName.dropFirst().dropLast(".icloud".count)
         return inner.isEmpty ? nil : String(inner)
+    }
+}
+
+extension FileSnapshot {
+    init(stat st: stat, kind: FileNode.Kind) {
+        self.init(device: Int64(st.st_dev), fileID: UInt64(st.st_ino), size: Int64(st.st_size),
+                  modifiedNanoseconds: Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec),
+                  changedNanoseconds: Int64(st.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(st.st_ctimespec.tv_nsec),
+                  kind: kind)
+    }
+
+    static func of(_ path: String) -> FileSnapshot? {
+        (try? ItemReader.read(path: path, name: Paths.lastComponent(path)))?.snapshot
+    }
+
+    /// The same object as when the snapshot was taken. Identity always; for a regular file also its size
+    /// and modification time, because a rule chose it by those. Not ctime: the system rewrites metadata
+    /// (quarantine, Spotlight) on its own. A folder or package is checked at the top level only.
+    func isSameObject(as now: FileSnapshot) -> Bool {
+        guard device == now.device, fileID == now.fileID, kind == now.kind else { return false }
+        if kind == .file { return size == now.size && modifiedNanoseconds == now.modifiedNanoseconds }
+        return true
     }
 }
 

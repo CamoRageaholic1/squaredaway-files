@@ -13,6 +13,10 @@ public enum ArborError: Error, Equatable, Sendable, LocalizedError {
     case operationLog(reason: String)
     case bookmark(reason: String)
     case runNotFound(UUID)
+    /// Apply accepts only a preview this engine issued, unchanged, once.
+    case invalidPlan(reason: String)
+    /// Another apply or undo is running on the same support directory (any engine instance or process).
+    case busy
 
     public var errorDescription: String? {
         switch self {
@@ -24,6 +28,8 @@ public enum ArborError: Error, Equatable, Sendable, LocalizedError {
         case .operationLog(let reason): return "The operation log could not be updated: \(reason)"
         case .bookmark(let reason): return "Folder access could not be saved or restored: \(reason)"
         case .runNotFound(let id): return "No run with id \(id) is in the operation log."
+        case .invalidPlan(let reason): return "This preview cannot be applied: \(reason) Make a new preview."
+        case .busy: return "Another apply or undo is still running. Wait for it to finish."
         }
     }
 }
