@@ -324,6 +324,43 @@ struct UndoPreviewSafetyTests {
         await e.roots.stopAccessingAll()
     }
 
+    /// The documented limit (chief, 08:10 and 08:25): the engine does not ask in advance whether the Trash
+    /// folder lets an item out, so the preview may promise a Trash restore that the system then refuses.
+    /// What must hold then is the file-safety part: undo skips the step and says why, the item stays in the
+    /// Trash with its bytes, and nothing appears at the original place. The preview's answer is printed,
+    /// not judged. Own disk image, so the read-only Trash folder cannot disturb another test.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aTrashThatWillNotLetGoLeavesTheItemSafeAndSaysWhy() async throws {
+        let image = try SafetyDiskImage(megabytes: 64); defer { image.detach() }
+        let f = try SafetyFixture(on: image); let e = try await f.live()
+        let file = try f.file("held-\(UUID().uuidString).txt", "still in the Trash")
+        let plan = try await e.planner.plan(manual: [.trash(url: file)], roots: [f.root])
+        let run = try await e.applier.apply(plan, progress: { _ in })
+        let entry = try #require(run.entries.first { $0.outcome == .done })
+        let trashed = try #require(entry.toPath)
+        try #require(image.owns(trashed), "trashed outside the test volume: \(trashed)")
+        let trashFolder = (trashed as NSString).deletingLastPathComponent
+        var before = stat()
+        try #require(lstat(trashFolder, &before) == 0)
+        try #require(chmod(trashFolder, 0o555) == 0)
+        defer { _ = chmod(trashFolder, before.st_mode & 0o7777) }   // test fixture cleanup only
+
+        let preview = try await e.undoer.undoPreview(for: run)
+        let report = try await e.undoer.undo(run)
+        print("UNDO-PREVIEW-NOTE read-only Trash: preview blocked \(preview.blocked.count) (\(preview.blocked.values.sorted())), undo restored \(report.restored), skipped: \(report.skipped.map { $0.message ?? "" })")
+        #expect(report.restored == 0 && report.skipped.count == 1)
+        #expect(report.skipped.first?.message?.isEmpty == false, "a skipped step must say why")
+        #expect(!f.exists(file), "nothing may appear at the original place")
+        #expect(try String(contentsOfFile: trashed, encoding: .utf8) == "still in the Trash")
+
+        // Once the Trash lets go again, the same undo finishes.
+        try #require(chmod(trashFolder, before.st_mode & 0o7777) == 0)
+        let again = try await e.undoer.undo(run)
+        #expect(again.restored == 1)
+        #expect(try f.content(file) == "still in the Trash")
+        await e.roots.stopAccessingAll()
+    }
+
     private func secondVolume() throws -> (SafetyDiskImage, URL) {
         let image = try SafetyDiskImage(megabytes: 64)
         let root = image.mount.appendingPathComponent("SquaredAwaySafety-preview-\(UUID().uuidString)")
