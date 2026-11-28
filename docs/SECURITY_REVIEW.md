@@ -19,9 +19,10 @@ of the granted folder) was fixed at its cause within the hour and retested with 
 a new apply-side fuzzer that catches it on the old engine and not on the new one. Take that finding as a warning
 about how young this code is: one night of fuzzing found a boundary break that review and 100 tests had missed.
 
-What stops me: three Lows are open (SEC-046, SEC-045, SEC-041), two residual risks wait for the owner's written
-acceptance (SEC-042, SEC-043), the sandboxed build has never been launched, and nobody has
-used the app on real folders, which the release gate requires anyway. More fuzzing time
+What stops me: four Lows are open (SEC-046, SEC-045, SEC-041, SEC-047), two residual risks wait for the owner's written
+acceptance (SEC-042, SEC-043), the sandboxed build has been launched once by a script I have read but not run
+(and whose own hygiene is SEC-047), and nobody has used the app on real folders, which the release gate requires
+anyway. More fuzzing time
 before the owner's trial would be well spent.
 
 ## Status
@@ -53,7 +54,8 @@ before the owner's trial would be well spent.
 | SEC-032 | Inspector Quick Looks hostile files on selection | Low | sonnet | **fixed** 4808f9a (preview on request by default) |
 | SEC-037 | `bundle.sh` splices environment into Info.plist | Low | sonnet | **fixed** 4808f9a, verified |
 | SEC-038 | Release binary carried the mock engine | Info | sonnet | **fixed** 4808f9a: 0 `MockEngine` strings in a release build |
-| SEC-026 | A busy rejection consumes the plan | Info | opus | by design; UI must say "preview again" |
+| SEC-047 | `scripts/sandbox-test.sh` runs against the real app's container and kills any running instance | Low | sonnet | open (test tooling, by reading) |
+| SEC-026 | A busy rejection consumes the plan | Info | opus | **fixed** 3463ee1 (lease taken before the plan is consumed; busy leaves the preview valid) |
 | C-001 | Debug driver / mock env switches in release | (High) | sonnet | **verified fixed** 9134303 |
 
 ## Open findings
@@ -171,6 +173,18 @@ linear and never reclaimed. It does not slow the engine down at this size: in th
 transaction at engine start, set `PRAGMA journal_size_limit`, and run `PRAGMA wal_checkpoint(TRUNCATE)` after each
 finished run. **Check:** `SoakTests.repeatedCyclesStayFlat` (prints sizes and timings), `logGrowthIsMeasured`.
 
+### SEC-047 The sandbox test shares the real app's data — Low (test tooling, by reading)
+`scripts/sandbox-test.sh` (4c08bef) builds a sandboxed DEBUG bundle with the real bundle id, so it runs in the real
+app's container (`~/Library/Containers/dev.camozeroday.squaredawayfiles`). It removes `Data` afterwards only if the
+container was empty before. Once the owner has used the sandboxed app, a test run adds its temporary folder to the
+owner's real roots list and its apply and undo runs to the owner's real journal, and leaves them there. It also
+starts with `pkill -f "SquaredAway Files.app/Contents/MacOS"`, which kills any running copy of the app, the owner's
+included. And it probes `~/Documents` and `~/Desktop` (read attempts that the sandbox should refuse): tests are not
+supposed to touch real user folders at all. Not run by me; this is from reading the script.
+**Fix:** give the `--sandbox-debug` bundle its own bundle id (for example `…squaredawayfiles.sandboxtest`) so it
+gets its own container, which the script may then create and remove freely; kill only the process it launched;
+drop the two real-folder probes (the never-granted temp folder already proves the point).
+
 ### SEC-042 Trash is detect-after — Low (residual, needs the owner's acceptance)
 `FileManager.trashItem` only takes a path. The engine opens the parent folder without following links, checks the
 item's identity, trashes by canonical path, then checks that what landed in the Trash is the same item, and marks the
@@ -254,8 +268,10 @@ All retests ran inside the write jail against committed code (commit in the Stat
   network, hardened runtime on both variants, entitlements verified after signing.
 
 ## Not checked yet (do not assume)
-- **The sandboxed build has never been launched.** Bookmark scope, Trash and `renameatx_np` behavior under the App
-  Sandbox are untested. Notarization is out of reach here (no Developer ID).
+- **The sandboxed build: launched by Sonnet, not by me.** `scripts/sandbox-test.sh` (4c08bef) reports a real
+  sandboxed run: folder grant, apply, relaunch with the bookmark restored, undo, and refusal of a never-granted
+  folder. I read the script (see SEC-047) but did not run it or verify its output. The Trash and cross-volume moves
+  under the sandbox are still untested. Notarization is out of reach here (no Developer ID).
 - **Soak** (now run, numbers below; it is opt-in with `ARBOR_SEC_SOAK=1` because it takes 25 minutes). At 20,000 files in one flat folder (engine `9e290eb`, before
   Opus's performance commit 38cafdc): first level listed in 0.75 s; plan 279 s (the quadratic conflict pass that
   38cafdc replaces); apply 66.7 s (3.3 ms per file, each with fully flushed journal commits); undo 38.4 s; all
