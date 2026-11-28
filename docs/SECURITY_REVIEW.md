@@ -77,6 +77,7 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
+| SEC-056 | `UserFiles.makeFolder` creates a folder with `mkdirat` and then opens it by name: a directory put at that name between the two calls is adopted as the folder the engine made (the folder sibling of the second vendor's AC7). For the top of a folder copy the adopted directory is journaled as the copy target, and a failed copy then sends it, with whatever it holds, to the Trash | Low | opus | **open**, source finding 14:45 at `66266e2`, not reproduced (needs a seam between the two calls) |
 | SEC-055 | The recovery report and Check Again take a journal-named place without asking whether it is inside the added folders: for an uncertain step whose item sits outside (forged journal, or a folder since removed from the app) the sheet offers "Check again, then Undo can put it back" and Check Again records the step as done there. Undo then refuses, so nothing on disk changes | Info | opus | **fixed** 8017bf8 + 0d432c9, retested 13:00 (a place outside: not found, not offered, "not inside the folders you added", nothing recorded; the folder the item came from no longer added, the end the second reader found: not offered, the sheet names that folder and says it must be added again; once it is added again the step is offered and undo puts the item back) |
 | SEC-054 | A cross-volume move of a FOLDER killed during the copy leaves its hidden copy folder (up to the full size of the folder) in the destination for good: recovery cannot prove what is inside is its own, leaves it, and no later launch looks again. The original is intact and the step names the place | Low | opus | **fixed** 6b0791a, retested 11:40 (found 11:05 at `5f75484`: 5 of 8 kills left 44 to 96 MB; on `6b0791a` 0 of 12 kills leave anything hidden, and in 7 of 8 the copy folder is in the destination volume's Trash with its copy; a failed copy leaves nothing either) |
 | SEC-053 | Recovery sends whatever exists at the journal's `temp_path` to the Trash, with no identity, containment or name check: a forged interrupted entry gets a never-added file or folder trashed when the journal is next read (at launch) | **High** | opus | **fixed** 38bda54, retested 09:45 (the forged entry gets nothing trashed, outside or inside the added folders; found 09:24 in the journal-side sweep, and independently by astra as R5) |
@@ -115,6 +116,39 @@ owner's trial would be well spent.
 | C-001 | Debug driver / mock env switches in release | (High) | sonnet | **verified fixed** 9134303 |
 
 ## Open findings
+
+### SEC-056 A folder the engine creates is identified by name, not by its creation — Low (OPEN, source finding 14:45 at `66266e2`)
+**What.** `UserFiles.makeFolder` (`UserFiles.swift:187`) creates the folder with `mkdirat` (`:192`), then opens it
+by name (`:195`) and returns the identity of whatever that open found (`:198`). A directory put at that name
+between the two calls is taken for the folder the engine just made. It is the folder sibling of the second vendor's
+AC7, which was the same thing for a file and was fixed in `66266e2` by reading the identity from the descriptor
+that created the file. A folder has no such descriptor: macOS cannot create a directory through `open`.
+
+**Not reproduced.** The window is two system calls with nothing between them. Showing it needs a test hook between
+`:192` and `:195`, as AC7's guard has. This is a finding from reading; the three effects below are read too.
+
+**The three callers.**
+1. `FileOps.swift:568`, the top of a folder copy (made first since SEC-054, and journaled as the copy target before
+   anything is copied into it). This is the harmful one. If the adopted directory already holds something, the copy
+   fails its compare, and the discard of the copy folder passes the contents rule, because the one thing inside IS
+   the journaled target: the copy folder goes to the Trash with that directory and everything in it.
+2. `FileOps.swift:545`, the copy folder itself: the copy is written into the adopted directory. Its later removal is
+   still held by the contents rule.
+3. `FileOps.swift:602`, a destination folder the run creates: journaled as created by the run; undo sends it to the
+   Trash only if it is empty.
+
+**Severity: Low.** Whoever does this must be able to write inside the user's folders (inside the engine's own
+hidden copy folder for case 1) and hit an instant between two calls; nothing is deleted, the Trash is the worst
+outcome. It is filed because it is the same kind the class is about: an identity taken as proven that was read by
+name after the fact. Neither independent reader raised it; one counted the folder as proven "by the handle that
+made it", and no handle makes a folder.
+
+**Fix direction.** There is no descriptor from the creation, so prove freshness on the opened handle before
+returning it: the directory must be empty, owned by this user, and born no earlier than a time read just before
+`mkdirat`. A directory moved in from elsewhere keeps its old birth time and fails; a fresh empty directory that
+someone else made in that instant is no different from the engine's own. Otherwise refuse and leave it.
+**Check:** a hook between the two calls, and a test that puts an older directory holding a file at the name there:
+it must be refused, left in place and never journaled. My seam fence must be told the hook's name.
 
 ### SEC-055 The recovery sheet does not ask "inside the added folders?" — Info (FIXED 8017bf8 + 0d432c9, retested)
 **Both ends closed (13:00 local, engine `0d432c9`).** The second end, described below, is fixed in `0d432c9`: when
