@@ -11,6 +11,9 @@ Fable update (2026-11-28, supersedes the run counts below where they differ):
 - Full jailed safety suite at 9e290eb: **96 tests, 93 PASS, 3 FAIL** (AS-013/014/015, the three open findings). AS-012 now PASSES (fixed in 15187bd), and its retry after unlocking passes too.
 - Cross-volume (invariant 4): `CrossVolumeSafetyTests.verifiedCopyTrashesOriginalAndUndoRestoresIt` and `failedCrossVolumeCopyPreservesSource` now RUN on real disk images made inside the jail (no env var needed) and PASS. The Trash step is asserted to stay on the test image. Kill mid-copy remains Mythos's (`CrossVolumeKillTests`).
 - Root grants: `reloadingRemovedRootClearsTheActiveRootCache` FAILS (AS-013). Rule store: atomic whole-version saves and failed-replacement preservation PASS; unreadable folder and leftover-temp crowding FAIL (AS-014, AS-015).
+- Re-check immediately before change (invariants 1, 3, 7): `CheckToChangeWindowTests.sourceReplacedWhileStartIsJournaledIsNotMoved` FAILS (AS-016). With the journal write held, a same-name replacement is moved and recorded done. The Trash variant has the same ordering by source reading; it is not run because it would reach a Trash.
+- Starter rule sets: `ExampleRuleSetTests` (plan-only) imports, validates and plans all six `docs/examples` files: 5 PASS; `screenshots-by-date.json` has a same-day `{seq}` collision that the engine safely blocks (routed to grok).
+- Full `scripts/check.sh` at 4fc60eb: BLOCKED, 6 red (smoke not jailed yet, Sonnet's jail-only core fixture, AS-013/014/015 plus the example, SEC-040 proofs, soak gated, mixed run). The severe-finding gates pass. Not green; see STATUS 01:08.
 - Not testable on this machine: a real dataless iCloud file inside a cross-volume folder copy under the no-materialize policy; power loss against `fsync`-only rule/bookmark writes.
 
 Earlier independent evidence (Astra, 2026-11-28):
