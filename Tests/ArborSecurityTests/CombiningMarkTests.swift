@@ -92,3 +92,86 @@ struct CombiningMarkEngineTests {
         #expect(second.isBlocked, "a move into a folder that the same plan renames away was not blocked: \(second.issues)")
     }
 }
+
+// SEC-044: a REAL ".." the engine cannot see.
+// Paths.components / parent / lastComponent split on Characters. In "../\u{0301}x" the second slash is fused with
+// the accent, so Swift sees ONE component "../́x" (not ".."), while the kernel splits on bytes and sees "..",
+// then "́x". The engine's checks then reason about a path the kernel does not use.
+// Everything here stays inside the fixture: the root's parent is the fixture's own base folder, inside the jail.
+@Suite("SEC-044: dot-dot hidden behind a combining mark", .enabled(if: SecurityRuntime.engineAvailable), .serialized)
+struct HiddenDotDotTests {
+    static let marks = ["\u{0301}", "\u{1A18}", "\u{FE0F}", "\u{200D}"]
+
+    /// Paths below the fixture base that are not inside root/ or support/ (compared on bytes).
+    static func outsideRoot(_ f: SecFixture) throws -> [String: SecEntry] {
+        try f.snapshot(f.base).filter { key, _ in
+            key != "." && key != "./root" && key != "./support" && key != "./outside"
+                && !key.utf8.starts(with: "./root/".utf8) && !key.utf8.starts(with: "./support/".utf8)
+        }
+    }
+
+    // The path arithmetic itself.
+    @Test(arguments: marks)
+    func pathArithmeticSplitsOnBytes(mark: String) {
+        // Byte-level search on purpose: String.contains("/../") would have the very bug under test.
+        func hasLiveDotDot(_ s: String) -> Bool { Data(s.utf8).range(of: Data("/../".utf8)) != nil }
+        let path = "/a/b/../" + mark + "x"
+        #expect(hasLiveDotDot(path))
+        #expect(!hasLiveDotDot(Paths.standardized(path)),
+                "standardized left a live dot-dot in \(Paths.standardized(path).debugDescription)")
+        #expect(Paths.parent("/a/b/" + mark + "x").utf8.elementsEqual("/a/b".utf8),
+                "parent of /a/b/<mark>x is \(Paths.parent("/a/b/" + mark + "x").debugDescription)")
+        #expect(Paths.lastComponent("/a/b/" + mark + "x").utf8.elementsEqual((mark + "x").utf8),
+                "lastComponent of /a/b/<mark>x is \(Paths.lastComponent("/a/b/" + mark + "x").debugDescription)")
+    }
+
+    // A manual rename whose new "name" is ../<mark>x: the file must not leave the granted root.
+    @Test(arguments: marks)
+    func renameCannotLeaveTheRootThroughAHiddenDotDot(mark: String) async throws {
+        let f = try SecFixture("hidden-rename"); let e = try await f.live()
+        let source = try f.file("a.txt", "inside")
+        let before = try Self.outsideRoot(f)
+        let sneaky = URL(fileURLWithPath: f.root.path + "/../" + mark + "x")
+        do {
+            let preview = try await e.planner.plan(manual: [.rename(from: source, to: sneaky)], roots: [f.root])
+            assertContained(preview, root: f.root)
+            _ = try? await e.applier.apply(preview, progress: { _ in })
+        } catch { /* refusing is fine */ }
+        let diff = snapshotDiff(before, try Self.outsideRoot(f))
+        #expect(diff.isEmpty, "something changed OUTSIDE the granted root: \(diff)")
+        #expect(f.content(source) == "inside", "the file left its place")
+    }
+
+    // A manual move into ../<mark>x/: nothing may be created outside the granted root.
+    @Test(arguments: marks)
+    func moveCannotCreateAnythingOutsideTheRoot(mark: String) async throws {
+        let f = try SecFixture("hidden-move"); let e = try await f.live()
+        let source = try f.file("a.txt", "inside")
+        let before = try Self.outsideRoot(f)
+        let sneaky = URL(fileURLWithPath: f.root.path + "/../" + mark + "x/a.txt")
+        do {
+            let preview = try await e.planner.plan(manual: [.move(from: source, to: sneaky)], roots: [f.root])
+            assertContained(preview, root: f.root)
+            _ = try? await e.applier.apply(preview, progress: { _ in })
+        } catch { /* refusing is fine */ }
+        let diff = snapshotDiff(before, try Self.outsideRoot(f))
+        #expect(diff.isEmpty, "something changed OUTSIDE the granted root: \(diff)")
+        #expect(f.content(source) == "inside" || f.exists(f.root.appendingPathComponent(mark + "x/a.txt")), "the file is gone")
+    }
+
+    // The same through a RULE (the imported-rule-set attacker): move template "../<mark>x".
+    @Test(arguments: marks)
+    func ruleTemplateCannotCreateAnythingOutsideTheRoot(mark: String) async throws {
+        let f = try SecFixture("hidden-rule"); let e = try await f.live()
+        let source = try f.file("a.txt", "inside")
+        let before = try Self.outsideRoot(f)
+        do {
+            let preview = try await f.plan(e, .move(toFolder: "../" + mark + "x"), [.extensionIn(["txt"])])
+            assertContained(preview, root: f.root)
+            _ = try? await e.applier.apply(preview, progress: { _ in })
+        } catch { /* refusing the template is fine */ }
+        let diff = snapshotDiff(before, try Self.outsideRoot(f))
+        #expect(diff.isEmpty, "a rule changed something OUTSIDE the granted root: \(diff)")
+        #expect(f.content(source) == "inside" || !f.exists(source))
+    }
+}

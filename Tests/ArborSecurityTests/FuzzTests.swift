@@ -18,8 +18,11 @@ struct FuzzGen {
     static let namePieces = [".", "..", "...", " ", ":", "\u{2215}", "\u{FF0F}", "~", "$HOME", "%2e", "e\u{0301}", "\u{00E9}",
                              "\u{202E}", "\u{200B}", "-", "a", "Z", "{", "}", "{name}", "\\", "\t", "\u{1F600}", "txt", "pdf",
                              ".txt", ".pdf", "\u{0130}", "\u{FB01}", "\u{3000}", "*", "?", "[", "]"]
+    // The last four hide a path separator from grapheme-based code (SEC-040 / SEC-044): a combining mark fuses
+    // with the "/" before it, and a Prepend character (U+0600) fuses with the "/" after it.
     static let templateLiterals = ["../", "..", "/", "~", ".", "\u{0}", "{", "}", "{{name}}", "{name", "a", "-", "\u{2215}",
-                                   "%2e%2e/", "/System", "\u{202E}", " ", "x", ".pdf"]
+                                   "%2e%2e/", "/System", "\u{202E}", " ", "x", ".pdf",
+                                   "\u{0301}", "../\u{0301}", "\u{0600}/", "/\u{FE0F}"]
     static let renameTokens = ["{name}", "{ext}", "{year}", "{month}", "{day}", "{seq}", "{parent}"]
     static let moveTokens = ["{year}", "{month}", "{day}", "{ext}", "{parent}"]
 
