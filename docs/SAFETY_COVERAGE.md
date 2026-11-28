@@ -9,7 +9,7 @@ Paths used below:
 
 Fable, 2026-11-28 01:44 (newest; supersedes the paragraphs below where they differ):
 - Full jailed safety suite after dcc0962, 32de317, 074881d: **108 tests, 108 PASS** (3 child entry points skipped). AS-017, AS-018, AS-019 verified fixed.
-- Added after that run and RED: `CheckToChangeWindowTests.identityIsCheckedAfterTheLastAwaitBeforeTheRename` (AS-020, Low, opus).
+- `CheckToChangeWindowTests.identityIsCheckedAfterTheLastAwaitBeforeTheRename` (AS-020): added RED, now PASS after 711c28f and d4203ca (01:52, jailed run of the window, journal-honesty and conflict tests, 8/8). The safety suite has no red test as of that run.
 - App-model probes now compile the real `RuleDrafts.swift`: **12 tests, 9 PASS, 3 RED** = `launchReadsTheLastRun` (AS-021, Medium), `uneditedConditionSurvivesTheEditorExactly` (AS-022, Low), `absurdNumbersAreRefusedBeforeConversion` (AS-023, Low), all sonnet's.
 - First release check that executed the soak (started before those fixes, mixed tree): 100,000 files, 3 cycles, every cycle restored 100,000, 8 open descriptors throughout, resident memory 102 / 197 / 103 MB. It failed on Mythos's listing limit only (6.1 s and 5.6 s against 5 s) on a machine that was also running other test builds. Not green.
 - Not covered: rendered windows, a real Quit during a live apply, and a real crash followed by a relaunch of the app itself (AS-021 is proven at the model level plus source reading).
