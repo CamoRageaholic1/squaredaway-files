@@ -379,7 +379,7 @@ struct Mover {
             try checkOccupant(existing, at: to, real: dstReal, source: source)
         }
         let sameVolume = device == source.identity.device
-        try checkChangeable(source, intoFolder: existingReal, sameVolume: sameVolume)
+        try checkChangeable(source, rule: rule, intoFolder: existingReal, sameVolume: sameVolume)
         return sameVolume
     }
 
@@ -387,19 +387,25 @@ struct Mover {
     /// or append-only flag and the folder must be writable; so must the folder it goes into (or, when that
     /// is still to be created, the folder it would be created in). A folder that changes parent also needs
     /// write access to itself; a copy to another volume needs read access to the item.
-    private func checkChangeable(_ source: Source, intoFolder target: String, sameVolume: Bool) throws {
+    /// The Trash folder itself is never asked (chief 08:25): inside the app sandbox it may not answer as the
+    /// system would act, so a restore out of the Trash is checked only for a lock on the item, and if the
+    /// system then refuses the move, undo skips it and says why.
+    private func checkChangeable(_ source: Source, rule: SourceRule, intoFolder target: String, sameVolume: Bool) throws {
         let st = try FileOps.Changeable.requireUnlocked(source.real, source.name)
         let leaving = Paths.parent(source.real)
-        let leavingStat = try FileOps.Changeable.requireUnlocked(leaving, "The folder \(leaving)")
-        try FileOps.Changeable.requireWritable(leaving, "The folder \(leaving)")
-        // In a folder with the sticky bit only the owner of an item (or of the folder) may move it.
-        if leavingStat.st_mode & S_ISVTX != 0, st.st_uid != geteuid(), leavingStat.st_uid != geteuid() {
-            throw FileOps.Failure("The folder \(leaving) is read-only, so it cannot be changed right now.")
+        if rule == .granted {
+            let leavingStat = try FileOps.Changeable.requireUnlocked(leaving, "The folder \(leaving)")
+            try FileOps.Changeable.requireWritable(leaving, "The folder \(leaving)")
+            // In a folder with the sticky bit only the owner of an item (or of the folder) may move it.
+            if leavingStat.st_mode & S_ISVTX != 0, st.st_uid != geteuid(), leavingStat.st_uid != geteuid() {
+                throw FileOps.Failure("The folder \(leaving) is read-only, so it cannot be changed right now.")
+            }
         }
         if !Paths.sameBytes(target, leaving) {
             try FileOps.Changeable.requireUnlocked(target, "The folder \(target)")
             try FileOps.Changeable.requireWritable(target, "The folder \(target)")
-            if source.identity.isDirectory { try FileOps.Changeable.requireWritable(source.real, source.name) }
+            // Not asked of a folder still in the Trash either: only its lock flags are (see above).
+            if source.identity.isDirectory, rule == .granted { try FileOps.Changeable.requireWritable(source.real, source.name) }
         }
         if !sameVolume { try FileOps.Changeable.requireReadable(source.real, source.name) }
     }
