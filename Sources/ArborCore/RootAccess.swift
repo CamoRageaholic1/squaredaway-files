@@ -16,6 +16,8 @@ import Foundation
 // - Storage: `roots.plist` in the support directory (directory 0700, file 0600, atomic replace). It holds an id,
 //   the path (for display and change detection only: never authority) and the bookmark data. Removing a root
 //   deletes its entry; when the last one goes the file is deleted.
+// - `lastRestoreIssues()` says which saved folders the last `restoreRoots` could not bring back and why (not found
+//   or disk not connected, damaged bookmark, now somewhere protected), so the app can tell the user.
 // - `currentRoots()` is the set of folders access is active for right now. The planner and applier use it as
 //   "current grants": a stored or caller-supplied path is never a grant by itself.
 
@@ -45,6 +47,7 @@ public actor RootAccess: RootAccessing {
     /// (an unsandboxed build); only a `true` is balanced with a stop.
     private struct Active { var path: String; var started: Bool }
     private var active: [UUID: Active] = [:]
+    private var restoreIssues: [RootRestoreIssue] = []
 
     public init(supportDirectory: URL) {
         self.supportDirectory = Paths.standardized(supportDirectory)
@@ -85,7 +88,10 @@ public actor RootAccess: RootAccessing {
         try save(stored)
     }
 
+    public func lastRestoreIssues() async -> [RootRestoreIssue] { restoreIssues }
+
     public func restoreRoots() async throws -> [URL] {
+        restoreIssues = []
         var stored = try load()
         var granted: [URL] = []
         var seen = Set<String>()
@@ -93,12 +99,19 @@ public actor RootAccess: RootAccessing {
         var dropped = Set<UUID>()
         for index in stored.roots.indices {
             let root = stored.roots[index]
-            guard let resolved = Self.resolve(root) else { continue }   // offline or gone: keep the entry, skip it
+            guard let resolved = Self.resolve(root) else {
+                // Offline or gone, or the bookmark is damaged: keep the entry (the disk may come back), skip it.
+                restoreIssues.append(RootRestoreIssue(path: root.path,
+                    reason: "It could not be found. Its disk may be disconnected, or the folder was moved or deleted."))
+                continue
+            }
             guard let path = try? Self.acceptableFolder(resolved.url.path) else {
                 // Now a protected place or no longer a folder (SR-F2): never granted, and forgotten.
                 stopIfActive(root.id)
                 dropped.insert(root.id)
                 changed = true
+                restoreIssues.append(RootRestoreIssue(path: root.path,
+                    reason: "It is now a protected place or no longer a folder, so it was removed from your folders."))
                 continue
             }
             var entry = root

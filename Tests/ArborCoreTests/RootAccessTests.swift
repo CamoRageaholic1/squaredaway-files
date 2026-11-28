@@ -93,6 +93,46 @@ struct RootAccessTests {
         #expect(FileManager.default.fileExists(atPath: roots(t)), "the entry must survive an offline volume or a deleted folder")
     }
 
+    @Test func restoreIssuesNameTheFoldersThatCameBackNot() async throws {
+        let t = try TempDir("roots-issues"); defer { t.remove() }
+        let keep = try t.folder("Keep"), gone = try t.folder("Gone")
+        let access = RootAccess(supportDirectory: support(t))
+        try await access.addRoot(keep); try await access.addRoot(gone)
+        await access.stopAccessingAll()
+        try FileManager.default.removeItem(at: gone)
+
+        let again = RootAccess(supportDirectory: support(t))
+        #expect(await again.lastRestoreIssues().isEmpty, "nothing to report before a restore")
+        let restored = try await again.restoreRoots()
+        #expect(restored.map { Paths.standardized($0) } == [Paths.canonicalFolder(t.p("Keep"))])
+        let issues = await again.lastRestoreIssues()
+        #expect(issues.count == 1)
+        #expect(issues.first?.path == Paths.canonicalFolder(t.p("Gone")))
+        #expect(issues.first?.reason.isEmpty == false)
+        await again.stopAccessingAll()
+        // The next restore starts from a clean slate.
+        try await again.removeRoot(URL(fileURLWithPath: Paths.canonicalFolder(t.p("Gone"))))
+        _ = try await again.restoreRoots()
+        #expect(await again.lastRestoreIssues().isEmpty)
+    }
+
+    @Test func aDamagedBookmarkIsReportedNotFatal() async throws {
+        let t = try TempDir("roots-garbage"); defer { t.remove() }
+        let good = try t.folder("Good")
+        let access = RootAccess(supportDirectory: support(t))
+        try await access.addRoot(good)
+        await access.stopAccessingAll()
+        // Replace the bookmark bytes with garbage but keep the file well-formed.
+        let url = URL(fileURLWithPath: roots(t))
+        var stored = try PropertyListDecoder().decode(RootAccess.Stored.self, from: Data(contentsOf: url))
+        stored.roots.append(RootAccess.StoredRoot(id: UUID(), path: "/nowhere/garbage", bookmark: Data(repeating: 7, count: 64), scoped: true))
+        try PropertyListEncoder().encode(stored).write(to: url)
+
+        let again = RootAccess(supportDirectory: support(t))
+        #expect(try await again.restoreRoots().count == 1)
+        #expect(await again.lastRestoreIssues().map(\.path) == ["/nowhere/garbage"])
+    }
+
     @Test func removingARootForgetsItCompletely() async throws {
         let t = try TempDir("roots-remove"); defer { t.remove() }
         let a = try t.folder("A"), b = try t.folder("B")

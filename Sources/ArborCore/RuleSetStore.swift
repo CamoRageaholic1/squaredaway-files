@@ -9,8 +9,8 @@ import Foundation
 //   never from the rule set's name, so no user text becomes a path. Folder 0700, files 0600, every write is
 //   atomic (temp file, fsync, rename).
 // - Format: `{"formatVersion": 1, "ruleSet": { ...the RuleSet... }}`. A version this build does not know is
-//   refused (`unsupportedFormatVersion`). A bare RuleSet JSON without `formatVersion` (what docs/RULES.md described before
-//   versioning) is still accepted on import as version 1.
+//   refused (`unsupportedFormatVersion`). A file with no `formatVersion` at all (a bare RuleSet) is refused
+//   with a message saying so (SR-F5): export it again from a current version.
 // - One policy for every way a rule set arrives: save, import and load all go through `RuleValidator` and the
 //   shared `RuleValidationLimits`. Bad input is rejected whole; nothing partial is ever saved.
 // - Reads are bounded BEFORE decoding: the opened object must be a regular file (a FIFO or device is refused
@@ -156,15 +156,13 @@ public actor RuleSetStore: RuleSetStoring {
         let header: Header
         do { header = try decoder.decode(Header.self, from: data) }
         catch { throw ArborError.invalidRuleSet(reason: "it is not a rule set file") }
-        let ruleSet: RuleSet
-        if let version = header.formatVersion {
-            guard version == formatVersion else { throw ArborError.unsupportedFormatVersion(version) }
-            do { ruleSet = try decoder.decode(Envelope.self, from: data).ruleSet }
-            catch { throw ArborError.invalidRuleSet(reason: "the rule set inside the file is malformed") }
-        } else {
-            do { ruleSet = try decoder.decode(RuleSet.self, from: data) }   // unversioned file, as docs/RULES.md first described
-            catch { throw ArborError.invalidRuleSet(reason: "it is not a rule set file") }
+        guard let version = header.formatVersion else {
+            throw ArborError.invalidRuleSet(reason: "the file has no format version, so it cannot be trusted as a rule set; export it again from a current version of the app")
         }
+        guard version == formatVersion else { throw ArborError.unsupportedFormatVersion(version) }
+        let ruleSet: RuleSet
+        do { ruleSet = try decoder.decode(Envelope.self, from: data).ruleSet }
+        catch { throw ArborError.invalidRuleSet(reason: "the rule set inside the file is malformed") }
         try RuleValidator.validate(ruleSet)
         return ruleSet
     }

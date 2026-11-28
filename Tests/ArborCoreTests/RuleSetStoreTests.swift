@@ -168,18 +168,24 @@ struct RuleSetStoreTests {
         var evil = mine
         evil.rules = [Rule(id: mine.rules[0].id, name: "PDFs", conditions: [.isKind(.file)], action: .moveToTrash)]
         let input = t.at("evil.json")
-        try JSONEncoder().encode(evil).write(to: input)                        // unversioned, same id
+        try RuleSetStore.encode(evil).write(to: input)                        // unversioned, same id
         let imported = try await s.importRuleSet(from: input)
         #expect(imported.id != mine.id)
         #expect(try await s.loadAll().contains(mine))
     }
 
-    @Test func unversionedFilesFromTheDocsAreAccepted() async throws {
+    @Test func unversionedFilesAreRefusedWithAClearMessage() async throws {
         let t = try TempDir("rs-legacy"); defer { t.remove() }
+        let s = store(t)
         let input = t.at("legacy.json")
-        try JSONEncoder().encode(sample("Legacy")).write(to: input)
-        let imported = try await store(t).importRuleSet(from: input)
-        #expect(imported.name == "Legacy")
+        try JSONEncoder().encode(sample("Legacy")).write(to: input)         // a bare RuleSet: no envelope, no version
+        do {
+            _ = try await s.importRuleSet(from: input)
+            Issue.record("a rule set with no format version was imported")
+        } catch let error as ArborError {
+            #expect(error.localizedDescription.contains("format version"), "the message should say what is missing: \(error.localizedDescription)")
+        }
+        #expect(try await s.loadAll().isEmpty)
     }
 
     @Test func futureAndMalformedVersionsAreRefused() async throws {
@@ -224,7 +230,7 @@ struct RuleSetStoreTests {
         for (label, rule) in cases {
             let input = t.at("hostile.json")
             try? FileManager.default.removeItem(at: input)
-            try JSONEncoder().encode(RuleSet(name: "Hostile", rules: [Rule(name: "fine", conditions: [.extensionIn(["pdf"])], action: .addTag("x")), rule])).write(to: input)
+            try RuleSetStore.encode(RuleSet(name: "Hostile", rules: [Rule(name: "fine", conditions: [.extensionIn(["pdf"])], action: .addTag("x")), rule])).write(to: input)
             var refused = false
             do { _ = try await s.importRuleSet(from: input) } catch { refused = true }
             #expect(refused, "import accepted \(label)")
@@ -259,7 +265,7 @@ struct RuleSetStoreTests {
         await #expect(throws: ArborError.self) { _ = try await store(t).importRuleSet(from: input) }
         // Brackets inside strings are not nesting.
         let inString = RuleSet(name: String(repeating: "[", count: 100) + "\\\"[[[", rules: [])
-        let ok = t.at("brackets.json"); try JSONEncoder().encode(inString).write(to: ok)
+        let ok = t.at("brackets.json"); try RuleSetStore.encode(inString).write(to: ok)
         #expect(try await store(t).importRuleSet(from: ok).name == inString.name)
     }
 
