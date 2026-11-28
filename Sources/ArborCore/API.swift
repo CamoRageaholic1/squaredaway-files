@@ -303,6 +303,47 @@ public protocol OperationUndoing: Sendable {
     func undo(_ run: OperationRun) async throws -> UndoReport
 }
 
+// MARK: - Recovery (runs the engine could not finish proving)
+
+/// Where the engine found the items of a run that ended `needsRecovery`, by the identity it journaled before each
+/// step. Read by the app so the user is told where things are, not just that something went wrong.
+public struct RecoveryReport: Sendable {
+    public struct Item: Identifiable, Sendable {
+        public enum Place: Hashable, Sendable {
+            case original(String)      // still where it was before the run: nothing happened to it
+            case destination(String)   // where the run was taking it: the step finished
+            case temporary(String)     // under one of the engine's own temporary names
+            case trash(String)
+            case notFound              // none of the known places (or the Trash could not be read)
+        }
+        public var id: UUID            // the entry id
+        public var entry: OperationEntry
+        public var places: [Place]     // every place the journaled identity was found; usually one
+        public var explanation: String // one plain sentence: where it is and what can still be done
+        public var canUndoAfterCheck: Bool
+        public init(id: UUID, entry: OperationEntry, places: [Place], explanation: String, canUndoAfterCheck: Bool) {
+            self.id = id; self.entry = entry; self.places = places
+            self.explanation = explanation; self.canUndoAfterCheck = canUndoAfterCheck
+        }
+    }
+    public var runID: UUID
+    public var items: [Item]           // only the uncertain entries (outcome needsRecovery or pending)
+    public init(runID: UUID, items: [Item]) { self.runID = runID; self.items = items }
+}
+
+public extension OperationUndoing {
+    /// Read-only. Looks for each uncertain entry's item by identity; changes nothing, not even the journal.
+    /// Default (for mocks): an empty report. The real undoer must implement it.
+    func recoveryReport(for run: OperationRun) async throws -> RecoveryReport {
+        RecoveryReport(runID: run.id, items: [])
+    }
+    /// Takes the run lease, looks again, and settles each entry that is now provable (found in exactly one place),
+    /// so undo can act on it. Writes only the journal, never a user file. Undo still never acts on an unproven entry.
+    func checkAgain(_ run: OperationRun) async throws -> RecoveryReport {
+        try await recoveryReport(for: run)
+    }
+}
+
 // MARK: - Root access (security-scoped bookmarks)
 
 public protocol RootAccessing: Sendable {

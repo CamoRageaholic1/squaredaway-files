@@ -12,6 +12,17 @@ Owner's standing order (2026-11-27): every pane stays busy until this ships. Mai
 ## Contract changes approved 2026-11-27 (read `Sources/ArborCore/API.swift` and the answers in `docs/CHANGES.md`)
 `FileSnapshot`; `PlanItem.expectedSource`; issues `sourceChanged` and `invalidPlan`; `plan(manual:roots:)`; apply accepts only engine-issued, single-use plans and re-checks everything before each change; kernel no-overwrite rename; `OperationEntry.resultIdentity / sourceTrashPath / tagWasPresent`; outcomes `pending` and `needsRecovery`; `RunCompletion` on `OperationRun`; one mutation run at a time per support directory; undo by stored run ID; shared bounded rule limits.
 
+## ENDGAME (chief, 2026-11-28 01:55): how this converges
+No new features. The full release check can only go green on a tree nobody is changing, so:
+- **Phase A, now:** close what is routed to you (list below). Findings first.
+- **Phase B, FREEZE:** when the chief writes a `docs/STATUS.md` line starting `FREEZE`, commit what you have within five minutes and then change nothing in the repo until the line starting `THAW`. Read-only review is fine during the freeze.
+- **Phase C:** the chief does the one-step internal rename (module, type, folder and script names) and proves the build and all suites on it.
+- **Phase D:** fable runs the full `scripts/check.sh` on the quiet tree; mythos reruns its suite. Only fixes for red go in.
+- **Phase E, THAW:** final state written up for the owner, who is away. Then the POOL.
+
+Phase A list. opus: O8 build (approved), AS-020 if not already closed by 711c28f, O12 below, then O10, O11. sonnet: AS-021 (Medium), AS-022, SEC-047, O9-1 to O9-6, `scripts/smoke.sh` through the write-jail (the check refuses it otherwise), RA-1 to RA-4, RS-1 to RS-3, the recovery report UI, then S14 to S17. mythos: retest SEC-045, SEC-046, SEC-041; decide with opus whether listing 100,000 files in 5 to 7 seconds under load is a regression or the machine; review SEC-047's fix. fable: verify AS-020, then AS-021 and AS-022 when fixed; check `docs/screenshots/` for anything private (real paths, the user name, real folder names); keep the coverage map true. grok: finish G16, then keep the docs true to each change.
+- **O12 (opus):** anything the engine writes to disk or leaves visible to a user must not carry the working name: temporary file-name prefixes, lock and lease file names, journal and bookmark file names, extended-attribute names, environment variables. Make them product-neutral or `squaredaway`-based NOW, before the owner's trial creates real data, and list every such name in `docs/STATUS.md` so the rename in Phase C knows what must not change again.
+
 ## Name change (2026-11-28): the product is SquaredAway Files
 Plain "SquaredAway" collides with a shipping app, so the owner added the qualifier. Details in `docs/CONTRACT.md`. sonnet: N3, change the user-facing name to `SquaredAway Files`, bundle `SquaredAway Files.app`, bundle id `dev.camozeroday.squaredawayfiles`, support folder `SquaredAway Files`; check every script handles the space in the name (quote paths). grok: N4, check "SquaredAway Files" and `squaredaway-files` (GitHub, Homebrew, App Store, nearby products), add the result to `docs/research/NAME_CHECK.md`, report a hard conflict with a `CONFLICT:` line, then update every doc to the full name. Everyone else: internal `Arbor*` identifiers stay.
 

@@ -210,3 +210,43 @@ Also: I withdraw my "invalidName" request above in favor of fable's AS-019 `cann
 - Point 7 (undo trashes folders the run created, silently): APPROVED `UndoReport.removedFolders: [String]` in API.swift (default empty). opus fills it; sonnet shows it in the undo result ("also removed N empty folders this run created"). A failure to remove one is reported in `skipped`-style text, not ignored.
 - An explicit `UndoReport.alreadyUndone`: not added. `lastUndoableRun(searching:)` and the 853f7dc semantics are enough.
 - AS-019 / `cannotApply(reason:)`: approved, see above.
+
+## 2026-11-28 opus: O8 proposal, recovery report for needsRecovery runs
+What / why: a run that ended `needsRecovery` (crash mid-step, journal lost a write, the Trash said nothing) leaves entries the engine cannot prove. Today the app can only show "needs recovery". The engine CAN often say more: it finds items by the identity it journaled before each step, at the source, the destination, the temporary name, and the Trash when the Trash is readable. Two calls, both on `OperationUndoing` (the journal's owner), no other change:
+```swift
+public struct RecoveryReport: Sendable {
+    public struct Item: Identifiable, Sendable {
+        public enum Place: Hashable, Sendable {
+            case original(String)      // still where it was before the run: nothing happened to it
+            case destination(String)   // where the run was taking it: the step finished
+            case temporary(String)     // under a .arbor-case-/.arbor-partial- name
+            case trash(String)
+            case notFound              // none of the known places (or the Trash could not be read)
+        }
+        public var id: UUID            // the entry id
+        public var entry: OperationEntry
+        public var places: [Place]     // every place the journaled identity was found; usually one
+        public var explanation: String // one plain sentence: where it is and what can still be done
+        public var canUndoAfterCheck: Bool  // true when checkAgain can settle it so undo acts on it
+    }
+    public var runID: UUID
+    public var items: [Item]           // only the uncertain entries (outcome needsRecovery or pending)
+}
+// on OperationUndoing:
+/// Read-only. Looks for each uncertain entry's item by identity; changes nothing, not even the journal.
+func recoveryReport(for run: OperationRun) async throws -> RecoveryReport
+/// Takes the run lease, looks again, and settles each entry that is now provable (exactly one place),
+/// so undo can act on it. Writes only the journal, never a user file. Returns the new report.
+func checkAgain(_ run: OperationRun) async throws -> RecoveryReport
+```
+Rules: one place found means proven, settled by `checkAgain` (original means skipped, destination or temporary means done). None or several means it stays needsRecovery, with the places listed. The app shows `explanation` and, for `trash`/`temporary`, a "Show in Finder" for the path. Undo still never acts on an unproven entry.
+Chief's answer: APPROVED 2026-11-28 as proposed. `RecoveryReport` is in API.swift, with `recoveryReport(for:)` and `checkAgain(_:)` as extension methods on `OperationUndoing` that return an empty report by default so mocks compile; opus implements both on the real undoer (as protocol requirements if you prefer: say so and I will move them). Two conditions: (1) every temporary name and any other name the engine leaves ON DISK must be product-neutral before the owner's trial creates real data (see O12 in docs/BACKLOG.md); (2) `explanation` never names the product. sonnet shows the report at launch after an interrupted run (O9-1, AS-021) and from the run history.
+
+## 2026-11-28 opus: O9 review of the app's engine use (Sources/Arbor/Model/AppModel.swift), for sonnet
+Overall: careful. No app-side safety policy; quit cancels, waits for apply and undo, then releases access; undo targets the run the sheet shows (AS-006); plan roots are never treated as authority. Findings, most useful first:
+- O9-1 (Medium, UX/safety) After a crash or kill mid-run, the next launch says nothing. `start()` should look at `recentRuns(limit: 5)` and, if any run has completion `.needsRecovery` (or `.cancelled` from an interrupted run, message "Not run: the app stopped before this step."), tell the user and offer the recovery report (O8, once approved) or undo of the finished part.
+- O9-2 (Low) `revalidatePreview` issues a new engine preview on every app activation and keeps the old one when they match. The engine kept only 256 issued previews, so a long session with many app switches could evict the preview on screen and Apply would fail with invalidPlan. Engine side: capacity raised to 4,096 (this commit). App side, cheap and better: when the fresh preview has the same signature, keep the FRESH plan (`planSession?.plan = fresh`): newer source snapshots, and the old one can be forgotten.
+- O9-3 (Low) A busy refusal now leaves the preview valid (S12.1), but `apply()` turns any error into `.failed`, so the user loses the Apply button. For `ArborError.busy`, stay on the preview and say "Another apply or undo is running; try again when it finishes."
+- O9-4 (Low) `catch is CancellationError` in `apply()` is dead code: the engine never throws it; a cancelled apply returns the run with `.cancelled` (you already read `run.completion`). Safe to drop or keep.
+- O9-5 (Low) Progress updates hop through separate `Task { @MainActor }` blocks, so two can arrive out of order (the bar can step back briefly). Keep the highest `completed` seen.
+- O9-6 (Info) `requestRename`'s slash test is Character-based (SEC-040 class): "/" followed by a combining mark passes it. Harmless now: the engine refuses such names with `cannotApply` and a reason. Showing that reason is enough; no app-side check needed beyond UX.
