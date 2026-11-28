@@ -118,7 +118,7 @@ The safety audit marks AS-019 fixed: a rule that matches a file the gate will no
 
 ## A row says Skipped, or the result says Failed
 
-Read the note on the row. Red notes are skipped on purpose:
+Read the note on the row. A skipped move in the result list can still read "Moved [name] to [folder]" beside the word "Skipped" (`OperationEntry.summary` uses the planned action for every outcome). That sentence is the action that was planned. It does not mean the file moved. Red notes are skipped on purpose:
 
 - The destination already exists. Rename or move the other item, or change the rule. SquaredAway Files will not overwrite. The result line can say the path "already exists, and nothing is ever overwritten."
 - "Would move a folder into itself."
