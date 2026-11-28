@@ -11,14 +11,15 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet.** As of 11:15 one finding is open in this review, a Low (SEC-054: a folder move
-killed during its copy leaves a hidden copy folder for good; the original is intact). Nothing above Low is open
-here. Since 09:45 the kind of bug behind SEC-052 and SEC-053 (a fact is checked, the world changes, the action
+**Would I ship today? Not yet.** As of 11:45 nothing is open in this review: the Low found at 11:05 (SEC-054: a
+folder move killed during its copy left a hidden copy folder for good; the original was intact) is fixed in
+`6b0791a` and retested, and the whole suite passes on that commit: 144 tests in 31 suites, no known issue. Both
+sanitizers have not yet been run on `6b0791a` (they were clean on `5f75484`). Since 09:45 the kind of bug behind SEC-052 and SEC-053 (a fact is checked, the world changes, the action
 relies on the old fact) was closed by construction: one place, `UserFiles`, makes every change to a user's file
 (`e90f3e5`, completed in `5f75484`), and the acceptance read of `5f75484` by a second reader calls the class closed.
-That verdict is theirs; mine is the fence that keeps it closed and the runs (see Checked and found clean): 139
-tests in 31 suites pass on `5f75484`. Open beside this review and not mine: one Low from that read (a file
-stranded under a temporary name is recorded where it is, but Check Again cannot settle it), with the engine lead.
+That verdict is theirs; mine is the fence that keeps it closed and the runs (see Checked and found clean). The one
+Low from that read (a file stranded under a temporary name was recorded where it is, but Check Again could not
+settle it) is fixed in `6b0791a` too, by the engine lead's and the data-integrity lead's account; I did not test it.
 Keep the lesson of the morning: a High (SEC-053: recovery sent whatever the journal named as its temporary copy
 to the Trash, so a forged journal entry got a never-added folder trashed at the next launch, with no click) and a
 Medium (SEC-052) were found after three full greens of the release gate, the Medium by a second reader. Both are
@@ -57,7 +58,7 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
-| SEC-054 | A cross-volume move of a FOLDER killed during the copy leaves its hidden copy folder (up to the full size of the folder) in the destination for good: recovery cannot prove what is inside is its own, leaves it, and no later launch looks again. The original is intact and the step names the place | Low | opus | **open**, found 11:05 at `5f75484` (4 of 4 kills: 44 to 96 MB left; `killMidFolderCopyKeepsTheOriginalAndTheStepNamesWhatIsLeft`, known issue) |
+| SEC-054 | A cross-volume move of a FOLDER killed during the copy leaves its hidden copy folder (up to the full size of the folder) in the destination for good: recovery cannot prove what is inside is its own, leaves it, and no later launch looks again. The original is intact and the step names the place | Low | opus | **fixed** 6b0791a, retested 11:40 (found 11:05 at `5f75484`: 5 of 8 kills left 44 to 96 MB; on `6b0791a` 0 of 12 kills leave anything hidden, and in 7 of 8 the copy folder is in the destination volume's Trash with its copy; a failed copy leaves nothing either) |
 | SEC-053 | Recovery sends whatever exists at the journal's `temp_path` to the Trash, with no identity, containment or name check: a forged interrupted entry gets a never-added file or folder trashed when the journal is next read (at launch) | **High** | opus | **fixed** 38bda54, retested 09:45 (the forged entry gets nothing trashed, outside or inside the added folders; found 09:24 in the journal-side sweep, and independently by astra as R5) |
 | SEC-052 | Undo's cross-volume cleanup sends the "verified copy" to the Trash without asking whether it is inside the added folders: a forged journal entry gets a never-added file trashed (the tampered-journal side of AS-028) | Medium | opus | **fixed** a07ce18, retested 09:30 (preview promises 0, undo restores 0 and says why, the never-added file stays) |
 | SEC-051 | The undo preview promises a step that undo then skips when the item is locked or a folder is read-only (the shared check does not look at whether a place may be changed) | Low | opus | **fixed** 64e523c + d6c82aa, retested 08:25 (all 5 cases blocked in the preview; fuzzer with locks and read-only folders: about 900 runs, 0 over-promises; read-only but movable things still put back) |
@@ -95,7 +96,21 @@ owner's trial would be well spent.
 
 ## Open findings
 
-### SEC-054 A killed folder copy leaves its hidden copy folder for good — Low (OPEN, found 11:05 at `5f75484`)
+### SEC-054 A killed folder copy leaves its hidden copy folder for good — Low (FIXED 6b0791a, retested)
+**Fix and retest (11:40 local, engine `6b0791a`, committed sources, jailed).** The top of a folder copy is now made
+through the choke point and its identity journaled before anything is copied into it, as for a file, so recovery
+can prove a half-copied tree is the engine's own and sends it, with its copy folder, to the Trash. Retested with
+the same kill: 12 kills over two runs, no hidden copy folder left in the destination in any of them (on `5f75484`:
+5 of 8). In the run that also looks into the destination volume's own Trash (8 kills), 7 fell after the copy
+folder existed, and in all 7 it was in that Trash holding its copy (12 of 12 files, 96 MB) with the step saying
+"The unfinished copy at <path> was moved to the Trash"; 1 fell before any copy folder existed. The original was
+intact at its place every time. The failed copy is covered too: a folder holding a pipe comes back as a failed
+step and leaves nothing hidden (`folderHoldingAPipeMovedToAnotherVolumeComesBack`). The refusal sentence now says
+"cannot prove is its own" where that is the reason. Two limits remain, both small and both stated on the board:
+killed in the instant after the top of a copy is made and before its identity reaches the journal, the copy folder
+is left holding that one empty item (not hit in 12 kills; the test allows exactly that and fails on any leftover
+holding copied data); and a link has no target made first, but a link copy is too short to interrupt in a test.
+*As found:*
 **What.** A FOLDER being moved to another volume is copied into the engine's own hidden folder,
 `.squaredaway-partial-<run>-<step>`, in the destination folder. If the app dies during the copy, the flush or the
 compare (force quit, crash, power), that hidden folder stays, holding the part or the whole of the copy. At the
@@ -674,6 +689,15 @@ All retests ran inside the write jail against committed code (commit in the Stat
   suites pass, 1 known issue (SEC-054). Sanitizers on `5f75484` (11:15, builds checked to be instrumented, the 15
   source scans left out because they do not execute engine code): ThreadSanitizer 126 tests in 30 suites, pass, no
   reports; AddressSanitizer 126 tests in 30 suites, pass, no reports. The suite has since grown to 143 tests.
+- **`6b0791a` (11:40, committed sources, jailed):** plain build, 144 tests in 31 suites pass, no known issue; the
+  four fences read 0, 0, 0 and "declared once, called once". Sanitizers on this commit: not run yet.
+- **A folder moved to another volume arrives as it left (`6b0791a`,
+  `crossVolumeFolderMoveKeepsContentsModesAndAttributes`).** The folder path changed in that commit (top made first
+  with mode 0700, items copied in, the folder's own attributes last), so this is new: 0 differences in names,
+  bytes, link text, modes (0750 on the folder, 0700 on an inner folder, 0640 on a file), extended attributes, the
+  Finder tag and times, folder times included; nothing hidden left in the destination; the original in the
+  test-owned Trash; and undo brings back a folder with 0 differences. Not compared: a link's own mode and time,
+  access lists.
 - **The journal side of F2 (`5f75484`).** A forged interrupted entry that names a folder carrying the engine's own
   temporary name for that run and step, with its true identity, is left alone when the folder holds a file the
   journal has no record of, and when it holds two files with one of them named as "the copy"; the step says where
@@ -682,8 +706,8 @@ All retests ran inside the write jail against committed code (commit in the Stat
   exactly one item the forger names. It goes to the Trash, not away. Only the engine makes folders with that name.
 - **A pipe inside a folder moved to another volume (`5f75484`).** The move comes back (the copy fails with
   "Operation not supported"), the step is recorded as failed, the file beside the pipe is intact at its place
-  (`folderHoldingAPipeMovedToAnotherVolumeComesBack`). The copy folder is left behind there too: SEC-054 again,
-  without a kill.
+  (`folderHoldingAPipeMovedToAnotherVolumeComesBack`). On `5f75484` the copy folder was left behind there too (SEC-054
+  without a kill); on `6b0791a` nothing hidden is left, and the test requires that.
 - **The test seam in the choke point** (`UserFiles.betweenCaseSteps`, in the engine lead's next commit): a hook
   called between the two renames of a case-only rename, compiled into the release build as well. In shipped code
   it is declared once, called once and assigned nowhere, so it is always nil in the app; a test fails if that

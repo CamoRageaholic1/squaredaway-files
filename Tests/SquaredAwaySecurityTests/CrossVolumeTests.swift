@@ -182,6 +182,63 @@ struct CrossVolumeTests {
         #expect(FileManager.default.contents(atPath: source.path) == bytes, "undo did not bring the original back")
     }
 
+    // A FOLDER across volumes. Its path through the engine changed in 6b0791a: the top of the copy is made first (mode
+    // 0700), each item is copied into it, and the folder's own attributes are copied last. Everything a user can see
+    // must still arrive: names, bytes, link text, modes, extended attributes and Finder tags of the folder itself and of
+    // everything in it, and the times of its files; and undo must bring exactly that back. Folder times are printed,
+    // not required: a rename into a new parent may touch them, which is the system's doing.
+    @Test(.timeLimit(.minutes(5)))
+    func crossVolumeFolderMoveKeepsContentsModesAndAttributes() async throws {
+        let (f, _, dest, e) = try await twoVolumeFixture("xfolder")
+        let source = f.root.appendingPathComponent("album"), target = dest.appendingPathComponent("album")
+        try f.file("album/a.txt", "alpha")
+        try f.file("album/inner/b.bin", String(repeating: "b", count: 70_000))
+        try f.dir("album/empty")
+        _ = try f.link("album/link", to: "a.txt")
+        try setXattr(source.path, "com.squaredaway.sec.folder", Data("on the folder".utf8))
+        try setXattr(source.appendingPathComponent("inner/b.bin").path, "com.squaredaway.sec.file", Data("on the file".utf8))
+        try setTags(source, ["SquaredAwaySecFolder"])
+        let old = Date(timeIntervalSince1970: 1_600_000_000)
+        for (i, relative) in ["a.txt", "inner/b.bin", "inner", "empty"].enumerated() {
+            try f.fm.setAttributes([.modificationDate: old.addingTimeInterval(Double(i) * 3_600)], ofItemAtPath: source.appendingPathComponent(relative).path)
+        }
+        #expect(chmod(source.appendingPathComponent("a.txt").path, 0o640) == 0 && chmod(source.appendingPathComponent("inner").path, 0o700) == 0)
+        #expect(chmod(source.path, 0o750) == 0)
+        try f.fm.setAttributes([.modificationDate: old.addingTimeInterval(86_400)], ofItemAtPath: source.path)
+
+        /// Links keep their kind and text; their own mode and time are not compared.
+        func seen(_ url: URL, folderTimes: Bool = false) throws -> [String: SecEntry] {
+            try f.snapshot(url, directoryMtimes: folderTimes).mapValues { entry in
+                var entry = entry
+                if entry.type == "link" { entry.mtime = nil; entry.mode = 0 }
+                return entry
+            }
+        }
+        let before = try seen(source), beforeWithTimes = try seen(source, folderTimes: true)
+        #expect(before.count == 6 && before["."]?.mode == 0o750, "the fixture is not what this test thinks it is: \(before.keys.sorted())")
+
+        let run = try await f.applyOps(e, [f.move(source, target)], roots: [f.root, dest])
+        let entry = try #require(run.entries.first)
+        #expect(entry.outcome == .done, "cross-volume move of a folder did not complete: \(entry.message ?? "")")
+        #expect(!f.exists(source), "the folder is still at its place after a done cross-volume move")
+        let lost = snapshotDiff(before, try seen(target))
+        #expect(lost.isEmpty, "the folder did not arrive as it left:\n\(lost.joined(separator: "\n"))")
+        let folderTimes = snapshotDiff(beforeWithTimes, try seen(target, folderTimes: true))
+        print("note: cross-volume folder move: \(lost.count) differences in names, bytes, modes, attributes and file times; with folder times compared too: \(folderTimes.count)\(folderTimes.isEmpty ? "" : " (\(folderTimes.joined(separator: "; ")))")")
+        let hidden = ((try? f.fm.contentsOfDirectory(atPath: dest.path)) ?? []).filter { $0.utf8.first == UInt8(ascii: ".") && $0 != ".DS_Store" }
+        #expect(hidden.isEmpty, "a finished cross-volume folder move left something hidden in the destination: \(hidden)")
+        let trashed = try #require(entry.sourceTrashPath, "the original's Trash location was not recorded")
+        #expect(TrashVolume.owns(trashed), "the original went to a Trash the test does not own: \(trashed)")
+
+        let report = try await e.undoer.undo(run)
+        #expect(report.restored == 1, "undo did not put the folder back: \(report)")
+        #expect(f.exists(source) && !f.exists(target), "after undo the folder is not back at its place, or its copy is still at the destination")
+        if f.exists(source) {
+            let changed = snapshotDiff(before, try seen(source))
+            #expect(changed.isEmpty, "undo brought back a folder that differs from the one that left:\n\(changed.joined(separator: "\n"))")
+        }
+    }
+
     // Disk full: the copy cannot complete. Source untouched; nothing incomplete under the final name.
     @Test(.timeLimit(.minutes(5)))
     func diskFullDuringCopyLeavesSourceAndNoFinalName() async throws {

@@ -208,7 +208,7 @@ struct SecEntry: Equatable, CustomStringConvertible {
     var mtime: Date?
     var mode: UInt16
     var description: String {
-        "\(type) bytes=\(bytes?.count ?? -1) link=\(link ?? "-") xattrs=\(xattrs.keys.sorted()) mtime=\(mtime.map { "\($0.timeIntervalSince1970)" } ?? "-")"
+        "\(type) bytes=\(bytes?.count ?? -1) link=\(link ?? "-") xattrs=\(xattrs.keys.sorted()) mtime=\(mtime.map { "\($0.timeIntervalSince1970)" } ?? "-") mode=\(String(mode, radix: 8))"
     }
 }
 

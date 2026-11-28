@@ -111,6 +111,9 @@ struct CrossVolumeKillTests {
         print("note: folder holding a pipe, moved to another volume: the child \(outcome.timedOut ? "HUNG and was killed after 30 s" : "came back (exit \(outcome.status))"); a.txt at the source: \(atSource ?? "absent"), at the destination: \(atTarget ?? "absent")")
         #expect(!outcome.timedOut, "moving a folder that holds a pipe to another volume never came back")
         #expect(atSource == "kept" || atTarget == "kept", "the file beside the pipe is at neither place")
+        // SEC-054 without a kill: a folder copy that FAILS part-way must not leave its copy folder behind either.
+        let hidden = ((try? f.fm.contentsOfDirectory(atPath: dest.path)) ?? []).filter { $0.utf8.first == UInt8(ascii: ".") && $0 != ".DS_Store" }
+        #expect(hidden.isEmpty, "the failed copy left a hidden copy folder in the destination: \(hidden)")
         let fresh = try await f.relaunch()
         if let run = try await fresh.undoer.lastRun(), let entry = run.entries.first {
             print("note: folder holding a pipe: the step is \(entry.outcome) (\(entry.message ?? "no message"))")
@@ -123,8 +126,9 @@ struct CrossVolumeKillTests {
     // engine's own and sends it to the Trash with its folder (the test above). A folder is copied whole and journaled
     // only once verified. Killed during the copy, the flush or the compare, it leaves the engine's copy folder holding a
     // tree the journal has no record of, and recovery leaves that alone: it cannot prove whose it is.
-    // Required here: the original intact, no partial under the final name, and whatever is left NAMED in the step's
-    // message. That it is left at all is SEC-054 (Low), a known issue; this test prints what is left each time.
+    // That was SEC-054 (Low, found on 5f75484: 44 to 96 MB left for good in 5 of 8 kills), fixed in 6b0791a.
+    // Required here: the original intact, no partial under the final name, no copy folder left holding copied data,
+    // and whatever is left NAMED in the step's message. This test prints what is left each time.
     // Knobs: SQUAREDAWAY_SEC_XKILL_FOLDER_ITERATIONS (default 4), SQUAREDAWAY_SEC_XKILL_FOLDER_FILE_MB (default 8, twelve files).
     @Test(.timeLimit(.minutes(20)))
     func killMidFolderCopyKeepsTheOriginalAndTheStepNamesWhatIsLeft() async throws {
@@ -144,10 +148,10 @@ struct CrossVolumeKillTests {
         }
         var duration = 1.0
         var outcomes: [String: Int] = [:]
-        var leftBehind = 0
+        var leftBehind = 0, sentToTrash = 0
 
         for i in -1..<iterations {
-            let (f, _, dest, e) = try await twoVolumeFixture("xkillf", megabytes: 400)
+            let (f, img, dest, e) = try await twoVolumeFixture("xkillf", megabytes: 400)
             await e.roots.stopAccessingAll()                       // the child is the only writer
             let source = f.root.appendingPathComponent("album"), target = dest.appendingPathComponent("album")
             try build(source)
@@ -201,10 +205,28 @@ struct CrossVolumeKillTests {
                 #expect(message.contains(name), "\(label): \(name) is left in \(dest.path) and the step's message does not name it: \(message)")
             }
             if !hidden.isEmpty { leftBehind += 1 }
-            outcomes["source \(sourceIntact ? "in place" : "moved"), destination \(destination), \(hidden.isEmpty ? "nothing hidden left" : "copy folder LEFT")", default: 0] += 1
-            withKnownIssue("SEC-054 (Low): a killed FOLDER copy leaves its hidden copy folder, and nothing removes it later", isIntermittent: true) {
-                #expect(hidden.isEmpty, "\(label): the interrupted copy left hidden partial files in the destination: \(hidden)")
+            // A copy folder that recovery removed is not gone: it is in the destination volume's own Trash, with what
+            // it held. Looking there tells a kill that fell before the copy folder existed from one that fell after.
+            let trash = img.mount.appendingPathComponent(".Trashes/\(getuid())")
+            let inTrash = ((try? f.fm.contentsOfDirectory(atPath: trash.path)) ?? []).filter { $0.hasPrefix(".squaredaway-partial-") }
+            for name in inTrash {
+                let inside = (try? f.snapshot(trash.appendingPathComponent(name))) ?? [:]
+                let fileCount = inside.values.filter { $0.type == "file" }.count
+                let byteCount = inside.values.reduce(0) { $0 + ($1.bytes?.count ?? 0) }
+                print("note: \(label): the copy folder is in the destination volume's Trash, holding \(fileCount) of 12 files, \(byteCount >> 20) MB; step \(entry.map { "\($0.outcome)" } ?? "none") says: \(message)")
             }
+            if !inTrash.isEmpty { sentToTrash += 1 }
+            let copyFolder = !hidden.isEmpty ? "copy folder LEFT" : (inTrash.isEmpty ? "no copy folder yet" : "copy folder sent to the Trash")
+            outcomes["source \(sourceIntact ? "in place" : "moved"), destination \(destination), \(copyFolder)", default: 0] += 1
+            // SEC-054, fixed in 6b0791a: the top of a folder copy is made and journaled before anything is copied into
+            // it, so recovery can prove a half-copied tree is its own and sends it to the Trash with its folder. One
+            // instant stays, for files and folders alike: killed after the top was made and before its identity reached
+            // the journal, the copy folder is left holding that one EMPTY item. Anything holding copied data fails here.
+            let holdingData = hidden.filter { name in
+                let inside = (try? f.snapshot(dest.appendingPathComponent(name))) ?? [:]
+                return inside.count > 2 || inside.values.contains { ($0.bytes?.count ?? 0) > 0 }
+            }
+            #expect(holdingData.isEmpty, "\(label): the interrupted copy left a hidden copy folder with copied data in the destination: \(holdingData)")
 
             if let run {
                 _ = try await fresh.undoer.undo(run)
@@ -219,6 +241,6 @@ struct CrossVolumeKillTests {
                 await again.roots.stopAccessingAll()
             }
         }
-        print("note: folder kill outcomes: \(outcomes.sorted { $0.key < $1.key }.map { "\($0.value)x \($0.key)" }.joined(separator: "; ")); copy folder left in \(leftBehind) of \(iterations)")
+        print("note: folder kill outcomes: \(outcomes.sorted { $0.key < $1.key }.map { "\($0.value)x \($0.key)" }.joined(separator: "; ")); copy folder left in \(leftBehind) of \(iterations), sent to the Trash in \(sentToTrash) of \(iterations)")
     }
 }
