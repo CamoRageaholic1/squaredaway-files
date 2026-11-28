@@ -304,6 +304,13 @@ All retests ran inside the write jail against committed code (commit in the Stat
   102 / 103 / 102 MB; journal 192 MB after the three runs (SEC-045). Memory and descriptors are flat at this size
   too. Listing a 100,000-entry folder is not instant; that is a performance note for the engine lead, not a safety
   matter. My sanitizer runs were sharing the machine during cycles 1 and 2.
+  **Is the slow listing a regression? No, it is the busy machine** (`PerfProbeTests`, 02:00 local, same build for
+  both engines, system load average about 85 from the other panes throughout). Current engine `161e7ee`: 2.1 to 4.1 s
+  per listing of 100,000 entries, 6.1 to 7.4 s with 28 extra busy threads. Engine before the speed-up (`d5bac42`):
+  3.9 to 4.4 s, and 14.3 to 19.2 s with the same extra load. So the current engine is about twice as fast, and the
+  5 to 7 s seen in the soaks matches its loaded figure. Where the time goes, measured with the same primitives:
+  reading the folder 0.3 s, `lstat` per entry 0.6 s, the Finder-tag attribute per entry 2.5 s, Finder-order sort
+  0.5 s. Reading tags only when a row is shown or a rule needs them would remove most of it.
 - **A true mid-copy unmount**: in `destinationUnmountedMidCopyNeverLosesSource` the 256 MB move finished before the
   forced detach took effect on this Mac, so the test verified the completed-move outcome. The SIGKILL test covers an
   interrupted copy; a volume that disappears during the copy itself has not been observed.
