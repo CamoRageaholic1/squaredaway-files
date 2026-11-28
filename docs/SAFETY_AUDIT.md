@@ -378,7 +378,11 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 
 **Failing test:** `CheckToChangeWindowTests.rootRemovedWhileStartIsJournaledIsNotActedOn`. With the journal write lock held, the test removes the fixture root through `engine.roots.removeRoot`, then releases. Result: outcome `.done`, the folder now holds `b.txt` instead of `a.txt` (three failed assertions).
 
-**Fix:** after each journal write, re-read `grantedRoots()` and check source and destination against that fresh set together with the identity re-check (for example pass the applier's grant closure into the Mover and call it in `requireSameSource`).
+**Undo has the same ordering (source reading, not run):** `OperationUndoer.swift:43-45` builds the gate, then awaits `markUndoing`, then reverses. Undo's identity re-check is immediate (see AS-016), but its grant check uses the gate from before that write.
+
+**Fix:** after each journal write, re-read `grantedRoots()` and check source and destination against that fresh set together with the identity re-check (for example pass the applier's grant closure into the Mover and call it in `requireSameSource`). In undo, build the gate after `markUndoing`.
+
+**Also reviewed, no finding:** `trashEmptyCreatedFolders` (`OperationUndoer.swift:150-160`) only trashes a folder the run created when it is still the same folder, still granted, not protected and empty apart from `.DS_Store`; it uses the Trash, not removal, with no await between the emptiness check and the call.
 
 ### Suspected, routed to mythos (durability lane)
 
