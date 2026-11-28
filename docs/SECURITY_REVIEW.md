@@ -118,6 +118,14 @@ owner's trial would be well spent.
 ## Open findings
 
 ### SEC-056 A folder the engine creates is identified by name, not by its creation — Low (OPEN, source finding 14:45 at `66266e2`)
+**This is the second reader's AC8, not a new finding.** The second reader posted it at 14:39, with the same three
+callers and the same fix, a few minutes before my line; I had not read the board since 14:40 when I wrote mine.
+The ID stays here only so that this file points at it; AC8 is the name the team uses. The same post has AC9, which
+I did not see: the copy of a LINK has no target made first, is copied and compared by path, and is then identified
+by name, so something put at that name after the compare is adopted and published as the copy. And the
+data-integrity lead's control for AC7 showed that the file case was worse than a Trash move: with the old lines put
+back in a scratch copy, the other file's bytes were overwritten by the original's. Take the "Low" below with that
+in mind for the folder case: it is my reading, nobody has run it.
 **What.** `UserFiles.makeFolder` (`UserFiles.swift:187`) creates the folder with `mkdirat` (`:192`), then opens it
 by name (`:195`) and returns the identity of whatever that open found (`:198`). A directory put at that name
 between the two calls is taken for the folder the engine just made. It is the folder sibling of the second vendor's
