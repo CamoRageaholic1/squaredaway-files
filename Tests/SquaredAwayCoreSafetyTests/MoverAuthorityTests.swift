@@ -63,6 +63,60 @@ struct MoverAuthorityTests {
         #expect(text(held) == "the verified original")
     }
 
+    // MARK: AC7 (Astra, 2026-11-28 14:12): the file made for the copy is known by what was made, not by its name
+
+    /// The engine makes an empty file for the copy and journals its identity. If another file takes that
+    /// name right after the creation, the engine must still know its OWN file: the other file is never
+    /// written to, never given the destination name and never sent to the Trash, and the original stays.
+    /// The swap is made through opus's test seam between the creation and the identity read, for THIS
+    /// fixture only and once; other tests' file creations pass through untouched.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aFileThatTookTheNameOfTheNewCopyFileIsNeverWrittenPublishedOrTrashed() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let (image, destinationRoot) = try secondVolume(); defer { image.detach() }
+        let original = "the verified original", fixture = "not the engine's file"   // same size, other bytes
+        try #require(fixture.utf8.count == original.utf8.count)
+        let source = try f.file("ac7-\(UUID().uuidString).txt", original)
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        let held = image.mount.appendingPathComponent("held-\(UUID().uuidString)")
+        var mover = Mover(gate: SafetyGate(grantedRoots: [f.root, destinationRoot]))
+        let temp = Mutex<String?>(nil)
+        mover.onStart = { path, _ in temp.set(path) }
+        let journaledTarget = Mutex<FileIdentity?>(nil)
+        mover.onCopyTarget = { identity in journaledTarget.set(identity) }
+        let name = destination.lastPathComponent
+        let swappedAt = Mutex<String?>(nil), once = NSLock()
+        UserFiles.betweenFileCreateAndIdentity = {
+            once.lock(); defer { once.unlock() }
+            guard swappedAt.get() == nil, let t = temp.get() else { return }
+            let made = t + "/" + name
+            guard rename(made, held.path) == 0 else { return }        // park the engine's new empty file
+            if (try? Data(fixture.utf8).write(to: URL(fileURLWithPath: made))) != nil { swappedAt.set(made) }
+        }
+        defer { UserFiles.betweenFileCreateAndIdentity = nil }
+        var thrown: Error?, message: String?
+        do { message = try await moveAsApply(mover, from: source, to: destination, expected: try #require(FileIdentity.of(source.path))) }
+        catch { thrown = error }
+        UserFiles.betweenFileCreateAndIdentity = nil
+        let swapped = try #require(swappedAt.get(), "precondition: the seam put the other file at the new file's name")
+        let other = URL(fileURLWithPath: swapped)
+        let otherID = FileIdentity.of(swapped), parkedID = FileIdentity.of(held.path)
+        let target = journaledTarget.get()
+        var targetIsOwn: Bool?, targetIsOther: Bool?
+        if let target, let parkedID { targetIsOwn = target.isSameItem(parkedID) }
+        if let target, let otherID { targetIsOther = target.isSameItem(otherID) }
+        let parkedBytes = (try? Data(contentsOf: held).count) ?? -1
+        let atDestination = text(destination), otherNow = text(other), sourceNow = text(source)
+        print("AUTHORITY-NOTE AC7: other file now: \(otherNow ?? "gone"); at the destination name: \(atDestination ?? "nothing"); original: \(sourceNow ?? "gone"); the engine's parked file holds \(parkedBytes) bytes; journaled target is the engine's own file: \(String(describing: targetIsOwn)), is the other file: \(String(describing: targetIsOther)); message: \(message ?? "none"); error: \(thrown.map { "\($0)" } ?? "none")")
+        #expect(otherNow == fixture, "the file someone else put there was written to, moved or trashed")
+        #expect(atDestination == nil, "nothing may get the destination name when the copy file is not the engine's")
+        #expect(sourceNow == original, "the original must stay")
+        #expect(thrown != nil, "the move must be refused, not reported as done")
+        #expect(targetIsOther != true, "the journal names the other file as this run's copy")
+        #expect(targetIsOwn == true, "the journaled copy must be the file the engine made")
+    }
+
     /// F2, second place (fable-review 10:13): after the verified copy has been given its name, the copy
     /// folder is discarded. If someone put another file into that folder meanwhile, the folder is not the
     /// engine's empty leftover any more: it must stay, with that file, and the move itself still succeeds.

@@ -2,6 +2,8 @@
 
 ## Current verdict
 
+**AS-044 (Astra's AC7) VERIFIED FIXED at 66266e2 (Fable, 2026-11-28 14:39): guard through Opus's seam passes on the committed engine and fails on a scratch copy with the old lookup put back. Safety suite on 66266e2: 171 tests in 29 suites, PASS, no known issue. No full check has run on 66266e2. Still open: AS-043 (Low, observation).**
+
 **AS-039, AS-040, AS-041 AND AS-042 VERIFIED FIXED at bc8fc33 (Fable, 2026-11-28 14:14). The two paragraphs below are superseded. All five tests pass with their wrappers removed on the committed tree; the whole safety suite is 170 tests in 29 suites, PASS, no known issue. No finding above Low is open in this file. One Low observation is open: AS-043 (wording, and what it means for journals written before schema 4). No full check has run on bc8fc33: the fifth green (4090508) is older than these fixes. Not tested by me: S1 and S2 (window not reachable); they are closed by Opus's change as read, not by a test of mine.**
 
 **SUPERSEDED (14:08): AS-042, Medium, from fable-review's sweep (S3): undo acts on whatever the recorded result points to; reproduced for a move and for a tag in a scratch copy of the committed tree. S1 and S2 of that sweep have no test (their window cannot be reached from outside).**
@@ -642,6 +644,16 @@ All three reproduce on the committed engine 0d432c9 (the commit of the fifth gre
 **Failing test:** `CheckAgainSafetyTests.checkAgainDoesNotSettleAnItemWhoseFolderWasRemovedMeanwhile`: two unproven steps in two added folders; a second connection holds the journal's write lock while Check Again runs; the second folder is removed from the grants during the wait. The call waited 0.68 s, and the second step was recorded done.
 
 **Fix:** read the added folders again and recompute each item after the previous awaited write.
+
+### AS-044 — High by effect, very narrow window: a file that takes the name of the engine's new copy file is overwritten, given the destination name, and the original is trashed (Astra's AC7)
+
+**Severity reason:** the other file's own bytes are overwritten with the moved file's; that is not recoverable from the Trash. It needs another program to put a file at the engine's hidden copy-folder name between two system calls of the engine (create, then look up by name), so it is very unlikely by accident.
+
+**Status:** VERIFIED FIXED at 66266e2 (Fable, 2026-11-28 14:39). **Found by:** Astra, source read of bc8fc33, 14:12; pre-existing. **Where:** `UserFiles.makeFile` created the copy's file with O_EXCL, closed it, and returned the identity found by name. **Fix (opus):** the identity is read with `fstat` from the still-open descriptor of the file it created.
+
+**Test:** `MoverAuthorityTests.aFileThatTookTheNameOfTheNewCopyFileIsNeverWrittenPublishedOrTrashed`, through the seam `UserFiles.betweenFileCreateAndIdentity`: the engine's new empty file is parked and a same-size file with other bytes is put at its name. **On committed 66266e2: PASS.** The other file is byte-identical, nothing has the destination name, the original is in place, the journaled target is the engine's own file, and the move is refused: "The original or the file for its copy changed before the copy; nothing was copied. The folder for the copy was left at … (… holds something this step did not put there, so it was left where it is.)".
+
+**Control, so the guard is known to fail on the fault:** the same test in a scratch copy of the committed tree with the old lookup by name put back in `makeFile` (three lines, scratch only, removed afterwards): FAILS with 5 issues. The move reports done, the other file's bytes are replaced by the original's and it gets the destination name, the original is gone from its place, and the journaled target is not the engine's file. That is Astra's AC7 as described. It is a patched copy, not a commit; bc8fc33 itself has no seam to drive.
 
 ### AS-043 — Low, OBSERVATION for a decision: a move to another volume journaled before schema 4 can no longer be undone, and the message gives the wrong reason
 
