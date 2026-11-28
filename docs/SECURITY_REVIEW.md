@@ -3,12 +3,15 @@
 Reviewer: Mythos. **Pass 2**, 2026-11-28. Written 00:58 local against engine `9e290eb`; SEC-044 found 01:07 at
 `d5bac42` and its fix retested 01:30; the three Lows found in this pass retested 01:50; this verdict rewritten 01:58
 against engine `086c402` (tests `7d008cf`). Pass 1 (00:02) was written before the engine could run; this pass has
-run it. Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
+run it. **Phase D addendum, 03:55 local** (renamed tree, engine sources as of `eb01a07`): the soak's memory measure
+was wrong and is replaced, one Low finding is new (SEC-049), and the app now has one reviewed system-open call.
+Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
 **Would I ship today? Not yet, and it is close.** No Critical, High or Medium finding is open, and every engine
 finding in this review is fixed and retested, the last of them (SEC-048, Medium, found and fixed after 02:00)
-against engine `694889c`, where the whole suite passed again: 116 tests in 25 suites. The last full run inside the jail (engine `086c402`, ThreadSanitizer
+against engine `694889c`, where the whole suite passed again: 116 tests in 25 suites. In Phase D, on the renamed tree with the
+engine sources of `eb01a07`, it is 119 tests in 27 suites, all passing, with SEC-049 (Low, open) recorded as a known issue. The last full run inside the jail (engine `086c402`, ThreadSanitizer
 build, 114 tests in 24 suites) passed all 114 with no race reports; the AddressSanitizer run just before it reported
 nothing either.
 
@@ -16,14 +19,18 @@ What I would stand behind: the mutation path and the root boundary. Moves are th
 between verified folder handles, previews are bound to file identity, the journal is written and flushed before
 each change, and killing the process at random points during apply, undo, a case-only rename and a cross-volume
 copy (dozens of SIGKILLs per run) never lost, duplicated or half-copied a file, and undo always put things back.
-A soak of 100,000 files over three cycles restored every file each time with memory and descriptors flat.
+A soak of 100,000 files over three cycles restored every file each time with descriptors flat. Memory: nothing
+large survives a cycle, but it is not perfectly flat (9 MB more stays allocated after each 100,000-file cycle, under
+the 64 MB limit), and my earlier "memory flat" rested on a measure that could not tell; see the soak notes.
 The root escape found during this pass (SEC-044, High: a `..` hidden behind a combining character moved a file out
 of the granted folder) was fixed at its cause within the hour and retested with its proofs, 3,200 fuzzed plans and
 an apply-side fuzzer that catches it on the old engine and not on the new one; the syscall layer now also refuses
 any name that is not a single component (SEC-046). Take that finding as a warning about how young this code is:
 one night of fuzzing found a boundary break that review and 100 tests had missed.
 
-What stops me: two residual risks wait for the
+What stops me: one Low is open (SEC-049: previews that are never applied stay in memory, about 1.2 KB per file per
+preview, until the app is relaunched; no file is at risk, and I recommend fixing it before the owner's trial because
+iterating on rules over a big folder is exactly what a first trial does), two residual risks wait for the
 owner's written acceptance (SEC-042, SEC-043), the sandboxed build has been launched once by a script I have read
 but not run, the app's own rename check still looks for a slash the old way (harmless now, should be fixed), and
 nobody has used the app on real folders, which the release gate requires anyway. More fuzzing time before the
@@ -33,6 +40,7 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
+| SEC-049 | Previews that are never applied stay in memory: the engine keeps every issued preview (up to 4,096), about 1.2 KB per file each | Low | opus (+ sonnet) | **open**, found in Phase D; proof `AbandonedPreviewTests` (recorded as a known issue so the suite stays green) |
 | SEC-044 | Root escape: a `..` hidden behind a combining mark is honored by the kernel, unseen by the engine | **High** | opus (+ sonnet) | **fixed** 2377c23, retested (proofs, 3,200 fuzzed plans, apply-side fuzzer). App-side rename check: sonnet, not yet verified |
 | SEC-040 | "Inside" checks are grapheme-based: names starting with a combining mark defeat them | Medium | opus | **fixed** 2377c23, retested |
 | SEC-046 | `FileOps` accepts multi-component names: no last-line check at the syscall (SR-B5) | Low | opus | **fixed** 711c28f, retested (`FileOpsNameGuardTests` green; `RENAME_RESOLVE_BENEATH` added with a fallback) |
@@ -64,6 +72,37 @@ owner's trial would be well spent.
 | C-001 | Debug driver / mock env switches in release | (High) | sonnet | **verified fixed** 9134303 |
 
 ## Open findings
+
+### SEC-049 Previews that are never applied stay in memory — Low (OPEN, found in Phase D)
+**What.** `PlanRegistry` (`Sources/SquaredAwayCore/RulePlanner.swift:223`) keeps every preview the engine issued, with
+the operation and source snapshot of every file, so that apply accepts only what was issued. An entry leaves only by
+being applied, or after 4,096 newer previews (`capacity`, raised for O9 so that background re-plans cannot evict the
+preview on screen; the comment there says "entries are small", and they are not: an entry is the whole item list).
+There is no way to discard a preview, and the 24-hour age limit is only checked when a preview is applied.
+
+**Who makes abandoned previews.** Ordinary use. The app plans again every time it comes back to the front with a
+preview open (`AppModel.revalidatePreview`, `Sources/SquaredAwayFiles/Model/AppModel.swift:565`) and keeps the fresh
+plan; the old one stays in the registry. Refresh Preview does the same, and so does closing a preview without applying.
+
+**Measured** (live heap after each preview is dropped by its caller; engine `7079c2d`, which is `eb01a07` for the
+engine sources). In its own process, 24 abandoned previews of 2,000 files: 5.4 -> 59.6 MB, 2.3 MB per preview
+(`AbandonedPreviewTests.previewsThatAreNeverAppliedDoNotPileUp`). In a scratch probe at 20,000 files: +23.2, +24.2,
++23.9, +24.1, +24.3 MB for five previews in a row, so about 1.2 KB per file per preview and no levelling. That is
+about 120 MB for each abandoned preview of a 100,000-file folder.
+
+**Severity: Low**, by the scale used for SEC-045 and SEC-041: availability only. No file is touched or put at risk,
+nothing leaves the root, and relaunching the app clears it; if the app is killed for memory mid-apply, crash recovery
+is the path already proven by the SIGKILL tests. It is the fastest-growing of the Lows and it is reached without any
+attacker: fifty previews while tuning rules on a 20,000-file folder is over 1 GB.
+
+**Fix options (the engine lead's choice).** (a) Keep a digest per issued preview instead of its items: apply
+recomputes the digest of the plan it is handed, so single use and "only what was issued" still hold at about 100
+bytes per preview. (b) Let the app say a preview is replaced or closed (`discard(id)`, or a `replacing:` argument to
+`plan`), and call it from `revalidatePreview`, `refreshPreview` and the sheet's cancel. (c) Bound the registry by
+items held, not by preview count. With (b) or (c) the O9 case still has to hold: the preview on screen must stay
+applicable. **Check:** `AbandonedPreviewTests` (24 abandoned previews may add at most 16 MB; today 53 MB). When the
+fix lands that test fails on purpose ("known issue was not recorded") until I remove the known-issue wrapper in the
+retest. Requirement: SR-G5.
 
 ### SEC-046 `FileOps` accepts names that are not one component — Low (FIXED 711c28f, retested)
 **Retest:** `FileOpsNameGuardTests` (10 cases: `../x`, `../<mark>x`, `sub/x`, `..`, `.`, empty, and three source
@@ -284,7 +323,10 @@ All retests ran inside the write jail against committed code (commit in the Stat
 
 ## Checked and found clean
 - **No network, no process, no script surface** (source tripwires over all of `Sources/`; release binary links and
-  symbols). No deletion or truncation API outside the engine's own support files (tripwire, with the exempt files
+  symbols). One reviewed exception since Phase D (fadf6e2, 6b6a93a): the "Open Privacy Settings" button calls
+  `NSWorkspace.shared.open` once. `SourceSurfaceTests.privacySettingsLinksAreFixedSystemAddresses` allows exactly
+  that line and fails if the call appears anywhere else, leaves the private `PrivacySettings` enum, or can be given
+  anything but one of its fixed `x-apple.systempreferences:` literals (no interpolation, no file or web address). No deletion or truncation API outside the engine's own support files (tripwire, with the exempt files
   listed and reviewed in `SourceSurfaceTests.swift`).
 - **Plan authority**: forged, edited and replayed plans are refused; grants come from current bookmarks and are
   re-read before each step; a removed root stops the next change (`removedRootIsNoLongerGranted`, Astra's suite).
@@ -348,6 +390,28 @@ All retests ran inside the write jail against committed code (commit in the Stat
   5 to 7 s seen in the soaks matches its loaded figure. Where the time goes, measured with the same primitives:
   reading the folder 0.3 s, `lstat` per entry 0.6 s, the Finder-tag attribute per entry 2.5 s, Finder-order sort
   0.5 s. Reading tags only when a row is shown or a rule needs them would remove most of it.
+  **Phase D: the memory numbers above do not show what I said they showed.** Every "resident memory" figure in this
+  section was one sample per cycle, taken while that cycle's own plan, run, listing and undo report were still held,
+  of a counter that falls when pages are compressed and rises with free memory the allocator keeps. It read
+  102 / 197 / 103 MB in one 100,000-file soak and 384 / 134 / 435 MB in the Phase D release check (which failed on
+  it) with nothing leaking. Since 7079c2d the soak judges **live heap** (bytes allocated and not freed, from
+  `malloc_zone_statistics`), sampled after each cycle has returned, with the same rule and the same 64 MB limit, and
+  it first proves the instrument (64 MB held in small blocks reads 0 -> 65 -> 0 MB). I tried `phys_footprint` and do
+  not judge it: over 24 cycles of 5,000 files it wandered 19 to 51 MB with no trend, and
+  `malloc_zone_pressure_relief` returned nothing in any sample, so the allocator's share cannot be removed.
+  **100,000 files, three cycles, corrected measure (engine sources `eb01a07`, tests 7079c2d, 03:38 local): pass.**
+  All 100,000 planned and restored each cycle; descriptors 7 / 7 / 7; plan 29 / 31 / 31 s; apply 182 / 170 / 163 s;
+  listing 3.3 / 3.4 / 2.7 s; undo 131 / 125 / 112 s. Live heap after each cycle 15.4 / 24.6 / 33.7 MB.
+  Printed, not judged: peak footprint during the cycle 391 / 445 / 474 MB, resident 498 / 278 / 485 MB, malloc
+  holding 476 to 500 MB from the system with 32 MB in use at the end.
+  Two observations for the engine lead, neither a finding. (1) **Steady growth:** 9.1 MB more stays allocated after
+  each 100,000-file cycle and it did not level off (1.4 -> 3.8 MB over 24 cycles of 5,000 files). A scratch probe at
+  20,000 files puts it in two places: each folder listing leaves 0.7 to 1.1 MB behind, and each plan + apply + undo
+  about 0.6 MB. Cause not located; it could be the engine, Foundation, or how malloc counts partly used blocks.
+  At this rate it takes hundreds of 100,000-file runs in one session to matter. (2) **Working set:** a 100,000-file
+  cycle peaks at 400 to 470 MB of footprint. Whether that is higher than before the last engine commits I cannot
+  say: the old numbers were resident size at one instant. The engine has no `autoreleasepool` around its per-file
+  loops, which is the first place I would look.
 - **A true mid-copy unmount**: in `destinationUnmountedMidCopyNeverLosesSource` the 256 MB move finished before the
   forced detach took effect on this Mac, so the test verified the completed-move outcome. The SIGKILL test covers an
   interrupted copy; a volume that disappears during the copy itself has not been observed.
@@ -365,3 +429,13 @@ All retests ran inside the write jail against committed code (commit in the Stat
   path trashes runs on a disk image the test owns and asserts the Trash path is on it. I did not delete anything from
   the real Trash; that is the owner's folder.
 - My containment helper used `hasPrefix` (the SEC-040 bug). Fixed in 99a49e5.
+- The soak's memory check could not tell flat from not flat (one resident-size sample, taken mid-cycle). I reported
+  "memory flat" on it three times, and it then failed the Phase D release check with nothing leaking. Replaced in
+  7079c2d; the corrected measure then showed a small real growth the old one had hidden, and led to SEC-049.
+  A check has to be shown to detect the thing before its silence means anything: the soak now does that first.
+- My disk-image fixture waited on `hdiutil` with no time limit. At 03:48 the `newfs_apfs` step inside
+  `hdiutil create` went to sleep for good (0% CPU, waiting on the kernel) and held the whole suite for ten minutes,
+  until I stopped that one process of my own; the test that needed the image then failed, as it should. The fixture
+  now gives each `hdiutil` call 90 seconds, stops a stuck one from its deepest helper up, and tries a fresh image up
+  to three times, printing each retry. This is a hazard of this Mac tonight, not of the app: another suite's
+  `ArborSafety` image has been stuck the same way since about 01:10 (processes left alone, they are not mine).

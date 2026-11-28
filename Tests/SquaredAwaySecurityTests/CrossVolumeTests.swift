@@ -19,12 +19,26 @@ final class DiskImage {
     private(set) var attached = false
 
     init(in home: URL, megabytes: Int, readOnly: Bool = false) throws {
-        let tag = UUID().uuidString.prefix(6)
-        image = home.appendingPathComponent("vol-\(tag).sparseimage")
-        mount = home.appendingPathComponent("mnt-\(tag)")
+        // `hdiutil create` formats the image with newfs_apfs, and on 2026-11-28 that step went to sleep for good twice
+        // on this Mac (once for 10 minutes in this suite, once for hours in another), hanging the whole run. So the
+        // call has a time limit and the image is tried again under a new name. Every retry is printed.
+        var made: URL?, failure = ""
+        for attempt in 1...3 where made == nil {
+            let candidate = home.appendingPathComponent("vol-\(UUID().uuidString.prefix(6)).sparseimage")
+            do {
+                try Self.hdiutil(["create", "-quiet", "-size", "\(megabytes)m", "-fs", "APFS", "-volname", "SquaredAwaySec",
+                                  "-type", "SPARSE", candidate.path])
+                made = candidate
+            } catch {
+                failure = "\(error)"
+                print("note: disk image attempt \(attempt) of 3 failed (\(error))")
+                try? FileManager.default.removeItem(at: candidate)
+            }
+        }
+        guard let made else { throw SecError.setup("no disk image after 3 attempts: \(failure)") }
+        image = made
+        mount = home.appendingPathComponent("mnt-" + made.deletingPathExtension().lastPathComponent.dropFirst(4))
         try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
-        try Self.hdiutil(["create", "-quiet", "-size", "\(megabytes)m", "-fs", "APFS", "-volname", "SquaredAwaySec",
-                          "-type", "SPARSE", image.path])
         try attach(readOnly: readOnly)
     }
 
@@ -43,16 +57,47 @@ final class DiskImage {
 
     deinit { detach() }
 
+    /// Runs hdiutil with a time limit. A call that is still running at the limit is stopped from the leaves up: its
+    /// deepest helpers first (so hdiutil can clean up and exit by itself), then whatever is left.
     @discardableResult
-    static func hdiutil(_ args: [String]) throws -> Int32 {
+    static func hdiutil(_ args: [String], timeout: TimeInterval = 90) throws -> Int32 {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
         p.arguments = args
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
-        try p.run(); p.waitUntilExit()
+        try p.run()
+        let deadline = Date().addingTimeInterval(timeout)
+        while p.isRunning && Date() < deadline { usleep(50_000) }
+        if p.isRunning {
+            let tree = descendants(of: p.processIdentifier)
+            for pid in tree.reversed() { kill(pid, SIGTERM) }
+            let grace = Date().addingTimeInterval(15)
+            while p.isRunning && Date() < grace { usleep(50_000) }
+            if p.isRunning { for pid in tree.reversed() + [p.processIdentifier] { kill(pid, SIGKILL) } }
+            p.waitUntilExit()
+            throw SecError.setup("hdiutil \(args.first ?? "") did not finish in \(Int(timeout)) s and was stopped")
+        }
         guard p.terminationStatus == 0 else { throw SecError.setup("hdiutil \(args.first ?? "") exited \(p.terminationStatus)") }
         return p.terminationStatus
+    }
+
+    /// Children, grandchildren and so on of `pid`, parents before children.
+    private static func descendants(of pid: pid_t) -> [pid_t] {
+        var found: [pid_t] = [], frontier = [pid]
+        while let parent = frontier.popLast() {
+            let p = Process(), out = Pipe()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+            p.arguments = ["-P", String(parent)]
+            p.standardOutput = out
+            p.standardError = FileHandle.nullDevice
+            guard (try? p.run()) != nil else { continue }
+            let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            p.waitUntilExit()
+            let children = text.split(separator: "\n").compactMap { pid_t($0) }
+            found += children; frontier += children
+        }
+        return found
     }
 }
 

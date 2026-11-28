@@ -151,6 +151,10 @@ see `PlatformHazardTests`. Contract text in `API.swift` wins where this is silen
 - **SR-G4** Scanner and summaries: metadata only (`lstat`/`getattrlistbulk`/FTS with `FTS_PHYSICAL`), no recursion
   that grows with depth, a path that exceeds `PATH_MAX` is reported and skipped, never a crash.
   **Check:** `deepNestingDoesNotCrash`, `fifoInTreeIsNeverOpened`.
+- **SR-G5** (added 2026-11-28, SEC-049) Previews: memory held for previews that were never applied is bounded
+  whatever their number. A preview the app has replaced or closed is released, or the engine keeps only a small
+  fixed amount per issued preview (a digest, not the item list). The preview on screen stays applicable (O9).
+  **Check:** `AbandonedPreviewTests.previewsThatAreNeverAppliedDoNotPileUp` (24 abandoned previews add at most 16 MB).
 
 ## H. Build and distribution
 - **SR-H1** Release builds without `-enable-testing`. **Check:** `releaseBuildIsNotTestable`.
