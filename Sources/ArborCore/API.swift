@@ -153,6 +153,10 @@ public struct PlanItem: Identifiable, Hashable, Sendable {
         case sourceMissing
         case sourceChanged                    // the file at the source is not the one that was previewed
         case invalidPlan                      // plan not issued by this engine, edited, already used, or expired
+        /// The rule matched this item but the change can never be made (name over 255 bytes, a name that is or
+        /// renders as "." or "..", a tag on a link or special file, ...). Shown blocked with the engine's own
+        /// sentence. A matched item is NEVER left out of a preview: both planners return it with this issue.
+        case cannotApply(reason: String)
         // warnings
         case caseOnlyRename                   // needs the two-step rename
         case crossVolume                      // copy, verify, then trash the source: slow, can fail halfway
@@ -161,7 +165,7 @@ public struct PlanItem: Identifiable, Hashable, Sendable {
             switch self {
             case .destinationExists, .destinationInsideSource, .outsideGrantedRoot,
                  .protectedPath, .iCloudNotDownloaded, .sourceMissing,
-                 .sourceChanged, .invalidPlan: return true
+                 .sourceChanged, .invalidPlan, .cannotApply: return true
             case .caseOnlyRename, .crossVolume, .noChange: return false
             }
         }
@@ -257,7 +261,12 @@ public struct OperationRun: Identifiable, Codable, Hashable, Sendable {
 public struct UndoReport: Sendable {
     public var restored: Int
     public var skipped: [OperationEntry]   // could not be restored (moved again, missing, destination now occupied)
-    public init(restored: Int, skipped: [OperationEntry]) { self.restored = restored; self.skipped = skipped }
+    /// Paths of empty folders this run had created and undo moved to the Trash (never a folder that existed before
+    /// the run, never a non-empty one). The app tells the user; nothing disappears silently.
+    public var removedFolders: [String]
+    public init(restored: Int, skipped: [OperationEntry], removedFolders: [String] = []) {
+        self.restored = restored; self.skipped = skipped; self.removedFolders = removedFolders
+    }
 }
 
 public protocol PlanApplying: Sendable {
@@ -325,11 +334,28 @@ public extension RootAccessing {
 /// import size, JSON depth, rule and condition counts, pattern and template length). Regex matching must be bounded
 /// in time, not just in pattern length. Bad input is rejected whole; nothing partial is saved.
 public protocol RuleSetStoring: Sendable {
+    /// Saved rule sets that the last `loadAll()` could not load (no longer valid, unreadable, wrong version), with a
+    /// reason the app can show. A saved rule set never vanishes from the app without a word. Default is empty; the
+    /// real store must override it.
+    func lastLoadIssues() async -> [RuleSetLoadIssue]
     func loadAll() async throws -> [RuleSet]
     func save(_ ruleSet: RuleSet) async throws
     func delete(_ ruleSet: RuleSet) async throws
     func export(_ ruleSet: RuleSet, to url: URL) async throws
     func importRuleSet(from url: URL) async throws -> RuleSet
+}
+
+public struct RuleSetLoadIssue: Hashable, Sendable {
+    public var fileName: String
+    public var ruleSetName: String?
+    public var reason: String
+    public init(fileName: String, ruleSetName: String? = nil, reason: String) {
+        self.fileName = fileName; self.ruleSetName = ruleSetName; self.reason = reason
+    }
+}
+
+public extension RuleSetStoring {
+    func lastLoadIssues() async -> [RuleSetLoadIssue] { [] }
 }
 
 // MARK: - Facade

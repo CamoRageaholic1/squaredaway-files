@@ -216,6 +216,7 @@ enum IssueText {
         case .sourceMissing: return "It is no longer there."
         case .sourceChanged: return "It is not the item that was previewed."
         case .invalidPlan: return "The preview is no longer valid."
+        case .cannotApply(let reason): return reason
         case .caseOnlyRename: return "Only the letter case changes."
         case .crossVolume: return "It moves to another disk."
         case .noChange: return "Nothing to change."

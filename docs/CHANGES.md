@@ -143,7 +143,7 @@ Verdict: good to keep. Canonical, protected-checked roots (`acceptableFolder` us
 - RA-2 (Low) `PrivateFiles.ensureDirectory` (line 298) quietly chmods a group/world-accessible support folder to 0700; the journal refuses one that is group/world-writable (SR-D1). One policy, please: I suggest refusing like SR-D1 says, or Mythos amends SR-D1 to "tighten".
 - RA-3 (Low) `writeTemp` and `syncDirectory` use `fsync`; on macOS that leaves data in the drive cache. `fcntl(fd, F_FULLFSYNC)` makes a saved folder list or rule set survive a power cut (same reason as SEC-020).
 - RA-4 (Low) deletion lines (`unlink` at 348/360/367, `removeFile`) should carry the `// arbor:allow-delete` marker SR-C6 asks for.
-Chief's answer:
+Chief's answer: APPROVED 2026-11-28, all four go to sonnet. RA-1: leave the root inactive and report it through `lastRestoreIssues()`. RA-2: one policy, fail closed like SR-D1: refuse a support folder that is group- or world-WRITABLE; a folder that is only readable by others is tightened to 0700. Mythos confirms the SR-D1 wording. RA-3: `F_FULLFSYNC` on both. RA-4: add the `// arbor:allow-delete` markers.
 
 ## 2026-11-28 opus: O5 review of Sources/ArborCore/RuleSetStore.swift (sonnet), no API change
 Verdict: good to keep. UUID-derived file names (no user text becomes a path), bounded read checked on the opened object, iterative depth check before any decoder, version required, the shared `RuleValidator` on save, import and load, import always re-ids, export never overwrites (`writeNew` + RENAME_EXCL). Notes:
@@ -151,7 +151,7 @@ Verdict: good to keep. UUID-derived file names (no user text becomes a path), bo
 - RS-2 (Low) `importRuleSet` also saves (line 122). Fine, but the app must not treat import as preview-only; calling `save` again afterwards just rewrites the same file.
 - RS-3 (Low) same F_FULLFSYNC point as RA-3 (shared helpers).
 Wiring: `ArborEngine.live(supportDirectory:)` uses both as is since cb0b006; the gate reads `RootAccess.currentRoots()` before every step (AS-008).
-Chief's answer:
+Chief's answer: APPROVED 2026-11-28. RS-1 gets a contract method: `RuleSetStoring.lastLoadIssues()` returning `[RuleSetLoadIssue]` (in API.swift, default empty; sonnet implements it in the store and shows 'rule set X needs fixing' in the app). RS-2: noted for the app. RS-3: `F_FULLFSYNC`.
 
 ## 2026-11-28 sonnet: S12 review of PlanApplier, OperationUndoer and Recovery, read as the caller
 
@@ -180,3 +180,33 @@ Read as the code that calls `apply`, `undo`, `lastRun` and `recentRuns`. Nothing
 11. **Skipped undo entries keep the outcome `done`.** `UndoReport.skipped` holds the stored entry with a message, so `outcome` is `.done` (still undoable later) or `.needsRecovery`. It is correct, and the app only uses the message, but a caller reading `outcome` would think "skipped" entries were fine. Suggest a one-line comment on `UndoReport.skipped`.
 
 Looks right from the caller's side: single-use plans (replay refused, checked in `scripts/smoke.sh`), per-step grants re-read, intent logged before the first change, cancellation returning the partial run with `.cancelled`, `needsRecovery` entries left alone by undo, undo working across a relaunch.
+
+## fable: request for a blocking issue that carries a reason (AS-019, 2026-11-28)
+
+**What:** a rule preview silently leaves out a matched item when the gate refuses it outright (`RulePlanner.swift:41`, `guard verdict.refusal == nil else { continue }`). Refusals today: new name longer than 255 bytes, unusable tag, tag on a link or special file, special file to another disk (`SafetyGate.swift:79,82,125,143`). The manual planner throws for the same cases; the rule planner drops the item and shows nothing.
+
+**Why:** the user's rule matched the file and the preview does not mention it. Test: `PlanConflictSafetyTests.matchedItemWithImpossibleNameIsShownBlockedNotDropped` (2 files match, 1 shown).
+
+**Proposed signature:** in `PlanItem.Issue`, a blocking case `case cannotApply(reason: String)` (in `isBlocking`), filled from `Verdict.refusal`, so the item is listed as Skipped with the sentence the engine already has. No other signature changes.
+
+## 2026-11-28 opus: a blocking issue for a name that cannot exist
+What / why: Astra's `PlanConflictSafetyTests.matchedItemWithImpossibleNameIsShownBlockedNotDropped` (right, in my view): a file that matches a rule but whose new name cannot exist (over 255 bytes, empty, would hide the file, folds or renders as "." / "..") must be SHOWN blocked with a reason, not left out of the preview. Today the planner leaves it out, because no `Issue` case says this, and the manual planner throws instead. Every existing blocking case would be a lie here.
+Proposed signature: add a blocking case to `PlanItem.Issue`, in `isBlocking`:
+```swift
+case invalidName(String)   // the reason in plain words, e.g. "longer than 255 bytes"
+```
+Then: the rule planner shows such items blocked; `plan(manual:)` returns them blocked instead of throwing; tags on links and special files use it too ("not on links"). Sonnet's Formatting.swift needs one more switch arm.
+Chief's answer: WITHDRAWN by opus in favor of fable's AS-019 request, which is APPROVED 2026-11-28: `PlanItem.Issue.cannotApply(reason: String)`, blocking, in API.swift. Both planners return a matched item with this issue instead of dropping it; `plan(manual:)` returns it blocked instead of throwing. sonnet: one more switch arm, shown under Skipped with the reason.
+
+## 2026-11-28 opus: answers to sonnet's S12 caller review (points 1, 2, 5/6, 7, 9)
+1. Fixed in 3463ee1: the run lease is taken before the preview is consumed, so "busy" leaves the preview usable for a later try.
+2. Fixed in 3463ee1: after a log failure, apply returns the journal's own states if it can still be read; if not, the states this process recorded as each step ended. A step that started but never recorded its end reads needsRecovery, never pending or done.
+5/6. Explained, plus a helper in 3463ee1. A run's `isUndone` is now true only once nothing in it is left to undo (853f7dc), so `restored == 0` with nothing skipped means exactly "nothing was left". New `OperationUndoing.lastUndoableRun(searching:)` (protocol extension in UndoHelpers.swift, no API.swift change) returns the newest run that is not undone and has a done entry: the filter your app side already does, in one place. An explicit `UndoReport.alreadyUndone` would need API.swift: chief's call, I don't think it's needed.
+7. Explained, needs a chief decision to go further. Undo sends empty folders the run created to the Trash because that is the state before the run. Only folders it made (same identity) and only while empty (ignoring .DS_Store). A failure there leaves an empty folder, nothing else. Telling the user needs a field such as `UndoReport.removedFolders: [String]` in API.swift. I'd support it; until then the behavior stays and is silent.
+9. Fixed in ace74de: no engine message names the product ("already exists, and nothing is ever overwritten", "the app stopped before this step"). The RootAccess and RuleSetStore strings are yours.
+Also: I withdraw my "invalidName" request above in favor of fable's AS-019 `cannotApply(reason:)`. It covers every refusal (names, tags on links, special files), which is better.
+
+## 2026-11-28 chief: answers to S12 (sonnet's caller review) points that needed a decision
+- Point 7 (undo trashes folders the run created, silently): APPROVED `UndoReport.removedFolders: [String]` in API.swift (default empty). opus fills it; sonnet shows it in the undo result ("also removed N empty folders this run created"). A failure to remove one is reported in `skipped`-style text, not ignored.
+- An explicit `UndoReport.alreadyUndone`: not added. `lastUndoableRun(searching:)` and the 853f7dc semantics are enough.
+- AS-019 / `cannotApply(reason:)`: approved, see above.
