@@ -257,6 +257,18 @@ actor OperationLog {
         }
     }
 
+    /// Settles many steps that never started in one durable transaction (a cancelled run's tail).
+    /// All or none: if it fails, the steps stay pending and recovery settles them later.
+    func finishAll(_ ids: [UUID], _ state: State, message: String?) throws {
+        guard !ids.isEmpty else { return }
+        try write { db in
+            for id in ids {
+                try db.run("UPDATE entries SET state=?, message=? WHERE id=?",
+                           [.text(state.rawValue), .init(message), .text(id.uuidString)])
+            }
+        }
+    }
+
     func recordCreatedFolder(run: UUID, path: String, identity: FileIdentity) throws {
         try write { db in
             let n = try db.rows("SELECT COUNT(*) FROM created_folders WHERE run_id=?", [.text(run.uuidString)]).first?.first?.int ?? 0

@@ -47,10 +47,10 @@ public struct PlanApplier: PlanApplying {
             for (i, item) in chosen.enumerated() {
                 if Task.isCancelled {
                     completion = .cancelled
-                    for rest in entries[i...] {
-                        tracker.set(rest.id, .skipped)
-                        try await log.finish(rest.id, .skipped, message: "Cancelled before this step.")
-                    }
+                    // None of these started, so they are settled together in one transaction.
+                    let rest = entries[i...].map(\.id)
+                    for id in rest { tracker.set(id, .skipped) }
+                    try await log.finishAll(rest, .skipped, message: "Cancelled before this step.")
                     break
                 }
                 progress(ApplyProgress(completed: i, total: chosen.count, current: item))

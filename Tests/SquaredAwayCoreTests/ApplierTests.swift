@@ -156,6 +156,8 @@ struct Rig {
         let run = try await box.task!.value
         #expect(run.completion == .cancelled)
         #expect(run.entries.map(\.outcome) == [.done, .skipped, .skipped])
+        // The tail is settled in the journal together, each with the reason (S17.2).
+        #expect(run.entries.dropFirst().allSatisfy { $0.message == "Cancelled before this step." })
         #expect(d.exists("a2") && d.exists("b") && d.exists("c"))
         #expect(try await r.undoer.lastRun()?.id == run.id)
     }
