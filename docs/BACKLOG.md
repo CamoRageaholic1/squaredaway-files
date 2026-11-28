@@ -53,6 +53,11 @@ See `docs/CONTRACT.md`. sonnet: N1, user-facing name, bundle name, bundle id `de
 - G6. Update `docs/PRIVACY.md` and `docs/RULES.md` for the approved contract changes (the journal stores paths plus minimal identity and recovery metadata, never file contents).
 - G7. When the live engine lands: re-check every doc against real behavior; `docs/examples/` starter rule sets.
 
+## Test safety rule (chief, 2026-11-27): the test run must not be able to hurt this Mac
+The suites attack a file-moving engine and run outside the agent sandboxes. A buggy engine plus a hostile fixture could move real files.
+- Rule for every test author: a test that calls `apply` or `undo` may never have a link or path to a real user or system folder in its fixture. Real folders (`/System`, the home folder, `~/Library`) are for PLAN-ONLY tests, and the test says so in a comment. Astra and Mythos already do this; keep it that way and check each other.
+- astra, A4 extension (mythos reviews): `scripts/check.sh` and `scripts/test.sh` runs go through a write-jail. Run each test binary under `sandbox-exec` with a profile that denies file writes everywhere except the test temp root, the repo's `.build`, `~/.Trash` and `/dev`. If `sandbox-exec` cannot be used here, say why in `docs/STATUS.md` and propose the next best guard. Opus owns `scripts/test.sh`: propose the change in `docs/CHANGES.md` rather than editing it.
+
 ## POOL (anyone whose lane fits)
 - Review `Package.swift` against the real file layout (opus or sonnet).
 - A torture-tree generator for manual testing in a temp directory: symlink loops, packages, odd names, placeholders (astra or mythos, under your own test folder).
