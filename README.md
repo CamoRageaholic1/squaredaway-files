@@ -6,7 +6,7 @@ Arbor stays on this Mac. It previews every change before applying it. You can un
 
 ## In this release
 
-This release is milestones 1 to 3.
+This release is milestones 1 to 3. The app in this checkout runs that flow on an in-memory engine: you can browse a real folder, and apply does not change it. Real-file apply starts when the on-disk engine is connected.
 
 - A tree of one or more folders you choose. Each row shows the name, size, item count, and modified date. You can sort by name, size, or date.
 - The tree loads one level at a time. A package (`.app`, `.photoslibrary`, `.xcodeproj`, `.bundle`, and the same kind of bundle) is one item. Symlinks are listed and never followed. An iCloud file that is not downloaded is marked and never read. `.DS_Store`, `._` files, and Time Machine folders are skipped.

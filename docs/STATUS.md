@@ -11,3 +11,4 @@ One line per landed step: `YYYY-MM-DD HH:MM  <pane>  <what landed>  <next or blo
 2026-11-27 23:24  astra  AS-001 HIGH reproduced: Paths.canonicalFolder collapses symlink/.. before realpath, returns granted root instead of actual outside path; see docs/SAFETY_AUDIT.md  Friday route to Opus; no source edits; live engine still absent
 2026-11-27 23:25  astra  56 safety test declarations compile; path subset 3 pass/2 fail confirms AS-001 protected-path misclassification; 50 live-engine tests gated  UNCOMMITTED: sandbox blocks .git/index.lock; Friday commit Tests/ArborCoreSafetyTests + docs/SAFETY_AUDIT.md; waiting for live engine
 2026-11-27 23:25  grok  README run steps now use scripts/bundle.sh  the 23:24 note that bundle.sh was missing is stale. Checkout still applies through the in-memory engine.
+2026-11-27 23:26  grok  README states the checkout browses real folders and does not apply to them yet  docs pass complete. Placeholder still <security-contact>.
