@@ -1,0 +1,90 @@
+import Foundation
+
+/// O8: what became of each step the engine could not prove. Items are found only by the identity the
+/// journal recorded before the step (never by name), at every place the step could have left them.
+extension OperationUndoer {
+    /// Read-only: changes nothing on disk and nothing in the journal.
+    public func recoveryReport(for run: OperationRun) async throws -> RecoveryReport {
+        guard let stored = try await log.run(id: run.id) else { throw ArborError.runNotFound(run.id) }
+        return Self.report(stored)
+    }
+
+    /// Looks again under the run lease and settles each entry whose item is now in exactly one place, so
+    /// undo can act on it. Writes only the journal; never touches a user file. Returns the new report.
+    public func checkAgain(_ run: OperationRun) async throws -> RecoveryReport {
+        try ProcessPolicy.requireSafeProcess()
+        let lease = try MutationLease.acquire(in: log.folder)
+        defer { lease.release() }
+        try await log.recoverInterrupted()
+        guard let stored = try await log.run(id: run.id) else { throw ArborError.runNotFound(run.id) }
+        for item in Self.report(stored).items where item.canUndoAfterCheck {
+            guard let entry = stored.entries.first(where: { $0.id == item.id }), item.places.count == 1 else { continue }
+            switch item.places[0] {
+            case .original:
+                try await log.finish(entry.id, .skipped, message: "Checked again: it is still where it was; this step did not happen.")
+            case .destination(let path), .temporary(let path), .trash(let path):
+                try await log.finish(entry.id, .done, toPath: path, message: "Checked again: found at \(path).",
+                                     result: FileSnapshot.of(Paths.standardized(path)))
+            case .notFound:
+                continue
+            }
+        }
+        guard let after = try await log.run(id: run.id) else { throw ArborError.runNotFound(run.id) }
+        return Self.report(after)
+    }
+
+    static func report(_ run: OperationLog.Run) -> RecoveryReport {
+        let uncertain = run.entries.filter { [.needsRecovery, .pending, .started, .undoing].contains($0.state) }
+        return RecoveryReport(runID: run.id, items: uncertain.map(item))
+    }
+
+    private static func item(_ e: OperationLog.Entry) -> RecoveryReport.Item {
+        guard let original = e.original else {
+            return RecoveryReport.Item(id: e.id, entry: e.publicEntry, places: [.notFound],
+                                       explanation: "This step never recorded which item it was about, so there is nothing to look for; it did not start.",
+                                       canUndoAfterCheck: false)
+        }
+        func isOriginal(_ path: String?) -> Bool {
+            guard let path, let now = FileIdentity.of(Paths.standardized(path)) else { return false }
+            return now.isSameItem(original)
+        }
+        var places: [RecoveryReport.Item.Place] = []
+        if isOriginal(e.fromPath) { places.append(.original(e.fromPath)) }
+        if e.kind != "trash", e.kind != "addTag", !e.crossVolume, let to = e.toPath, isOriginal(to) { places.append(.destination(to)) }
+        if !e.crossVolume, let temp = e.tempPath, isOriginal(temp) { places.append(.temporary(temp)) }
+        if e.kind == "trash", let to = e.toPath, isOriginal(to) { places.append(.trash(to)) }
+        if places.isEmpty, let trashed = Recovery.findInTrash(original, near: e.fromPath) { places.append(.trash(trashed)) }
+        var copyNote = ""
+        if e.crossVolume, let to = e.toPath, let copy = e.copyInode, let now = FileIdentity.of(Paths.standardized(to)), now.inode == copy {
+            copyNote = " A verified copy is at \(to)."
+        }
+        if places.isEmpty { places = [.notFound] }
+
+        let explanation: String
+        let settleable: Bool
+        switch (places.count, places[0]) {
+        case (1, .original(let p)):
+            explanation = "It is still at \(p); this step did not change it.\(copyNote)"
+            settleable = !e.crossVolume
+        case (1, .destination(let p)):
+            explanation = "It is at \(p), where this step was taking it: the step finished. Check again, then Undo can put it back."
+            settleable = true
+        case (1, .temporary(let p)):
+            explanation = "It is under a temporary name, \(p): the step stopped halfway. Check again, then Undo can put it back."
+            settleable = true
+        case (1, .trash(let p)):
+            explanation = e.kind == "trash"
+                ? "It is in the Trash at \(p). Check again, then Undo can put it back."
+                : "It is in the Trash at \(p). Put it back from the Trash in Finder if you want it.\(copyNote)"
+            settleable = e.kind == "trash"
+        case (_, .notFound):
+            explanation = "It is not at its old place, its new place or in the Trash (the Trash may not be readable without Full Disk Access).\(copyNote) Nothing more can be done automatically; look for it in Finder."
+            settleable = false
+        default:
+            explanation = "The same item seems to be in more than one place, so nothing is assumed; look at the places listed.\(copyNote)"
+            settleable = false
+        }
+        return RecoveryReport.Item(id: e.id, entry: e.publicEntry, places: places, explanation: explanation,
+                                   canUndoAfterCheck: settleable)
+    }
+}

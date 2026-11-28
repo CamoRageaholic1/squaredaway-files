@@ -120,3 +120,35 @@ import Testing
         #expect(!d.exists(unique) && d.exists("Kept"))
     }
 }
+
+@Suite(.serialized) struct RecoveryReportTests {
+    @Test func reportFindsItemsByIdentityAndCheckAgainMakesThemUndoable() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        try d.file("moved", "M"); try d.file("stayed", "S")
+        let run = UUID(), a = UUID(), b = UUID()
+        try await r.log.beginRun(id: run, date: Date(), ruleSetName: "crash", entries: [
+            OperationLog.Entry(id: a, position: 0, kind: "rename", fromPath: d.p("moved"), toPath: d.p("moved2"), state: .pending, crossVolume: false),
+            OperationLog.Entry(id: b, position: 1, kind: "rename", fromPath: d.p("stayed"), toPath: d.p("stayed2"), state: .pending, crossVolume: false)])
+        for (id, name) in [(a, "moved"), (b, "stayed")] {
+            try await r.log.markStarted(id, original: try #require(FileIdentity.of(d.p(name))))
+            try await r.log.finish(id, .needsRecovery, message: "unproven")
+        }
+        try await r.log.finishRun(run, completion: .needsRecovery)
+        try FileManager.default.moveItem(atPath: d.p("moved"), toPath: d.p("moved2"))
+        let stored = try #require(try await r.undoer.recentRuns(limit: 1).first)
+
+        let before = d.snapshot()
+        let report = try await r.undoer.recoveryReport(for: stored)
+        #expect(d.snapshot() == before)
+        let byID = Dictionary(uniqueKeysWithValues: report.items.map { ($0.id, $0) })
+        #expect(byID[a]?.places == [.destination(d.p("moved2"))] && byID[a]?.canUndoAfterCheck == true)
+        #expect(byID[b]?.places == [.original(d.p("stayed"))])
+        #expect(report.items.allSatisfy { !$0.explanation.isEmpty })
+
+        let after = try await r.undoer.checkAgain(stored)
+        #expect(after.items.isEmpty)
+        let undo = try await r.undoer.undo(stored)
+        #expect(undo.restored == 1 && d.read("moved") == "M" && d.read("stayed") == "S")
+    }
+}
