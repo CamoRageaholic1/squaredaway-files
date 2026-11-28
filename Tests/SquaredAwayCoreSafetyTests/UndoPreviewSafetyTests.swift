@@ -298,6 +298,169 @@ struct UndoPreviewSafetyTests {
         await e.roots.stopAccessingAll()
     }
 
+    // MARK: Astra's review cases (2026-11-28 08:48), R1: can asking for a preview write anything?
+
+    /// R1a: an engine that has never journaled anything is asked for a preview of a run it never held.
+    /// The answer must be "no such run", and asking must not create the journal folder or database.
+    @Test func aPreviewOnAnEngineWithNoJournalCreatesNothing() async throws {
+        let f = try SafetyFixture(); let e = try await f.live()
+        let before = try observable(f)
+        let unknown = OperationRun(ruleSetName: "never stored", entries: [])
+        var thrown: Error?
+        do { _ = try await e.undoer.undoPreview(for: unknown) } catch { thrown = error }
+        #expect(thrown != nil, "a run the journal never held must not get a preview")
+        let after = try observable(f)
+        let added = Set(after.keys).subtracting(before.keys).sorted()
+        print("UNDO-PREVIEW-NOTE R1a: journal files before the preview: \(before.keys.filter { $0.contains("Journal") }.sorted()); added by the preview: \(added); error: \(String(describing: thrown))")
+        // AS-026 (Low, open): recorded as a known issue so the finding stays visible without failing the
+        // suite; when the engine is fixed this wrapper fails on purpose until it is removed.
+        withKnownIssue("AS-026: a preview creates the journal on first access") {
+            #expect(added.isEmpty, "asking for a preview created: \(added)")
+            #expect(after == before, "asking for a preview changed files under the fixture")
+        }
+        await e.roots.stopAccessingAll()
+    }
+
+    /// R1b: the journal file is damaged. A preview may fail, but it must not move the damaged file aside:
+    /// that is a change, and the preview promises to change nothing.
+    @Test func aPreviewDoesNotSetASideADamagedJournal() async throws {
+        let f = try SafetyFixture(); let e = try await f.live()
+        let journal = f.support.appendingPathComponent("Journal", isDirectory: true)
+        let database = journal.appendingPathComponent("operations.sqlite")
+        try #require(!f.fm.fileExists(atPath: database.path), "precondition: the engine has not opened its journal yet")
+        try f.fm.createDirectory(at: journal, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let garbage = Data("this is not a database, it is a damaged fixture journal".utf8)
+        try garbage.write(to: database)
+        try #require(chmod(database.path, 0o600) == 0)
+        let before = try observable(f)
+        var thrown: Error?
+        do { _ = try await e.undoer.undoPreview(for: OperationRun(ruleSetName: "never stored", entries: [])) } catch { thrown = error }
+        #expect(thrown != nil)
+        let after = try observable(f)
+        print("UNDO-PREVIEW-NOTE R1b: error: \(String(describing: thrown)); journal folder after: \(((try? f.fm.contentsOfDirectory(atPath: journal.path)) ?? []).sorted())")
+        withKnownIssue("AS-026: a preview moves a damaged journal aside") {   // see the test above
+            #expect((try? Data(contentsOf: database)) == garbage, "the damaged journal was moved or rewritten by a preview")
+            #expect(after == before, "asking for a preview changed files under the fixture")
+        }
+        await e.roots.stopAccessingAll()
+    }
+
+    // MARK: Astra's review cases R2 to R4 (test-owned disk images; nothing reaches the owner's Trash)
+
+    /// Journals one finished cross-volume step whose original is already back at `original` and whose
+    /// verified copy is still at `copy` (the AS-012 checkpoint), using the engine's own log calls.
+    private func seedCopyCleanupCheckpoint(_ f: SafetyFixture, original: URL, copy: URL) async throws {
+        let originalID = try #require(FileIdentity.of(original.path))
+        let copySnapshot = try #require(FileSnapshot.of(copy.path))
+        let log = OperationLog(supportDirectory: f.support)
+        let runID = UUID(), entryID = UUID()
+        try await log.beginRun(id: runID, date: Date(), ruleSetName: "Copy cleanup checkpoint", entries: [
+            OperationLog.Entry(id: entryID, position: 0, kind: "move", fromPath: original.path, toPath: copy.path,
+                               state: .pending, crossVolume: false)])
+        try await log.markStarted(entryID, original: originalID, crossVolume: true)
+        try await log.recordCopy(entryID, copyInode: copySnapshot.fileID)
+        try await log.finish(entryID, .done, result: copySnapshot)
+        try await log.finishRun(runID, completion: .completed)
+    }
+
+    /// R2: the only thing left to undo is to trash the verified copy, and the copy is locked. A lock is
+    /// visible in advance, so the preview must not promise this step; undo skips it (AS-012).
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aLockedCopyThatCannotBeCleanedUpIsNotPromised() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let original = try f.file("original", "contents")
+        let copy = try f.file("copy-\(UUID().uuidString)", "contents")
+        try await seedCopyCleanupCheckpoint(f, original: original, copy: copy)
+        try #require(chflags(copy.path, UInt32(UF_IMMUTABLE)) == 0)
+        defer { _ = chflags(copy.path, 0) }   // test fixture cleanup only
+        let e = try await f.live()
+        let run = try #require(try await e.undoer.lastRun())
+        // AS-027 (Low, open): the preview promises the step, undo skips it. Known issue, see AS-026's note.
+        var report: UndoReport?
+        await withKnownIssue("AS-027: a locked copy's cleanup is promised by the preview") {
+            report = try await previewThenUndo(f, e, run).1
+        }
+        #expect(report?.restored == 0 && report?.skipped.count == 1)
+        #expect(try f.content(original) == "contents" && f.content(copy) == "contents")
+        await e.roots.stopAccessingAll()
+    }
+
+    /// R3: the verified copy sits in a folder that was added and has since been removed. Undo may not
+    /// act there any more: the copy must be left alone and the step reported, like any other removed folder.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aCopyInARemovedFolderIsLeftAlone() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let original = try f.file("original", "contents")
+        let other = f.base.appendingPathComponent("other-root", isDirectory: true)
+        try f.fm.createDirectory(at: other, withIntermediateDirectories: false)
+        let copy = other.appendingPathComponent("copy-\(UUID().uuidString)")
+        try Data("contents".utf8).write(to: copy)
+        try await seedCopyCleanupCheckpoint(f, original: original, copy: copy)
+        let e = try await f.live()
+        try await e.roots.addRoot(other)
+        try await e.roots.removeRoot(other)
+        let run = try #require(try await e.undoer.lastRun())
+        let preview = try await e.undoer.undoPreview(for: run)
+        let report = try await e.undoer.undo(run)
+        let stillThere = f.fm.fileExists(atPath: copy.path)
+        print("UNDO-PREVIEW-NOTE R3: preview blocked \(preview.blocked.count), undo restored \(report.restored), skipped \(report.skipped.count) \(report.skipped.map { $0.message ?? "" }); copy still in the removed folder: \(stillThere)")
+        // AS-028 (Medium, open): undo trashes the copy although its folder is no longer added.
+        withKnownIssue("AS-028: undo trashes a verified copy in a folder that was removed") {
+            #expect(stillThere, "undo sent a file to the Trash from a folder that is no longer added")
+            #expect(report.restored == 0 && report.skipped.count == 1)
+            #expect(preview.blocked.count == 1)
+        }
+        #expect(try f.content(original) == "contents")
+        await e.roots.stopAccessingAll()
+    }
+
+    /// R4: a link whose target does not exist was moved to another volume; its original is gone from the
+    /// Trash, so undo has to copy the link back. Copying a link never needs its target, so neither the
+    /// preview nor undo may refuse because the target cannot be read.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aDanglingLinkIsCopiedBackAcrossVolumes() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume); let e = try await f.live()
+        let (image, destinationRoot) = try secondVolume()
+        defer { image.detach() }
+        let link = f.root.appendingPathComponent("link-\(UUID().uuidString)")
+        try f.fm.createSymbolicLink(atPath: link.path, withDestinationPath: "no-such-target-in-this-fixture")
+        try await e.roots.addRoot(destinationRoot)
+        let destination = destinationRoot.appendingPathComponent(link.lastPathComponent)
+        let plan = try await e.planner.plan(manual: [.move(from: link, to: destination)], roots: [f.root, destinationRoot])
+        let run = try await e.applier.apply(plan, progress: { _ in })
+        guard let entry = run.entries.first(where: { $0.outcome == .done }) else {
+            print("UNDO-PREVIEW-NOTE R4: the engine did not move the dangling link (\(run.entries.map { "\($0.outcome) \($0.message ?? "")" })); blocked at plan: \(plan.items.map(\.isBlocked))")
+            await e.roots.stopAccessingAll(); return
+        }
+        let trashed = try #require(entry.sourceTrashPath)
+        // The folder is checked, not the item: the item is a dangling link and cannot be resolved.
+        try #require(volume.owns((trashed as NSString).deletingLastPathComponent), "trashed outside the test volume: \(trashed)")
+        // Take the original out of the Trash into the fixture's own holding folder (same volume).
+        try f.fm.moveItem(atPath: trashed, toPath: f.outside.appendingPathComponent("held-original").path)
+        let preview = try await e.undoer.undoPreview(for: run)
+        let report = try await e.undoer.undo(run)
+        let back = try? f.fm.destinationOfSymbolicLink(atPath: link.path)
+        print("UNDO-PREVIEW-NOTE R4: preview blocked \(preview.blocked.count) \(preview.blocked.values.sorted()), undo restored \(report.restored), skipped: \(report.skipped.map { $0.message ?? "" }); link back at its place: \(back ?? "no")")
+        // AS-029 (Low, open): the check added in 64e523c asks read access through the link and refuses.
+        withKnownIssue("AS-029: undo refuses to copy a dangling link back across volumes") {
+            #expect(report.restored == 1, "undo refused to copy a link back: \(report.skipped.map { $0.message ?? "" })")
+            #expect(preview.blocked.isEmpty)
+            #expect(back == "no-such-target-in-this-fixture")
+        }
+        // Proof that the refusal is the check's and not the system's: the mover itself, without that
+        // check (as apply uses it), copies the same link back. Skipped once undo does it.
+        if report.restored == 0 {
+            let mover = Mover(gate: SafetyGate(grantedRoots: [f.root, destinationRoot]))
+            _ = try await moveAsApply(mover, from: destination, to: link, expected: try #require(FileIdentity.of(destination.path)))
+            #expect((try? f.fm.destinationOfSymbolicLink(atPath: link.path)) == "no-such-target-in-this-fixture",
+                    "the mover could not copy the link back either")
+        }
+        await e.roots.stopAccessingAll()
+    }
+
     // MARK: The Trash and a second volume (test-owned disk images; nothing reaches the owner's Trash)
 
     @Test(.enabled(if: SafetyDiskImage.shared != nil))

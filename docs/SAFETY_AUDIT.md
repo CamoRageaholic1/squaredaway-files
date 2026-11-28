@@ -2,7 +2,11 @@
 
 ## Current verdict
 
-**NO OPEN FINDING IN THIS FILE (Fable, 2026-11-28 08:00). AS-001 to AS-025 are fixed and independently verified with their tests. AS-025 (Low) was found in the undo preview, a feature added after both green runs, and fixed in de02c94. Neither green run below covers the undo preview; a third full check is ordered and has not run yet.**
+**FOUR OPEN FINDINGS, none above Medium (Fable, 2026-11-28 09:05): AS-026 (Low), AS-027 (Low), AS-028 (Medium), AS-029 (Low), all in undo and its preview, all from Astra's independent read and reproduced by test. No user file is lost in any of them. AS-028 is the one to read first: undo sends a run's verified copy to the Trash from a folder that is no longer added.**
+
+**The third full check was GREEN at fe033d5 (2026-11-28 08:55, every check passed: core 126/126, safety 132/132, security 134/134, app-model probes 16/16, soak live heap flat at 1.8 MB) and is the first green that covers the undo preview. It was run BEFORE these four were found and does not cover them. Not a clearance to distribute.**
+
+**AS-001 to AS-025 are fixed and independently verified with their tests. AS-025 (Low) was found in the undo preview and fixed in de02c94.**
 
 **State at the two green runs (Fable, 2026-11-28 06:21): AS-001 to AS-024 are fixed and independently verified with their tests (AS-024 was found and fixed after the green gate). The full release check (`scripts/check.sh`, with the 100,000-file soak) was GREEN on all 21 checks at commit 7c48584 on a frozen tree (2026-11-28 04:38; tag `release-gate-green-1`): core 118/118, safety 110/110, security 123/123, app-model probes 13/13, smoke passed, both audit gates, release-binary tripwires. This is not a release clearance: the gate itself says it is not permission to distribute, the owner's trial and sign-off remain, and the limits listed in `docs/SAFETY_COVERAGE.md` stand.**
 
@@ -482,6 +486,52 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 **Reach:** the first case needs nested added folders, with the inner one planned first; I tested it at the engine, not through the app's windows. The second cannot be built in the app today (it plans one manual change at a time) but the public API allows it. A chain of renames (`a` to `b`, then `c` to `a`) is refused at planning, so it cannot arise (`aChainOfRenamesPreviewsAsUndoWillAct` passes and records that).
 
 **Fix:** let the preview walk the entries in undo order and carry forward what each reversal it expects to succeed will change (this item will be back at this path, this path will be free), so a later entry is checked against the state undo will actually meet. If that is more than the release should take, the smaller honest fix: when an entry is blocked only because its item or place is one that another entry of the same run is about to change, do not list it as blocked with a flat "cannot"; say it depends on the other change.
+
+### Astra's independent read (2026-11-28 08:48), tested by Fable 09:05: AS-026 to AS-029
+
+Astra, back and read-only, posted four review cases against the undo changes. All four reproduce. Each test is in `Tests/SquaredAwayCoreSafetyTests/UndoPreviewSafetyTests.swift`, failed outright when written, and is now wrapped in `withKnownIssue` so the suite stays green and the wrapper fails on purpose once the engine is fixed. Found after the third green run; that run does not cover them.
+
+### AS-026 — Low: asking for an undo preview can create the journal, or move a damaged journal aside
+
+**Severity reason:** the contract says a preview "writes nothing (not even the journal)". Only the app's own support files are involved, never a user file; and in the app the journal is opened at launch, before any preview can be asked, so the reach is the engine's API.
+
+**Status:** OPEN. **Owner:** opus. **Where:** `Sources/SquaredAwayCore/OperationLog.swift:323` `peekRun` goes through `database()` (:103-125), which creates the Journal folder and database, enables the write-ahead log, and on a damaged file calls `setAside`.
+
+**Failing tests:** `aPreviewOnAnEngineWithNoJournalCreatesNothing` (a preview for an unknown run on an engine that never journaled: answers "no such run" and leaves a new `Journal/operations.sqlite` and `-wal`); `aPreviewDoesNotSetASideADamagedJournal` (the damaged file is renamed to `journal.corrupt-….sqlite` by the preview).
+
+**Fix:** let `peekRun` answer "no such run" when no journal file exists, and open an existing one read-only without the set-aside; or, if that is more than it is worth, say in the contract that the first journal access of a process may create or set aside the journal.
+
+### AS-027 — Low: the preview promises a cross-volume cleanup that a visible lock will refuse
+
+**Severity reason:** the confirmation counts a step as restorable and undo then skips it. Nothing is lost; undo says why and can be repeated (AS-012). A lock flag is visible in advance, so this is not covered by the documented limit.
+
+**Status:** OPEN. **Owner:** opus. **Where:** `Sources/SquaredAwayCore/OperationUndoer.swift:166-168` returns `.trashCopy` without looking at the copy, and :153-158 returns a move "then trash the copy" the same way; the cleanup itself is `trashCopyIfOurs` (:216-221).
+
+**Failing test:** `aLockedCopyThatCannotBeCleanedUpIsNotPromised`: original already back, verified copy locked. Preview blocks 0; undo restores 0 and skips 1 ("could not be moved to the Trash").
+
+**Fix:** in the shared check, when a reversal ends by trashing the copy, apply the same lock and write-access checks to the copy and its folder.
+
+### AS-028 — Medium: undo sends the verified copy to the Trash from a folder that is no longer added
+
+**Severity reason:** the engine acts on a file outside the folders the user has added, every time, not in a race. It is limited to the copy this run made (identity checked), it goes to the Trash and is recoverable, and the original is back; that is why it is not higher.
+
+**Status:** OPEN. **Owner:** opus. **Where:** `Sources/SquaredAwayCore/OperationUndoer.swift:216-221` `trashCopyIfOurs` checks that the copy is the recorded one and never asks whether its folder is still added. The top of `reversal` checks only `fromPath` for these two paths.
+
+**Failing test:** `aCopyInARemovedFolderIsLeftAlone`: original back in added folder A, verified copy in folder B, B added then removed. Preview blocks 0; undo reports restored 1 and the copy is gone from B (into the test image's Trash). This exercises the "original already back" branch. The ordinary cross-volume undo (original restored from the Trash, then the copy trashed) uses the same function; that branch I read, I did not run with a removed folder.
+
+**Reach, not established:** in the sandboxed app a removed folder also loses its access grant, so the Trash step may simply fail there and be reported; I have no run that shows it.
+
+**Fix:** before trashing the copy, ask the same containment question as for every other path (`requireInside` on `toPath`), in the shared check so the preview blocks it too; a copy in a removed folder is left alone with "It is outside the folders you added."
+
+### AS-029 — Low: undo refuses to copy a dangling link back across volumes (introduced by 64e523c)
+
+**Severity reason:** undo refuses a step the system allows, so a link stays on the other volume when it could have come back. Nothing is lost. It needs a link whose target cannot be read, moved to another volume, with the original gone from the Trash.
+
+**Status:** OPEN. **Owner:** opus. **Where:** `Sources/SquaredAwayCore/FileOps.swift:135-137` `requireReadable` calls `faccessat(R_OK)`, which follows the link; called from `checkChangeable` (:410) for a copy to another volume. The copy itself never follows links.
+
+**Failing test:** `aDanglingLinkIsCopiedBackAcrossVolumes`: preview blocks 1 and undo skips 1 with "Whether link-… may be changed cannot be checked right now". The same test then shows the refusal is the check's and not the system's: the mover, called without that check as apply uses it, copies the same link back.
+
+**Fix:** ask read access without following the link (`AT_SYMLINK_NOFOLLOW`), or do not ask it for a link.
 
 ### Review of opus 64e523c (SEC-051: lock and write-access checks in the shared undo check), 2026-11-28 08:20
 
