@@ -22,7 +22,7 @@ Full Disk Access lets SquaredAway Files read protected locations without a separ
 
 Use it when macOS still blocks a folder you already added. Turn it on in System Settings, under Privacy & Security, then Full Disk Access, and add SquaredAway Files. Quit SquaredAway Files and open it again afterward. macOS applies this grant on the next launch.
 
-Full Disk Access does not widen what SquaredAway Files is willing to change. SquaredAway Files still only organizes roots you added, and it still refuses the protected paths listed above.
+Full Disk Access does not widen what SquaredAway Files is willing to change. SquaredAway Files is written to organize only roots you added, and to refuse the protected paths listed above. An open High finding, SEC-044, says a crafted name can still move an item out of a folder you added. [RULES.md](RULES.md) records it. This pass did not retest it.
 
 ## The next launch
 

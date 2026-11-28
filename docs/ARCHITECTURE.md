@@ -71,7 +71,7 @@ The app target:
 - Packages are one item. The scanner does not enter them.
 - The journal is written before the first change. `Recovery` covers a step that died in the middle.
 
-`Paths.isInside` compares a folded string with `hasPrefix`. SEC-040, reported on the status board and not retested for this note, says a name that starts with a combining character can get past the protected-path check and the check that a folder is not moved into itself. `SafetyGate.isGranted` compares UTF-8 bytes. The same report says that grant check still holds.
+SEC-040, reported on the status board, says a name that starts with a combining character can get past the protected-path check and the check that a folder is not moved into itself. SEC-044, an open High finding from the same day, says a name that hides `..` behind a combining character can move an item out of the granted folder. The grant check can still treat that path as inside the folder. Neither finding has a retest. This note does not mark either one closed. A fix was being edited in the working tree while this note was written, and it is not described here.
 
 ## What the app may not do
 

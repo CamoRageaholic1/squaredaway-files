@@ -69,7 +69,7 @@ The line is "Fix the highlighted problems to save." Save stays off until the rul
 - "Size cannot be negative."
 - "Days cannot be negative." or "Use whole days."
 - "Enter a destination folder." or "Enter a name template."
-- "A name cannot contain "/"." on a rename template.
+- "A name cannot contain "/"." on a rename template. That check looks for the `/` character. An open High finding, SEC-044, says a combining character can hide one. [RULES.md](RULES.md) records it. This pass did not retest it.
 - "Unknown token {…}."
 
 KB, MB, and GB in the size fields are multiples of 1,000, not 1,024.

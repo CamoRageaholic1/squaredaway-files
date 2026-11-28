@@ -54,7 +54,7 @@ Apply stays off when every row is blocked or already in place, when the preview 
 
 ## Why is a row red?
 
-A red note means Apply will skip that item. The usual reasons are: the destination already exists, the move would put a folder inside itself, the path is outside a folder you added or is a protected location, the iCloud file is not downloaded, the item is gone, or the item changed after the preview. The full list is in [USER_GUIDE.md](USER_GUIDE.md).
+A red note means Apply will skip that item. The usual reasons are: the destination already exists, the move would put a folder inside itself, the path is outside a folder you added or is a protected location, the iCloud file is not downloaded, the item is gone, or the item changed after the preview. The full list is in [USER_GUIDE.md](USER_GUIDE.md). An open High finding, SEC-044, says one crafted name is not caught and can leave the folder. [RULES.md](RULES.md) records it. This pass did not retest it.
 
 ## What do the orange notes mean?
 

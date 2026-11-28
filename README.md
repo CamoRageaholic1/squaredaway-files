@@ -6,7 +6,7 @@ SquaredAway Files stays on this Mac. It previews every change before applying it
 
 ## In this release
 
-This release is milestones 1 to 3. A release build runs that flow on the on-disk engine: apply changes the folders you added, and only after the preview. A debug build does the same unless `ARBOR_MOCK=1`, which uses an in-memory engine and does not write real folders. That switch is absent from a release build.
+This release is milestones 1 to 3. A release build runs that flow on the on-disk engine: apply is written to change the folders you added, and only after the preview. An open High finding, SEC-044, says a crafted name can move an item out of a folder you added. It is not closed, and this pass did not retest it. This checkout is not a published release. A debug build does the same unless `ARBOR_MOCK=1`, which uses an in-memory engine and does not write real folders. That switch is absent from a release build.
 
 - A tree of one or more folders you choose. Each row shows the name, size, item count, and modified date. You can sort by name, size, or date.
 - The tree loads one level at a time. A package (`.app`, `.photoslibrary`, `.xcodeproj`, `.bundle`, and the same kind of bundle) is one item. Symlinks are listed and never followed. An iCloud file that is not downloaded is marked and never read. `.DS_Store`, `._` files, and Time Machine folders are skipped.
@@ -67,7 +67,7 @@ Export writes only the JSON file you choose, and it will not replace a file that
 
 ## Permissions
 
-You normally grant SquaredAway Files a folder by picking it in the open panel. macOS may also ask to read Desktop, Documents, Downloads, or iCloud Drive. Full Disk Access is the wider grant, for when those prompts are not enough. SquaredAway Files still only organizes folders you added, and it refuses protected system paths.
+You normally grant SquaredAway Files a folder by picking it in the open panel. macOS may also ask to read Desktop, Documents, Downloads, or iCloud Drive. Full Disk Access is the wider grant, for when those prompts are not enough. SquaredAway Files is written to organize only folders you added, and to refuse protected system paths. The open finding SEC-044 is the exception, and it is described in [docs/RULES.md](docs/RULES.md).
 
 Details are in [docs/PERMISSIONS.md](docs/PERMISSIONS.md).
 
