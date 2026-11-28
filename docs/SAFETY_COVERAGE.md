@@ -7,7 +7,13 @@ Paths used below:
 - **M** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwaySecurityTests/` (Mythos owns these; read-only for Astra)
 - **C** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwayCoreTests/` (Opus/Sonnet)
 
-Fable, 2026-11-28 09:55 (newest; supersedes everything below where it differs):
+Fable, 2026-11-28 10:53 (newest; supersedes everything below where it differs):
+- **Safety suite on the committed engine 5f75484, quiet tree: 155 tests in 29 suites PASS, no known issue.** New test files since the block below: `S/JournalMigrationTests.swift` (schema 1 journal: upgrade keeps every old field, an old leftover is left alone, a preview does not upgrade), `S/CheckAgainSafetyTests.swift` (R11 guard; AC2/F3 guard), `S/RefusalHonestyTests.swift` (F4 in apply and undo, F5, through the real planner, applier and undoer with a scripted grants provider); `S/MoverAuthorityTests.swift` gained AC1/F1 and AC3.
+- **Guards, not proofs:** the AC and F tests and the R11 test were written with the fixes already in the tree and were never seen failing. R11 and AC2 also cannot show from outside that their window was hit.
+- **NO TEST:** the stranded branch of a case-only rename; cleanup of the copy folder after a publish and in recovery when it holds something else (F2b, F2c); that recovery later finds a copy folder the engine could not remove, and undo's own copy folders (rest of F5); R12; R13; AS-035.
+- No full `scripts/check.sh` run has covered any of this; the last one was at fe033d5.
+
+Fable, 2026-11-28 09:55 (superseded where the paragraph above differs):
 - Safety suite on engine 4af37b7: 147 tests PASS with 5 known issues in 4 tests: the AS-030 remainder, AS-036, AS-037 (all in `S/MoverAuthorityTests.swift`, now 8 tests) and the AS-026 follow-up (`aPreviewLeavesAnExistingJournalExactlyAsItIs` in `S/UndoPreviewSafetyTests.swift`, now 22 tests). All other AS-026 to AS-034 tests pass with their wrappers removed.
 - NO TEST YET for: recovery's grants frozen across a batch, the copy folder's identity without its volume, two first opens migrating at once, "Check Again" re-proving the original (R11), a populated v1 journal migrated field by field, a v1 journal previewed without migrating, AS-035.
 - No full check has run with any of this. The engine is about to change again (one choke point for every action on a user file); these tests are the regression net for that change.
