@@ -88,7 +88,10 @@ public struct OperationUndoer: OperationUndoing {
 
     /// What undo does with one stored entry, decided without changing anything.
     enum Reversal {
-        case move(from: String, to: String, expected: FileIdentity, source: Mover.SourceRule, thenTrashCopy: Bool)
+        /// `from`/`to` are where the item is and goes on the disk as the check saw it; `recordedFrom` is the
+        /// same source as the journal names it (the undo preview carries the change forward in those terms).
+        case move(from: String, to: String, expected: FileIdentity, source: Mover.SourceRule, thenTrashCopy: Bool,
+                  sameVolume: Bool, recordedFrom: String)
         case trashCopy   // cross-volume, the original never left: only the verified copy goes
         case removeTag(String, real: String, expected: FileIdentity)
     }
@@ -96,37 +99,43 @@ public struct OperationUndoer: OperationUndoing {
     /// THE per-entry check (S17.1a), shared by `undo` and `undoPreview` so they cannot disagree at the same
     /// moment. Read-only: opens folders to look, never creates, moves or writes anything. Throws the one
     /// sentence the user sees when the entry cannot be put back right now.
-    static func reversal(of entry: OperationLog.Entry, gate: SafetyGate) throws -> Reversal {
+    /// `view` is what the earlier steps of the same undo will have changed by then: empty for undo itself,
+    /// which looks at the real disk after each change; carried forward by the undo preview (AS-025).
+    static func reversal(of entry: OperationLog.Entry, gate: SafetyGate, view: UndoView = UndoView()) throws -> Reversal {
         let mover = Mover(gate: gate)
         // SEC-050: every recorded path is asked "inside the added folders?" before anything looks at the
         // item there, so a tampered journal gets the same answer whether or not something exists outside.
         try requireInside(entry.fromPath, gate: gate, destination: entry.kind != "addTag")
         switch entry.kind {
         case "move", "rename":
-            if entry.crossVolume { return try crossVolumeReversal(entry, mover: mover, gate: gate) }
+            if entry.crossVolume { return try crossVolumeReversal(entry, mover: mover, gate: gate, view: view) }
             guard let toPath = entry.toPath else { throw Skip("The record has no destination.") }
             try requireInside(toPath, gate: gate, destination: false)
-            let current = try located(toPath, as: entry.resultIdentity, or: entry.original, what: "moved there")
-            try mover.preflight(from: toPath, to: entry.fromPath, expected: current, source: .granted)
-            return .move(from: toPath, to: entry.fromPath, expected: current, source: .granted, thenTrashCopy: false)
+            let (from, current) = try located(toPath, in: view, as: entry.resultIdentity, or: entry.original, what: "moved there")
+            let to = try destination(entry.fromPath, in: view)
+            let same = try mover.preflight(from: from, to: to, expected: current, source: .granted)
+            return .move(from: from, to: to, expected: current, source: .granted, thenTrashCopy: false,
+                         sameVolume: same, recordedFrom: toPath)
 
         case "trash":
             guard let original = entry.original else { throw Skip("The record has no identity for this item.") }
-            // The recorded Trash place is looked at only if it is directly in a Trash folder.
-            let location = entry.toPath.flatMap { isInTrash($0) && FileIdentity.of(Paths.standardized($0))?.isSameItem(original) == true ? $0 : nil }
-                ?? Recovery.findInTrash(original, near: entry.fromPath)
+            // The recorded Trash place is looked at only if it is directly in a Trash folder. A Trash place
+            // an earlier step of the same undo empties does not count.
+            let location = entry.toPath.flatMap { isInTrash($0) && view.isUntouched($0) && FileIdentity.of(Paths.standardized($0))?.isSameItem(original) == true ? $0 : nil }
+                ?? Recovery.findInTrash(original, near: entry.fromPath).flatMap { view.isUntouched($0) ? $0 : nil }
             guard let location, let current = FileIdentity.of(Paths.standardized(location)), current.isSameItem(original) else {
                 throw Skip("It is no longer in the Trash.")
             }
-            try mover.preflight(from: location, to: entry.fromPath, expected: current, source: .trash)
-            return .move(from: location, to: entry.fromPath, expected: current, source: .trash, thenTrashCopy: false)
+            let to = try destination(entry.fromPath, in: view)
+            let same = try mover.preflight(from: location, to: to, expected: current, source: .trash)
+            return .move(from: location, to: to, expected: current, source: .trash, thenTrashCopy: false,
+                         sameVolume: same, recordedFrom: location)
 
         case "addTag":
             guard entry.tagWasPresent == false, let tag = entry.tag else {
                 throw Skip("The tag was there before the run (or the record cannot show it was not), so it stays.")
             }
-            let path = Paths.standardized(entry.fromPath)
-            let current = try located(path, as: entry.resultIdentity, or: entry.original, what: "tagged")
+            let (path, current) = try located(entry.fromPath, in: view, as: entry.resultIdentity, or: entry.original, what: "tagged")
             return .removeTag(tag, real: Paths.canonicalItem(path), expected: current)
 
         default:
@@ -135,21 +144,38 @@ public struct OperationUndoer: OperationUndoing {
     }
 
     /// Cross-volume: the verified copy is at `toPath`, the original was sent to the Trash on its own volume.
-    private static func crossVolumeReversal(_ entry: OperationLog.Entry, mover: Mover, gate: SafetyGate) throws -> Reversal {
+    private static func crossVolumeReversal(_ entry: OperationLog.Entry, mover: Mover, gate: SafetyGate, view: UndoView) throws -> Reversal {
         guard let original = entry.original else { throw Skip("The record has no identity for the original.") }
-        if let trashed = entry.sourceTrashPath, isInTrash(trashed),
+        if let trashed = entry.sourceTrashPath, isInTrash(trashed), view.isUntouched(trashed),
            let t = FileIdentity.of(Paths.standardized(trashed)), t.isSameItem(original) {
-            try mover.preflight(from: trashed, to: entry.fromPath, expected: t, source: .trash)
-            return .move(from: trashed, to: entry.fromPath, expected: t, source: .trash, thenTrashCopy: true)
+            let to = try destination(entry.fromPath, in: view)
+            let same = try mover.preflight(from: trashed, to: to, expected: t, source: .trash)
+            return .move(from: trashed, to: to, expected: t, source: .trash, thenTrashCopy: true,
+                         sameVolume: same, recordedFrom: trashed)
         }
-        if let here = FileIdentity.of(Paths.standardized(entry.fromPath)), here.isSameItem(original) {
+        let originalHere: String
+        switch view.place(entry.fromPath) {
+        case .disk(let d): originalHere = d
+        case .vacated: originalHere = ""
+        case .unknown: throw Skip(UndoView.dependsReason)
+        }
+        if !originalHere.isEmpty, let here = FileIdentity.of(Paths.standardized(originalHere)), here.isSameItem(original) {
             return .trashCopy
         }
         guard let toPath = entry.toPath else { throw Skip("The record has no destination.") }
         try requireInside(toPath, gate: gate, destination: false)
-        let copy = try located(toPath, as: entry.resultIdentity, or: nil, what: "copied there")
-        try mover.preflight(from: toPath, to: entry.fromPath, expected: copy, source: .granted)
-        return .move(from: toPath, to: entry.fromPath, expected: copy, source: .granted, thenTrashCopy: false)
+        let (from, copy) = try located(toPath, in: view, as: entry.resultIdentity, or: nil, what: "copied there")
+        let to = try destination(entry.fromPath, in: view)
+        let same = try mover.preflight(from: from, to: to, expected: copy, source: .granted)
+        return .move(from: from, to: to, expected: copy, source: .granted, thenTrashCopy: false,
+                     sameVolume: same, recordedFrom: toPath)
+    }
+
+    /// Where a reversal may put its item back, in terms of the disk as it is now. A place that an earlier
+    /// step of the same undo frees, or that cannot be told apart from one, is not promised (AS-025).
+    private static func destination(_ path: String, in view: UndoView) throws -> String {
+        guard case .disk(let disk) = view.place(path) else { throw Skip(UndoView.dependsReason) }
+        return disk
     }
 
     /// Containment of a recorded path, decided from the path alone: its canonical parent (resolved the way
@@ -171,7 +197,7 @@ public struct OperationUndoer: OperationUndoing {
         var mover = Mover(gate: gate)
         mover.currentGrants = grantedRoots
         switch reversal {
-        case .move(let from, let to, let expected, let source, let thenTrashCopy):
+        case .move(let from, let to, let expected, let source, let thenTrashCopy, _, _):
             try await mover.move(from: from, to: to, expected: expected, source: source)
             if thenTrashCopy { try trashCopyIfOurs(entry) }
         case .trashCopy:
@@ -192,15 +218,22 @@ public struct OperationUndoer: OperationUndoing {
     }
 
     /// The object at `path` must be the one the run left there.
-    private static func located(_ path: String, as result: FileSnapshot?, or original: FileIdentity?, what: String) throws -> FileIdentity {
-        let spelled = Paths.standardized(path)
+    /// `path` is the journal's; it is looked up where `view` says that place is on the disk now.
+    private static func located(_ path: String, in view: UndoView, as result: FileSnapshot?, or original: FileIdentity?,
+                                what: String) throws -> (disk: String, identity: FileIdentity) {
+        let spelled: String
+        switch view.place(path) {
+        case .disk(let d): spelled = Paths.standardized(d)
+        case .vacated: throw Skip("It is no longer at \(path).")
+        case .unknown: throw Skip(UndoView.dependsReason)
+        }
         guard let now = FileIdentity.of(spelled) else { throw Skip("It is no longer at \(path).") }
         let matches: Bool
         if let result { matches = now.device == result.device && now.inode == result.fileID }
         else if let original { matches = now.isSameItem(original) }
         else { throw Skip("The record cannot prove which item was \(what).") }
         guard matches else { throw Skip("The item at \(path) is not the one that was \(what); it was left alone.") }
-        return now
+        return (spelled, now)
     }
 
     /// Folders this run created are sent to the Trash again if they are still empty and still the same

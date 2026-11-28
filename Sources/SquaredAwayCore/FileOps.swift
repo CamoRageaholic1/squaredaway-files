@@ -98,11 +98,12 @@ enum FileOps {
 
     /// Read-only twin of `openOrCreateFolder`: where `path` is, or would be created, after the same checks.
     /// Creates nothing. `folder` is nil when part of the path does not exist yet.
-    static func resolveFolder(_ path: String, gate: SafetyGate) throws -> (realPath: String, folder: Folder?) {
+    /// `device` is the volume the folder is or would be on (that of its deepest existing folder).
+    static func resolveFolder(_ path: String, gate: SafetyGate) throws -> (realPath: String, folder: Folder?, device: Int64) {
         let (existing, missing) = try nearestExistingFolder(path)
         var real = existing.realPath
         for name in missing { real = try creatableFolder(name, in: real, gate: gate) }
-        return (real, missing.isEmpty ? existing : nil)
+        return (real, missing.isEmpty ? existing : nil, existing.device)
     }
 
     static func identity(in folder: Folder, _ name: String) -> FileIdentity? {
@@ -328,16 +329,20 @@ struct Mover {
     /// Read-only: every check `move` makes before it changes anything, with the same reasons, creating no
     /// folder. Undo runs it before acting and the undo preview runs it alone, so both give the same answer
     /// at the same moment (S17.1a). `move` still checks again at the syscall.
-    func preflight(from: String, to: String, expected: FileIdentity, source rule: SourceRule) throws {
+    /// Returns true when the move would be a rename on one volume (the item keeps its identity), false when
+    /// it would be a verified copy to another volume.
+    @discardableResult
+    func preflight(from: String, to: String, expected: FileIdentity, source rule: SourceRule) throws -> Bool {
         let from = Paths.standardized(from), to = Paths.standardized(to)
         let source = try checkedSource(from, expected: expected, rule: rule)
-        let (parentReal, parent) = try FileOps.resolveFolder(Paths.parent(to), gate: gate)
+        let (parentReal, parent, device) = try FileOps.resolveFolder(Paths.parent(to), gate: gate)
         let dstName = Paths.lastComponent(to)
         let dstReal = Paths.join(parentReal, dstName)
         try checkDestination(to, real: dstReal, source: source)
         if let parent, let existing = FileOps.identity(in: parent, dstName) {
             try checkOccupant(existing, at: to, real: dstReal, source: source)
         }
+        return device == source.identity.device
     }
 
     @discardableResult

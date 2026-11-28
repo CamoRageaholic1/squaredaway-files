@@ -96,6 +96,34 @@ import Testing
         #expect(after.entries.isEmpty && after.blocked.isEmpty)
     }
 
+    /// AS-025: undo renames b.txt back first, which is what lets it untag a.txt; the preview must see that.
+    @Test func aStepThatDependsOnAnEarlierReversalIsPromisedLikeUndoDoes() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        try d.file("a.txt", "A")
+        let run = try await r.run([.addTag(url: d.at("a.txt"), tag: "Q"), .rename(from: d.at("a.txt"), to: d.at("b.txt"))])
+        #expect(r.done(run) == 2)
+        let preview = try await r.undoer.undoPreview(for: run)
+        #expect(preview.entries.count == 2 && preview.blocked.isEmpty)
+        let report = try await r.undoer.undo(run)
+        #expect(report.restored == 2 && report.skipped.isEmpty)
+        #expect(d.read("a.txt") == "A" && d.tags("a.txt").isEmpty)
+    }
+
+    /// The hard rule: a step counts for a later one only if it is itself unblocked.
+    @Test func aBlockedEarlierReversalIsNotCarriedForward() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        try d.file("a.txt", "A")
+        let run = try await r.run([.addTag(url: d.at("a.txt"), tag: "Q"), .rename(from: d.at("a.txt"), to: d.at("b.txt"))])
+        try d.file("a.txt", "someone else's")   // the rename back is now refused, so the tag step cannot follow it
+        let preview = try await r.undoer.undoPreview(for: run)
+        #expect(preview.blocked.count == 2)
+        let report = try await r.undoer.undo(run)
+        #expect(report.restored == 0 && Set(report.skipped.map(\.id)) == Set(preview.blocked.keys))
+        #expect(d.read("a.txt") == "someone else's" && d.tags("b.txt") == ["Q"])
+    }
+
     @Test func anUnknownRunIsNotFound() async throws {
         let d = try TempDir(); defer { d.remove() }
         let r = try Rig(d); defer { r.support.remove() }
