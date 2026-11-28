@@ -1,6 +1,6 @@
 #!/bin/zsh
 # SquaredAway Files local verification gate. Builds only into .build; never bundles, publishes or pushes.
-# Default: release build, three suites, app-model probes, binary/source-control/audit gates.
+# Default: release build/bundle smoke, three suites, app-model probes, binary/source-control/audit gates.
 # --preflight: read-only hygiene/audit checks only (not release evidence).
 # --self-test: exercise the gate's parsers and classifiers using synthetic data only.
 # --jail-self-test: execute only the kernel boundary canaries, never product tests.
@@ -218,6 +218,17 @@ if built:
                 print("PASS release binary debug/network tripwires", flush=True)
         except (OSError, subprocess.CalledProcessError) as error:
             fail("release binary inspection failed: " + str(error))
+
+# The smoke flow exercises the live engine too: it must obey the same write-jail rule.
+# Do not run an older, unjailed smoke script while its owner is integrating the hook.
+smoke = ROOT / "scripts/smoke.sh"
+if built:
+    if not smoke.is_file():
+        fail("required release smoke runner is missing")
+    elif "write_jail.py" not in smoke.read_text():
+        fail("release smoke runner has no write-jail hook; refusing unjailed engine execution")
+    elif run("release-bundle", ["/bin/zsh", str(ROOT / "scripts/bundle.sh")], 120):
+        run("release-smoke", ["/bin/zsh", str(smoke), "--no-build"], 180)
 
 CLT = Path("/Library/Developer/CommandLineTools")
 FRAMEWORKS = CLT / "Library/Developer/Frameworks"

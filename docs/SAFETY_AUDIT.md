@@ -2,7 +2,7 @@
 
 ## Current verdict
 
-**NOT CLEARED. AS-001/002 and AS-007 are fixed; AS-003/004/005/006 also verify fixed in Sonnet's current app source; AS-008 remains High. The live factory is enabled; independent jailed execution and mutation-source review are in progress.**
+**NOT CLEARED. AS-001/002 and AS-007 are fixed; AS-003/004/005/006 also verify fixed in Sonnet's current app source; AS-008 is now independently verified fixed; AS-009/010/011 independently verify fixed in 853f7dc; AS-012 remains Medium (undo hides a failed copy cleanup). The live factory is enabled; independent jailed execution and mutation-source review are in progress.**
 
 The live factory landed in cb0b006; `SafetyRuntime.engineAvailable` is now true. Test execution uses `scripts/check.sh` and the fail-closed `write_jail.py` wrapper. Compilation is outside the jail; each test binary and its descendants may write only its dedicated temp root, `.build`, the user's Trash, and `/dev`. The wrapper's owned canaries verify denied outside write, source rename and symlink escape before any test runs. Foundation ignores TMPDIR under this sandbox on this Mac, so fixtures must use `ARBOR_TEST_TEMP_ROOT` explicitly.
 
@@ -210,7 +210,7 @@ No release user-file rename/move/Trash/delete call bypassing the engine was foun
 
 ### AS-008 — High: apply keeps acting on a root revoked during the run
 
-**Status:** OPEN — reproduced in the jailed live suite, 2026-11-28, against PlanApplier from 19745c8.
+**Status:** FIXED — f7f9571, independently reverified in the jailed 11-test plan/identity batch on 2026-11-28. The original reproduction against 19745c8 is preserved below.
 
 **Owner:** opus. **Where:** `Sources/ArborCore/PlanApplier.swift:36` constructs `SafetyGate(grantedRoots: await grantedRoots())` once, outside the operation loop; `:46` passes that stale gate to every step. `Sources/ArborCore/OperationUndoer.swift:35` uses the same once-per-run pattern (source observation; concurrent undo revocation not yet reproduced).
 
@@ -237,3 +237,77 @@ The final full run picked up Mythos's newly enabled live suite and explicit temp
 A subsequent targeted jailed AppModel run has **9 declarations: 8 pass, 1 fails**. Both apply-shutdown and undo-shutdown now retain access until the controlled work completes; overlapping request and exact-result undo regressions pass. AS-004/005/006 are closed against the inspected working tree, and the new same-path source-replacement case keeps AS-003 open.
 
 Final targeted app retest: **9/9 PASS** after the snapshot-signature fix. AS-003 is now verified fixed against the working tree; AS-004/005/006 map to a763c8c. The full release gate remains blocked by AS-008 and the independently maintained security findings and coverage gaps.
+
+## Phase 2 — file integrity and reliability review (2026-11-28)
+
+Scope: the app's own move/rename/tag/Trash bookkeeping, durable ordering, interrupted-run reporting, undo identity and one-run lock. The latest chief instruction reserves the separate security test directory and review to Mythos; no further inspection of those files is part of this pass. Baseline: journal/recovery 9491444 plus per-step grant fix f7f9571 and jailed team runner f039ef8. Tests below use only newly created jail fixtures.
+
+### AS-009 — Medium: partial undo is marked fully undone and disappears from the app's retry path
+
+**Status:** FIXED — 853f7dc, independently reverified in the jailed recovery batch. Original reproduction: `RecoveryReliabilityTests.partialUndoRemainsAvailableForRetry` in the jailed runner.
+
+**Owner:** opus. **Where:** `OperationUndoer.swift:64` always calls `markRunUndone`; `OperationLog.swift:275` unconditionally sets `is_undone=1`.
+
+**Reproduction:** Apply two renames, then create a new file at one original name. Undo correctly restores one file and skips the collision, preserving both versions. However, `lastRun()` returns `isUndone == true` while an entry is still `.done`. The app's Undo Last Run refuses such a run as already undone. The regression resolves the collision and proves an explicit retry by stored ID still restores the remaining file; the false aggregate flag is what blocks the normal app path. One failed assertion.
+
+**Impact:** No bytes are lost by this reproduction. A partially reversed run is falsely presented as fully reversed, hiding a valid retry and leaving files in their organized locations.
+
+**Suggested fix:** Derive aggregate undo completion from persisted entry states, not the fact that an undo attempt finished. Keep the run available while any reversible or unresolved entry remains; report partial success consistently.
+
+### AS-010 — High: closing a run as needsRecovery prevents reconciliation of a completed file move
+
+**Status:** FIXED — 853f7dc, independently reverified in the jailed recovery batch. Original reproduction: `RecoveryReliabilityTests.finishedNeedsRecoveryRunReconcilesStartedMove` in the jailed runner.
+
+**Owner:** opus. **Where:** `PlanApplier.swift:52-57` attempts `finishRun(...needsRecovery)` after a journal write error; `OperationLog.swift:258-260` makes the run `finished`; `recoverInterrupted` at `OperationLog.swift:349` considers only `state='running'` for started/pending apply entries. `OperationUndoer.swift:59-60` ignores their public pending state.
+
+**Reproduction:** Seed the exact persisted boundary using real OperationLog calls: write intent, mark the rename started, perform the fixture rename, then close the run as needsRecovery. A fresh engine reads it. Despite the original identity being present at the recorded destination, the entry stays pending; undo restores zero files and leaves the source absent. Three failed assertions. This deterministically models the boundary after a completion write fails and the later finishRun write succeeds; it does not claim to inject a hardware or SQLite failure.
+
+**Impact:** A successfully moved file loses automatic undo/reconciliation even though the journal contains enough identity and path information. The file remains intact at its destination; this is recovery failure, not demonstrated permanent byte loss.
+
+**Suggested fix:** Reconcile unresolved apply entries under the lease even when their run was closed as needsRecovery, or leave those runs recoverable until every entry reaches an honest terminal state. Do not expose pending entries as a finished and fully undone operation. Preserve uncertainty when the filesystem cannot establish the result.
+
+### AS-011 — Medium: interrupted cross-volume undo is marked complete before the remaining copy is handled
+
+**Status:** FIXED — 853f7dc, independently reverified in the jailed recovery batch. Original reproduction: `RecoveryReliabilityTests.interruptedCrossVolumeUndoKeepsOutstandingCopyVisible` in the jailed runner.
+
+**Owner:** opus. **Where:** `Recovery.swift:80` returns `.undone` whenever the original is at fromPath. `OperationUndoer.reverseCrossVolume` restores that original before calling `trashCopyIfOurs`, so a process exit between those two actions leaves the verified copy too.
+
+**Reproduction:** Construct the recovery checkpoint with the original back at its source and its recorded copy still at the destination, then settle the `.undoing`, crossVolume entry. It is classified `.undone`; later undo ignores it. The test is a recovery-state unit fixture on one filesystem, not a claim of full physical two-volume coverage. Both copies are intact. One failed assertion.
+
+**Impact:** The journal forgets the remaining copy and reports completed undo even though the pre-run layout has not been restored. This is duplicated files and false completion, not permanent data loss.
+
+**Suggested fix:** Model original restoration and copy disposition separately. Only mark the entry undone when all required stages are settled; otherwise retain a resumable or needsRecovery state without moving an unverified object.
+
+### Positive evidence and review limits
+
+- `interruptedTrashWithUnknownLocationReportsUncertainty` PASS: missing destination-location evidence becomes needsRecovery and leaves the retained fixture contents untouched. This is a state-boundary test; the existing Trash integration test covers actual Trash and undo. The interval between Trash succeeding and its resulting path being durably recorded still requires honest uncertainty when lookup is unavailable.
+- `processExitReleasesMutationLease` PASS: a child process holds the same journal lease, the parent gets typed busy, the child exits via _exit without Swift defers, then the parent can acquire the lease. No real user paths are supplied.
+- `PlanApplier` writes the full intended entry list before mutation; per-step started records precede the move/tag/Trash calls. `OperationUndoer` writes undoing before each reverse operation. `RulePlanner` produces snapshots and registered previews without mutating the fixture. These ordering observations do not prove power-loss durability or close AS-010.
+- Initial new batch: five correctness tests ran, two PASS and three FAIL (five assertions); one child entry point is skipped in the parent runner and executed by its lock test. Engine sources are unchanged by Astra. New work is UNCOMMITTED for Friday.
+
+Independent recheck after 853f7dc: seven recovery/lock correctness tests PASS; one child entry point is skipped by the parent run and exercised by its process-lock test. Added interrupted case-only rename (recorded temp location restores the original inode) and interrupted tag completion (undo removes only the added tag, preserving earlier tags and contents); both PASS. Evidence: `.build/local/recovery-reliability.log` (subsequent focused runs replace that log).
+
+### AS-012 — Medium: a locked copy prevents cleanup, but undo reports success and marks the entry undone
+
+**Status:** OPEN — reproduced by `RecoveryReliabilityTests.copyCleanupFailureIsReportedInsteadOfCompletingUndo` in the jailed runner, after 853f7dc.
+
+**Owner:** opus. **Where:** `OperationUndoer.reverseCrossVolume` calls `trashCopyIfOurs` and returns success; `trashCopyIfOurs` suppresses the Trash error with `try?`. The outer undo then increments restored and marks the entry undone.
+
+**Reproduction:** Seed a valid post-copy checkpoint in the real journal: the original is still in place and a recorded verified copy remains. Lock only that disposable copy using UF_IMMUTABLE, then call the live undoer. Both files remain intact; undo nevertheless reports one restored/no skipped and persists `isUndone=true`. The regression expects an incomplete, retryable result and fails two assertions. The lock flag is cleared in defer and the jail fixture cleans up normally. This is a journal-stage correctness fixture on one filesystem; it does not claim to perform a two-volume transfer.
+
+**Impact:** Ordinary locked-file or permission errors silently leave duplicate files while the app reports completed undo and hides retry. No bytes were deleted in the reproduction. This is distinct from AS-011's interrupted-state classification, which now passes.
+
+**Suggested fix:** Propagate a failed required copy cleanup as an incomplete undo, with the copy path and reason retained. Only mark the entry undone after both original restoration and required copy disposition complete. A retry after unlocking must be able to finish the outstanding cleanup without repeating a completed restoration.
+
+### Phase 2 source review map
+
+| File | Correctness checks and result |
+| --- | --- |
+| PlanApplier.swift | Full intent precedes steps; current grants reloaded per step (AS-008 fixed); cancelled runs return cancelled; journal-error closure led to AS-010, fixed and reverified. Existing live tests cover move/rename/tag/Trash, same-file checks and cancelled runs. |
+| OperationUndoer.swift | Uses persisted entries by run ID, reverses order, journals undoing before mutation; partial aggregate state led to AS-009 (fixed). Required copy cleanup still suppresses errors (AS-012 open). |
+| OperationLog.swift | Transactions persist intent and per-entry state; idle recovery uses the mutation lease. Finished-needsRecovery entries now reconcile (AS-010 fixed). Power-loss behavior is not proved by these CLI checkpoints. |
+| Recovery.swift | Recorded case-rename temporary location restores the same inode; interrupted tag undo preserves earlier tags; unknown Trash location reports needsRecovery. Cross-volume residual-copy classification fixed by AS-011. |
+| MutationLease.swift | Independent child/parent test proves typed busy while held and acquisition after abrupt holder exit. This tests one shared support directory, not every possible filesystem implementation. |
+| RulePlanner.swift | First-match/top-level behavior and shared validation reviewed; registered source snapshots and conflict handling exercised by the existing suite; planner purity snapshots pass. No new file-loss finding established in this file. |
+
+Final complete Astra run for this pass: **87 declarations: 81 PASS, AS-012 FAIL, five explicit skips** (three child entry points exercised by parents; two optional second-volume cases). Evidence is retained in `.build/local/astra-correctness-full.log`. The scoped core run has 99 passes/one fixture-creation failure; app-model probes have 9/9 passes. No full all-team green check is claimed under the latest scope restriction.
