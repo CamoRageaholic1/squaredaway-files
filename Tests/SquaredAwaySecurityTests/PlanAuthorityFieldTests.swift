@@ -179,3 +179,122 @@ struct PlanAuthorityFieldTests {
         #expect(run.entries.count == 3 && run.entries.allSatisfy { $0.outcome == .done })
     }
 }
+
+// Adversarial review of the SEC-049 fix (ebf62ef): the registry keeps a fingerprint per item, and apply acts on the
+// item it is handed. Two questions the fix has to survive:
+//   1. Can a handed item carry the SAME fingerprint as an issued one and still point at ANOTHER file? The
+//      fingerprint covers `URL.absoluteString`; the engine acts on `URL.path`. A URL has more state than its
+//      absolute string (a base URL and a relative part), so those two must never disagree.
+//   2. Is the registry's bookkeeping right under any order of issuing and applying? A slip there either breaks the
+//      memory bound or refuses a preview that should still be valid.
+@Suite("SEC-049 fix, adversarial", .enabled(if: SecurityRuntime.engineAvailable))
+struct PlanSealAdversarialTests {
+
+    /// The same absolute address built in other ways: split into base + relative at every "/" boundary, with a
+    /// base that carries extra path, and through a string instead of a file path.
+    private func sameAddressVariants(_ url: URL) -> [(String, URL)] {
+        var variants: [(String, URL)] = []
+        let absolute = url.absoluteString
+        if let viaString = URL(string: absolute) { variants.append(("from its string", viaString)) }
+        let parts = url.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        for cut in 1..<parts.count {
+            let basePath = "/" + parts[..<cut].joined(separator: "/") + "/"
+            let rest = parts[cut...].joined(separator: "/")
+            let base = URL(fileURLWithPath: basePath, isDirectory: true)
+            variants.append(("file path relative to \(cut) folders", URL(fileURLWithPath: rest, relativeTo: base)))
+            if let encoded = rest.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed), let u = URL(string: encoded, relativeTo: base) {
+                variants.append(("string relative to \(cut) folders", u))
+            }
+            // A base with a file name on the end: relative resolution drops that last component.
+            if let u = URL(string: rest.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? rest,
+                           relativeTo: URL(fileURLWithPath: basePath + "ignored-last-component")) {
+                variants.append(("string relative to a base with a file name, \(cut) folders", u))
+            }
+        }
+        return variants.filter { $0.1.absoluteString == absolute }
+    }
+
+    // 1a. Platform fact the fix depends on: equal absolute strings mean equal paths.
+    @Test func equalAbsoluteStringMeansEqualPath() throws {
+        let f = try SecFixture("seal-urls")
+        for name in ["plain.txt", "with space.txt", "e\u{0301}.txt", "\u{00E9}.txt", "100%.txt", "a#b?c.txt", "semi;colon.txt"] {
+            let url = try f.file(name, "x")
+            let variants = sameAddressVariants(url)
+            #expect(variants.count >= 3, "\(name): too few same-address variants to mean anything (\(variants.count))")
+            for (label, variant) in variants {
+                #expect(variant.path == url.path, "\(name), \(label): same absolute string \(variant.absoluteString) but path \(variant.path) instead of \(url.path)")
+                #expect(Paths.standardized(variant) == Paths.standardized(url), "\(name), \(label): the engine would act on \(Paths.standardized(variant))")
+            }
+        }
+    }
+
+    // 1b. Through the engine: an item rebuilt with a same-address URL either is refused or does exactly what was issued.
+    @Test func sameAddressBuiltAnotherWayCannotRedirectAnApply() async throws {
+        let f = try SecFixture("seal-redirect")
+        let source = try f.file("from.txt", "payload")
+        try f.file("decoy.txt", "decoy")
+        let destination = f.root.appendingPathComponent("to.txt")
+        let e = try await f.live()
+        let probe = try await e.planner.plan(manual: [.rename(from: source, to: destination)], roots: [f.root])
+        let issuedOp = try #require(probe.items.first?.op)
+        guard case .rename(let issuedFrom, let issuedTo) = issuedOp else { Issue.record("unexpected op \(issuedOp)"); return }
+        var tried = 0
+        for (fromLabel, from) in [("as issued", issuedFrom)] + sameAddressVariants(issuedFrom) {
+            for (toLabel, to) in [("as issued", issuedTo)] + sameAddressVariants(issuedTo) where !(fromLabel == "as issued" && toLabel == "as issued") {
+                var plan = try await e.planner.plan(manual: [.rename(from: source, to: destination)], roots: [f.root])
+                plan.items[0].op = .rename(from: from, to: to)
+                tried += 1
+                do {
+                    let run = try await e.applier.apply(plan, progress: { _ in })
+                    // Accepted: then it must have done the issued rename and nothing else.
+                    #expect(run.entries.count == 1 && run.entries[0].outcome == .done, "source \(fromLabel), destination \(toLabel): \(run.entries.map(\.outcome))")
+                    #expect(try f.content(destination) == "payload" && !f.exists(source), "source \(fromLabel), destination \(toLabel): the rename went somewhere else")
+                    #expect(try f.content(f.root.appendingPathComponent("decoy.txt")) == "decoy")
+                    let report = try await e.undoer.undo(run)
+                    #expect(report.restored == 1 && f.exists(source) && !f.exists(destination))
+                } catch SquaredAwayError.invalidPlan {
+                    #expect(try f.content(source) == "payload" && !f.exists(destination), "source \(fromLabel), destination \(toLabel): refused but the tree changed")
+                }
+            }
+        }
+        #expect(tried >= 8, "only \(tried) same-address combinations were tried")
+    }
+
+    // 2. Model-based: random issuing and applying against a small registry, checked against the documented rules after
+    //    every step (count cap, item cap, oldest first, the newest always kept, used once).
+    @Test func registryBookkeepingMatchesItsRulesUnderRandomUse() {
+        let seed = fuzzSeed(); var g = SplitMix64(seed: seed)
+        let capacity = 6, maximumItems = 1_000
+        let registry = PlanRegistry(capacity: capacity, maximumItems: maximumItems)
+        var model: [(id: UUID, count: Int)] = []          // waiting previews, oldest first
+        var retired: [UUID] = []                          // used or evicted: must stay refused
+        func plan(_ n: Int) -> Plan {
+            Plan(roots: [], items: (0..<n).map { PlanItem(ruleID: UUID(), ruleName: "r", op: .trash(url: URL(fileURLWithPath: "/nonexistent/x\($0)"))) })
+        }
+        for step in 0..<3_000 {
+            switch Int(g.next() % 10) {
+            case 0..<6:                                    // issue a preview: mostly small, sometimes over the whole budget
+                let n = g.next() % 20 == 0 ? Int(g.next() % 2_500) : Int(g.next() % 300)
+                let p = plan(n)
+                registry.register(p, name: "p")
+                model.append((p.id, n))
+                while model.count > 1, model.count > capacity || model.reduce(0, { $0 + $1.count }) > maximumItems { retired.append(model.removeFirst().id) }
+            case 6..<9:                                    // apply (consume) one that is waiting
+                guard !model.isEmpty else { continue }
+                let entry = model.remove(at: Int(g.next() % UInt64(model.count)))
+                let got = registry.consume(entry.id)
+                #expect(got?.seals.count == entry.count, "seed \(seed) step \(step): a waiting preview of \(entry.count) items came back as \(String(describing: got?.seals.count))")
+                retired.append(entry.id)
+            default:                                       // try one that was used or evicted, or was never issued
+                let id = retired.isEmpty || g.next() % 4 == 0 ? UUID() : retired[Int(g.next() % UInt64(retired.count))]
+                #expect(registry.consume(id) == nil, "seed \(seed) step \(step): a used, evicted or unknown preview was accepted")
+            }
+            let expected = model.reduce(0) { $0 + $1.count }
+            #expect(registry.storedItemCount == expected, "seed \(seed) step \(step): registry holds \(registry.storedItemCount) fingerprints, the rules say \(expected)")
+            if registry.storedItemCount != expected { return }
+        }
+        // Whatever is still waiting is still valid, newest included, and the bound held throughout.
+        if let newest = model.last { #expect(registry.consume(newest.id)?.seals.count == newest.count, "seed \(seed): the newest preview was lost") }
+    }
+}
+

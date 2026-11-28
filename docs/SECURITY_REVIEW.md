@@ -3,16 +3,17 @@
 Reviewer: Mythos. **Pass 2**, 2026-11-28. Written 00:58 local against engine `9e290eb`; SEC-044 found 01:07 at
 `d5bac42` and its fix retested 01:30; the three Lows found in this pass retested 01:50; this verdict rewritten 01:58
 against engine `086c402` (tests `7d008cf`). Pass 1 (00:02) was written before the engine could run; this pass has
-run it. **Phase D addendum, 03:55 local, updated 04:20** (renamed tree): the soak's memory measure was wrong and is
-replaced, one Low finding was new (SEC-049, fixed in `ebf62ef` and retested), and the app now has one reviewed
-system-open call.
+run it. **Phase D addendum, 03:55 local, updated 06:10** (renamed tree): the soak's memory measure was wrong and is
+replaced, one Low finding was new (SEC-049, fixed in `ebf62ef`, retested, then reviewed adversarially), the app now
+has one reviewed system-open call, and the release gate (`scripts/check.sh`) went fully green for the first time at
+`7c48584` (Fable, 04:38: 21 of 21 checks). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
 **Would I ship today? Not yet, and it is close.** No Critical, High or Medium finding is open, and every engine
 finding in this review is fixed and retested, the last of them (SEC-048, Medium, found and fixed after 02:00)
 against engine `694889c`, where the whole suite passed again: 116 tests in 25 suites. In Phase D, on the renamed tree with
-engine `ebf62ef` (the SEC-049 fix), it is 123 tests in 28 suites, all passing, with no known issue left. The last full run inside the jail (engine `086c402`, ThreadSanitizer
+engine `ebf62ef` (the SEC-049 fix), it is 126 tests in 29 suites, all passing, with no known issue left. The last full run inside the jail (engine `086c402`, ThreadSanitizer
 build, 114 tests in 24 suites) passed all 114 with no race reports; the AddressSanitizer run just before it reported
 nothing either.
 
@@ -21,8 +22,9 @@ between verified folder handles, previews are bound to file identity, the journa
 each change, and killing the process at random points during apply, undo, a case-only rename and a cross-volume
 copy (dozens of SIGKILLs per run) never lost, duplicated or half-copied a file, and undo always put things back.
 A soak of 100,000 files over three cycles restored every file each time with descriptors flat. Memory: nothing
-large survives a cycle, but it is not perfectly flat (9 MB more stays allocated after each 100,000-file cycle, under
-the 64 MB limit), and my earlier "memory flat" rested on a measure that could not tell; see the soak notes.
+is lost for good. The 9 MB that stays allocated after each 100,000-file cycle is the name list of the folder
+listings, a temporary object that is freed as soon as the thread goes idle (measured; see the soak notes). My
+earlier "memory flat" rested on a measure that could not tell.
 The root escape found during this pass (SEC-044, High: a `..` hidden behind a combining character moved a file out
 of the granted folder) was fixed at its cause within the hour and retested with its proofs, 3,200 fuzzed plans and
 an apply-side fuzzer that catches it on the old engine and not on the new one; the syscall layer now also refuses
@@ -91,6 +93,23 @@ fingerprint (the applier never uses it), and once waiting previews exceed the ca
 one that may still be on screen (only for folders above 200,000 files; the apply is then refused, nothing is changed).
 My first advice for this fix ("one digest per preview") was wrong, because a subset must stay applicable; I corrected
 it on the status board before the fix was written.
+
+**Adversarial review of the fix (06:05 local, `PlanSealAdversarialTests`, 3 tests, all pass).** Apply now acts on the
+item it is handed, so I looked for a handed item that keeps an issued fingerprint and points somewhere else. The
+fingerprint covers `URL.absoluteString`; the engine acts on `URL.path`; a URL holds more than its absolute string (a
+base and a relative part). (1) `equalAbsoluteStringMeansEqualPath`: for seven names (a space, a percent sign, `#` and
+`?`, a semicolon, a precomposed and a decomposed accent) every other way I could build the same absolute address
+(from its string, as a file path or a string relative to each parent folder, relative to a base that ends in a file
+name) gives the same `path` and the same engine path. (2) `sameAddressBuiltAnotherWayCannotRedirectAnApply`: every
+such rebuilt source and destination handed to a real apply is either refused or does exactly the issued rename, with
+a decoy file untouched. (3) `registryBookkeepingMatchesItsRulesUnderRandomUse`: 3,000 random steps of issuing
+(sometimes larger than the whole budget), applying, and retrying used, evicted and unknown previews against a
+registry of 6 previews and 1,000 fingerprints; after every step the count it holds equals what its rules say, a
+waiting preview is accepted once, and nothing used or evicted is accepted again (seed printed on failure). Also read
+for it and found sound: every string is length-prefixed and the issue count is hashed, so two different issue
+lists cannot encode to the same bytes; names are hashed as bytes, so two spellings that Swift calls equal are
+different items; the eviction loop cannot spin (an id is removed from the order list whenever its entry is). I found
+no way through. What I did not try: a deliberate collision search on 128 bits, which is not a practical attack.
 
 *As found:*
 **What.** `PlanRegistry` (`Sources/SquaredAwayCore/RulePlanner.swift:223`) keeps every preview the engine issued, with
@@ -422,11 +441,18 @@ All retests ran inside the write jail against committed code (commit in the Stat
   listing 3.3 / 3.4 / 2.7 s; undo 131 / 125 / 112 s. Live heap after each cycle 15.4 / 24.6 / 33.7 MB.
   Printed, not judged: peak footprint during the cycle 391 / 445 / 474 MB, resident 498 / 278 / 485 MB, malloc
   holding 476 to 500 MB from the system with 32 MB in use at the end.
-  Two observations for the engine lead, neither a finding. (1) **Steady growth:** 9.1 MB more stays allocated after
-  each 100,000-file cycle and it did not level off (1.4 -> 3.8 MB over 24 cycles of 5,000 files). A scratch probe at
-  20,000 files puts it in two places: each folder listing leaves 0.7 to 1.1 MB behind, and each plan + apply + undo
-  about 0.6 MB. Cause not located; it could be the engine, Foundation, or how malloc counts partly used blocks.
-  At this rate it takes hundreds of 100,000-file runs in one session to matter. (2) **Working set:** a 100,000-file
+  Two observations for the engine lead, neither a finding. (1) **Steady growth, cause located at 04:42: not a
+  leak.** 9.1 MB more stays allocated after each 100,000-file cycle (93 bytes per file), and it did not level off in
+  a test loop. It is the name list that `FileManager.contentsOfDirectory(atPath:)` returns
+  (`FileSystemScanner.swift:42`): an autoreleased object, which stays in the calling thread's pool until that
+  thread goes idle. Measured at 20,000 files in one folder (scratch probes, engine `ebf62ef`): the listing in a tight
+  loop adds 620 to 760 KB each time, linear over 40 listings (0.5 -> 27 MB, 31 bytes per entry); the same work
+  inside `autoreleasepool { }` adds 0; with the thread left idle for 100 ms between listings the heap falls back
+  (9.9 -> 2.7 MB); `contentsOfDirectory` alone shows the same 622 KB, and 0 inside a pool. The soak does three
+  listings per cycle on threads that never idle for 17 minutes; the app idles between user actions, so there the
+  names are freed. Recommended (chief routed it to the engine lead at THAW): wrap the listing in `autoreleasepool`,
+  which should make the soak's live heap flat with no test change. Until then the soak's rule (last cycle within
+  64 MB of cycle 1) holds for three cycles and would not for about eight. (2) **Working set:** a 100,000-file
   cycle peaks at 400 to 470 MB of footprint. Whether that is higher than before the last engine commits I cannot
   say: the old numbers were resident size at one instant. The engine has no `autoreleasepool` around its per-file
   loops, which is the first place I would look.
