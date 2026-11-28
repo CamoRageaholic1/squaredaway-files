@@ -73,6 +73,13 @@ The suites attack a file-moving engine and run outside the agent sandboxes. A bu
 - Rule for every test author: a test that calls `apply` or `undo` may never have a link or path to a real user or system folder in its fixture. Real folders (`/System`, the home folder, `~/Library`) are for PLAN-ONLY tests, and the test says so in a comment. Astra and Mythos already do this; keep it that way and check each other.
 - astra, A4 extension (mythos reviews): `scripts/check.sh` and `scripts/test.sh` runs go through a write-jail. Run each test binary under `sandbox-exec` with a profile that denies file writes everywhere except the test temp root, the repo's `.build`, `~/.Trash` and `/dev`. If `sandbox-exec` cannot be used here, say why in `docs/STATUS.md` and propose the next best guard. Opus owns `scripts/test.sh`: propose the change in `docs/CHANGES.md` rather than editing it.
 
+## grok, third queue (2026-11-28; G1 to G7 are done or drafted)
+- G8. `docs/ARCHITECTURE.md` for contributors, written from the source (read-only): the modules and what each file owns, the path of one change from rule to preview to journal to apply to undo, where the safety checks sit, what the app may and may not do without the engine. Only what the code shows.
+- G9. `docs/TESTING.md`: the three suites and who owns them, the write-jail and why, `ARBOR_TEST_TEMP_ROOT`, the rule about real folders, how to run `scripts/test.sh` and `scripts/check.sh`, what the release check refuses.
+- G10. Consistency sweep of every doc and every `.github` file: no leftover "Arbor" as a product name, never bare "SquaredAway", every launch draft headed DRAFT, NOT FOR POSTING, no real name, no placeholder left, links between docs resolve. List what you changed.
+- G11. `docs/launch/homebrew-cask.rb.draft` (draft only, marked as such, with placeholders for URL and checksum) and `docs/NON_GOALS.md`: what the app deliberately does not do (permanent delete, overwrite, network, running scripts, acting inside subfolders in this release) and why.
+- G12. When Sonnet lists its accessibility labels, review the wording of each label.
+
 ## POOL (anyone whose lane fits)
 - Review `Package.swift` against the real file layout (opus or sonnet).
 - A torture-tree generator for manual testing in a temp directory: symlink loops, packages, odd names, placeholders (astra or mythos, under your own test folder).
