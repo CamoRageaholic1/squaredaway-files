@@ -11,7 +11,18 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet.** **17:10, correcting 16:25 below: the class was NOT closed at `53d615f`. The
+**Would I ship today? Not yet.** **17:25: on `2b5b775` (X5 fixed) my suite passes in all three builds (157
+tests; plain, ThreadSanitizer, AddressSanitizer; no reports), with the fences and forged journals for `87e69ab`
+and `2b5b775` in it (see Checked). No finding of mine is open. By the first reader's source read the class is
+closed at `2b5b775` with nothing open beside it, and X5 is verified fixed by the data-integrity lead's test
+(AS-050), which was seen failing on `87e69ab` first. What keeps the answer at "not yet": no full check has run
+on `2b5b775` (the seventh is next); the second vendor has not read `87e69ab` or `2b5b775` (after 18:51; three
+times today that reader found what the rest of us had missed, and by the owner's decision of 15:40 the tag does
+not wait for it); SEC-042 and SEC-043 still await the owner's written acceptance. And version 1 now refuses
+every change on a disk that cannot keep an item's identity or cannot rename without replacing: exFAT and FAT
+disks, and network shares. That is the safe side, and the owner should know it before his trial.** What follows
+is the text of 17:10 and earlier.
+**17:10, correcting 16:25 below: the class was NOT closed at `53d615f`. The
 first reader had found X1 there at 16:06 (recovery never used the strict cleanup rule), which I had not read
 when I wrote the 16:25 text; see Mistakes. Opus's `87e69ab` (16:29) fixes X1 and X2 and refuses, by asking the
 volume what it can do, every step on a volume that cannot keep an item's identity or cannot rename without
@@ -892,6 +903,38 @@ All retests ran inside the write jail against committed code (commit in the Stat
   issue (13:00). The data-integrity lead's fifth full run of the gate was green on that engine at 13:30, the
   security suite inside it 146 of 146. Sanitizers were last run on `8017bf8` (clean, 146 tests each); `0d432c9`
   differs from it in one reporting file.
+- **`87e69ab` and `2b5b775` (17:25; X1 the kind of the original journaled and the cleanup proof decided on the
+  child's own descriptor, X2 link targets as bytes, X4 volumes refused by capability, X5 the volume asked through
+  the item's folder).** Whole suite on the engine of `2b5b775`, jailed: plain 157 tests in 31 suites, pass, no
+  known issue (tests from the working tree, committed unchanged as `051a0c9` right after); ThreadSanitizer 157,
+  pass, no reports; AddressSanitizer 157, pass, no reports (both with engine, tests and scanned sources from
+  `051a0c9`, builds checked to be instrumented). I ran nothing on `87e69ab` alone. New in the suite:
+  - `theCleanupProofIsDecidedOnTheChildsOwnDescriptor`: the choke point reads no kind flag from an identity it
+    was handed, except on the two reviewed lines of the copy; the lines that decide from the child's descriptor
+    are pinned; recovery takes the strict rule for everything but a journaled "file"; a kind read from the
+    journal is one of three words or nothing; a link's target is read on one line, as bytes.
+  - `theVolumeIsAskedWhereReviewedAndTheAnswerFailsClosed`: the eight calls of the volume check (the gate for a
+    move, a Trash step and a tag; undo's preflight; the mover) are reviewed lines with their counts, so a step
+    that stops asking fails the suite; the lines that refuse when the volume cannot be asked, does not answer,
+    or does not say yes to both capabilities are pinned, as is the non-optional sentence function; the check by
+    format name is gone. X5: no call passes anything but the item's folder or a folder the caller resolved, and
+    the helper opens only a folder (O_DIRECTORY) and otherwise asks by path without following. Control: the
+    guard is run, inside the test, on the three lines of `87e69ab` as they were, and names each.
+  - Forged kind (in `forgedInterruptedEntryCannotGetAnOutsideFolderTrashedAtLaunch`, for a started and for a
+    failed step): a real copy folder whose folder child holds a file the original lacks, with the journal
+    claiming the original was a file, nothing, a fourth word, a link, or truthfully a folder: left in all ten
+    runs, the step saying it "holds something that is not proved to be only this step's own copy". Control: the
+    same child without the extra file, true kind: removed to the test-owned Trash, original untouched. Not run
+    against `53d615f`, where X1 was: the forgery writes a column that commit does not have.
+  - What a journal forger can still reach here, now a test and not a sentence: a folder with the engine's name
+    for that run and step, in the destination's own folder inside the added folders, that is empty or holds
+    exactly one regular file whose volume and inode the forger wrote. It goes to the Trash. By design (a regular
+    file passes on its journaled identity); whoever can put a file into such a folder can already move it.
+  - `journalsOfEarlierVersionsAreUpgradedAndProveNoCopy` now also removes `original_kind`: schemas 1 to 4 all
+    upgrade, each column once, rows unchanged, no copy proved.
+  Not covered by me: a real exFAT, FAT or network volume (the data-integrity lead's tests use exFAT and FAT
+  images; nobody has a network share inside the jail); a real iCloud placeholder; whether the capability answer
+  is read correctly on a volume that lacks one of the two (only the fail-closed lines are pinned).
 - **`53d615f` (16:25; AC8 narrowed to "proved empty", cleanup accounted for all the way down, AC9 proved equal,
   pipes refused, exFAT and FAT destinations refused).** Whole suite, engine, tests and scanned sources from one
   commit, jailed: plain 155 tests in 31 suites, pass, no known issue; ThreadSanitizer 155, pass, no reports;
