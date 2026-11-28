@@ -193,3 +193,35 @@ struct HiddenDotDotTests {
         #expect(f.content(source) == "inside" || !f.exists(source))
     }
 }
+
+// SR-B5, last line of defence: FileOps itself must refuse a NAME that is not exactly one component, whatever the
+// callers computed. Path arithmetic above it was wrong once (SEC-044); the syscall layer should not depend on it.
+// Called directly through @testable; everything stays inside the fixture.
+@Suite("SR-B5: FileOps accepts single-component names only", .enabled(if: SecurityRuntime.engineAvailable), .serialized)
+struct FileOpsNameGuardTests {
+    @Test(arguments: ["../escaped", "../\u{0301}escaped", "sub/escaped", "..", ".", "a/../../escaped", ""])
+    func renameRefusesNamesThatAreNotOneComponent(name: String) throws {
+        let f = try SecFixture("fileops-guard")
+        try f.file("a.txt", "inside"); try f.dir("sub")
+        let before = try f.snapshot(f.base)
+        let folder = try FileOps.openFolder(f.root.path)
+        var refused = false
+        do { try FileOps.renameExclusive(folder, "a.txt", folder, name) } catch { refused = true }
+        #expect(refused, "FileOps.renameExclusive accepted the destination name \(name.debugDescription)")
+        let diff = snapshotDiff(before, try f.snapshot(f.base))
+        #expect(diff.isEmpty, "the tree changed: \(diff)")
+    }
+
+    @Test(arguments: ["../a.txt", "sub/../a.txt", "./a.txt"])
+    func renameRefusesSourceNamesThatAreNotOneComponent(name: String) throws {
+        let f = try SecFixture("fileops-guard-src")
+        try f.file("a.txt", "inside"); try f.file("a.txt", "outside the root", in: f.base); try f.dir("sub")
+        let before = try f.snapshot(f.base)
+        let folder = try FileOps.openFolder(f.root.path)
+        var refused = false
+        do { try FileOps.renameExclusive(folder, name, folder, "renamed.txt") } catch { refused = true }
+        #expect(refused, "FileOps.renameExclusive accepted the source name \(name.debugDescription)")
+        let diff = snapshotDiff(before, try f.snapshot(f.base))
+        #expect(diff.isEmpty, "the tree changed: \(diff)")
+    }
+}
