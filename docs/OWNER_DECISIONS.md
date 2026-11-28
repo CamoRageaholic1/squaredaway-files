@@ -2,6 +2,9 @@
 
 Kept by the chief while the owner is away. Nothing here blocks the team; each item needs the owner's word before a release. Newest first.
 
+## Where it stands (2026-11-28 06:10)
+The local release gate (`scripts/check.sh`) passed all 21 checks for the first time at commit `7c48584`, tagged `release-gate-green-1`: core 118/118, data-integrity 110/110, security 123/123, app probes 13/13, and the 100,000-file soak. No Critical, High or Medium finding is open. The soak is judged on live memory after each cycle (changed from one resident-size sample taken mid-cycle; the 64 MB limit is unchanged). SEC-049 (Low: abandoned previews held in memory) was found and fixed tonight. The gate covers local verification only: the release gate also needs your sign-off and your trial on real folders (item 8).
+
 ## Needs your written answer (the security review cannot close these without it)
 1. **SEC-042 (Low, residual).** Move to Trash checks the item, then trashes it. If another program swaps the parent folder in the last few microseconds, the wrong item could go to the Trash. It is detected afterwards and it is recoverable (Trash, never delete), but it cannot be fully prevented with the macOS Trash API. Accept this residual risk, yes or no? Details: `docs/SECURITY_REVIEW.md`.
 2. **SEC-043 (Info, residual).** Adding a Finder tag to a file that has hard links also tags its other names, which may sit outside the chosen folder. That is how macOS tags work (the tag is on the file, not the name). Accept, or should tagging skip hard-linked files?
@@ -23,5 +26,5 @@ Kept by the chief while the owner is away. Nothing here blocks the team; each it
 12. **Usage resets:** you have 2 Codex and 1 Claude reset. Astra ran out at about 00:50 and resets at 5:21 AM; a Fable pane took its seat as you ordered.
 
 ## Housekeeping the chief will do when every pane is quiet
-13. The one-step internal rename (`Arbor*` identifiers, folders, `~/Projects/arbor`).
+13. The one-step internal rename: DONE for identifiers, modules and folders (`eb01a07`). Still to do once every pane has closed: the local folder `~/Projects/arbor`.
 14. Purge the pre-rewrite history still sitting in the local reflog.
