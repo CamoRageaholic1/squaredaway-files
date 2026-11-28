@@ -59,6 +59,11 @@ struct AbandonedPreviewTests {
         // Before the fix (engine 78ee40b) one abandoned preview of 2,000 files kept about 2.3 MB, 53 MB for all 24.
         // Since ebf62ef the engine keeps a fingerprint per item (about 100 bytes), drops previews older than 24 hours
         // and caps the total, so 24 of them stay far under this bound.
-        #expect(grewKB <= 16 * 1024, "abandoned previews pile up: \(grewKB >> 10) MB held after \(previews) previews of \(items) files nobody applied")
+        if underAddressSanitizer {
+            // Not a pass: this build cannot measure it. The plain build (the release gate) judges the bound.
+            print("SEC-049: memory NOT judged in this build: AddressSanitizer's allocator does not report live heap (it read \(before) -> \(after) KB)")
+        } else {
+            #expect(grewKB <= 16 * 1024, "abandoned previews pile up: \(grewKB >> 10) MB held after \(previews) previews of \(items) files nobody applied")
+        }
     }
 }

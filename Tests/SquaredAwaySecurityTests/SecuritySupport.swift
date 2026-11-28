@@ -339,6 +339,11 @@ func liveHeapBytes() -> UInt64 {
     return UInt64(stats.size_in_use)
 }
 
+/// True in an AddressSanitizer build. Its allocator keeps freed blocks in a quarantine and reports its own
+/// reservations, so `liveHeapBytes()` means nothing there (it read 5.8 GB after 24 small previews) and a memory
+/// bound cannot be judged. Tests that judge memory say so in their output and judge only in a plain build.
+let underAddressSanitizer: Bool = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "__asan_init") != nil
+
 /// Bytes malloc has taken from the system across all zones: what is in use plus free space it is keeping.
 func heapReservedBytes() -> UInt64 {
     var stats = malloc_statistics_t()
