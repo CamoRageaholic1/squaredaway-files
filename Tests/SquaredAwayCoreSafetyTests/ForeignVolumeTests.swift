@@ -144,6 +144,16 @@ struct ForeignVolumeTests {
             let format = fileSystem == "ExFAT" ? "exFAT" : "FAT"
             #expect(renameError.map { "\($0)" }?.contains("formatted as \(format)") == true, "a rename on the volume must be refused naming the format")
             #expect(moveError.map { "\($0)" }?.contains("formatted as \(format)") == true, "a move on the volume must be refused naming the format")
+            // AS-049, decided at 87e69ab: a move OFF such a volume could never be undone (undo copies back
+            // onto it), so it is refused as well. On 53d615f both of these moves were still made.
+            #expect(fileError.map { "\($0)" }?.contains("formatted as \(format)") == true, "a file moved off the volume must be refused naming the format")
+            #expect(folderError.map { "\($0)" }?.contains("formatted as \(format)") == true, "a folder moved off the volume must be refused naming the format")
+            #expect(text(file) == "a file from the stick" && text(folder.appendingPathComponent("inner.txt")) == "inside the folder", "what is on the volume must stay as it is")
+            // "Every step": the Trash and a tag on such a volume are blocked in the preview too. Planner only.
+            let planner = RulePlanner(grantedRoots: { roots }, registry: PlanRegistry())
+            let others = try await planner.plan(manual: [.trash(url: before), .addTag(url: before, tag: "Preview")], roots: roots)
+            print("FOREIGN-NOTE \(fileSystem) preview of Trash and tag on the volume: blocked \(others.items.map(\.isBlocked)), issues \(others.items.map { "\($0.issues)" })")
+            #expect(others.items.count == 2 && others.items.allSatisfy(\.isBlocked), "the preview must block the Trash and a tag on a \(fileSystem) volume")
         } else {
             #expect(fileError == nil && folderError == nil && renameError == nil && moveError == nil, "something could not be moved or renamed on a \(fileSystem) volume")
         }
@@ -192,6 +202,23 @@ struct ForeignVolumeTests {
         print("FOREIGN-NOTE \(fileSystem) undo of the move off: preview blocked \(preview.blocked.count) \(preview.blocked.values.map { "\($0)" }); undo restored \(undone.restored), skipped \(undone.skipped.map { $0.message ?? "" }); back on the stick: \(backOnStick ?? "no"); still at the destination: \(stillAtDestination ?? "no"); hidden folders left on the stick: \(leftovers)")
         #expect((backOnStick == "came from the stick") != (stillAtDestination == "came from the stick"), "the file is at neither place, at both, or not whole")
         #expect(Set(preview.blocked.keys) == Set(undone.skipped.map(\.id)), "the preview and the undo disagree about which steps cannot be undone")
+        let reasons = plan.items.flatMap { item in
+            item.issues.compactMap { issue -> String? in if case .cannotApply(let reason) = issue { return reason } else { return nil } }
+        }
+        print("FOREIGN-NOTE \(fileSystem) plan for the move off: blocked \(plan.items.map(\.isBlocked)), reasons \(reasons)")
+        if fileSystem.lowercased().contains("fat") {
+            // AS-049, decided at 87e69ab: the move off is refused BEFORE apply, so the app never makes a
+            // change it cannot take back. On 53d615f the move was made and only the undo was refused.
+            let format = fileSystem == "ExFAT" ? "exFAT" : "FAT"
+            #expect(plan.items.count == 1 && plan.items.allSatisfy(\.isBlocked), "the preview must block a move off a \(fileSystem) volume")
+            #expect(reasons.contains { $0.contains("formatted as \(format)") }, "the preview's reason must name the format")
+            #expect(applied?.outcome != .done, "apply made a move off a \(fileSystem) volume, which cannot be undone")
+            #expect(backOnStick == "came from the stick" && stillAtDestination == nil, "the file must still be on the volume and nowhere else")
+            #expect(undone.restored == 0, "there is nothing to undo")
+        } else {
+            #expect(applied?.outcome == .done && undone.restored == 1, "a move off a \(fileSystem) volume and its undo must both work")
+            #expect(backOnStick == "came from the stick" && stillAtDestination == nil, "after the undo the file is back on the volume")
+        }
     }
 
     @Test(.enabled(if: SafetyDiskImage.shared != nil), arguments: ["ExFAT", "MS-DOS FAT32", "HFS+"])
