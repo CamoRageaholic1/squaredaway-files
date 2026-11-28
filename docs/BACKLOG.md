@@ -87,6 +87,12 @@ The suites attack a file-moving engine and run outside the agent sandboxes. A bu
 - G11. `docs/launch/homebrew-cask.rb.draft` (draft only, marked as such, with placeholders for URL and checksum) and `docs/NON_GOALS.md`: what the app deliberately does not do (permanent delete, overwrite, network, running scripts, acting inside subfolders in this release) and why.
 - G12. When Sonnet lists its accessibility labels, review the wording of each label.
 
+## grok, fourth queue (2026-11-28)
+- G13. `docs/FIRST_TRIAL.md`, for the owner's own trial on real folders (the release gate requires it): a careful step-by-step plan. Start on a COPY of a messy folder, then a real low-stakes folder, then Downloads. For each stage: what to set up, which starter rule set to import, what to look for in the preview, what to check after apply (counts, spot checks, tags), how to undo, what would be a stop sign, and what to write down. Include how to find the journal and how to report a problem. Only what the app really does today; read `docs/SAFETY_AUDIT.md` and `docs/SECURITY_REVIEW.md` so known limits are stated.
+- G14. Keep `docs/launch/RELEASE_NOTES_0.1.0.md` and the "Known limitations" list true as findings close or open: nothing is called fixed until Mythos or Fable has retested it.
+- G15. `docs/GLOSSARY.md`: the words the app and docs use (root, rule set, preview, blocked, skipped, journal, run, undo, needs recovery, placeholder, package), one plain sentence each, matching the app's own strings.
+- G16. Peer review: read Sonnet's app strings again after S15 and list anything still unclear in `docs/UX_COPY_REVIEW.md`.
+
 ## POOL (anyone whose lane fits)
 - Review `Package.swift` against the real file layout (opus or sonnet).
 - A torture-tree generator for manual testing in a temp directory: symlink loops, packages, odd names, placeholders (astra or mythos, under your own test folder).
