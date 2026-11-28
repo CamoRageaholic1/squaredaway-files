@@ -301,6 +301,10 @@ struct MockUndoer: OperationUndoing {
         Array(await log.runs.suffix(limit).reversed())
     }
 
+    func undoPreview(for run: OperationRun) async throws -> UndoPreview {
+        UndoPreview(runID: run.id, entries: run.entries.filter { $0.outcome == .done }.reversed(), blocked: [:])
+    }
+
     func undo(_ run: OperationRun) async throws -> UndoReport {
         var run = run
         var restored = 0

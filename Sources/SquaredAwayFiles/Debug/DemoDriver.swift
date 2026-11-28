@@ -40,7 +40,7 @@ enum DemoDriver {
                     model.saveRuleSet(RuleSet(name: "Rename all", rules: [Rule(name: "Rename", conditions: [.extensionIn(["txt"])], action: .rename(template: "{name}-x.{ext}"))]))
                     try? await Task.sleep(nanoseconds: 500_000_000)
                 case "recoveryundo": model.undoFromRecovery()
-                case "undorows": print("demo: undo confirmation lists \(model.undoSession?.restorable.count ?? -1) changes of \(model.undoSession?.run.entries.count ?? -1)")
+                case "undorows": print("demo: undo confirmation phase=\(String(describing: model.undoSession?.phase).prefix(10)) can be put back \(model.undoSession?.restorable.count ?? -1) of \(model.undoSession?.entries.count ?? -1), blocked \(model.undoSession?.blockedEntries.count ?? -1), reasons \(model.undoSession?.blockedReasons ?? [])")
                 case "reviewlast": if let r = model.interruptedRun { model.reviewRecovery(r) }
                 case "interrupted": print("demo: interrupted run=\(model.interruptedRun.map { "\($0.ruleSetName) completion=\($0.completion.rawValue) done=\($0.entries.filter { $0.outcome == .done }.count) total=\($0.entries.count)" } ?? "none")")
                 // ---- load measurements (S16) ----

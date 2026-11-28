@@ -80,6 +80,14 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         if let settled = settledByCheckAgain { recent = [settled] }
         return RecoveryReport(runID: run.id, items: [])
     }
+    /// What undo would act on, as the engine reports it. A test can block entries by id to play a granted-folder loss.
+    var blockedForPreview: [UUID: String] = [:]
+    func setBlocked(_ b: [UUID: String]) { blockedForPreview = b }
+    var previewRunOverride: UUID?
+    func setPreviewRunOverride(_ id: UUID?) { previewRunOverride = id }
+    func undoPreview(for run: OperationRun) async throws -> UndoPreview {
+        UndoPreview(runID: previewRunOverride ?? run.id, entries: run.entries.filter { $0.outcome == .done }.reversed(), blocked: blockedForPreview)
+    }
     func undo(_ run: OperationRun) async throws -> UndoReport {
         undoCalls += 1
         return try await withCheckedThrowingContinuation { undoWaiters.append($0) }
@@ -175,7 +183,7 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         model.checkRecoveryAgain()
         try await waitFor { if case .loaded = model.recoverySession?.phase { return await service.recent.first?.entries.last?.outcome == .done }; return false }
         model.undoFromRecovery()
-        try await waitFor { model.undoSession != nil }
+        try await waitFor { if case .confirm = model.undoSession?.phase { return true }; return false }
         #expect(model.undoSession?.restorable.count == 2,
                 "the confirmation lists \(model.undoSession?.restorable.count ?? -1) change(s); the journal holds 2 that undo will reverse")
         await service.drain()
@@ -230,7 +238,9 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
 
     @Test func shutdownWaitsForUndoBeforeRevokingAccess() async throws {
         let (model, service) = fixture()
-        model.undoSession = UndoSession(run: ModelProbeEngine.run())
+        var shown = UndoSession(run: ModelProbeEngine.run())
+        shown.phase = .confirm
+        model.undoSession = shown
         model.confirmUndo()
         try await waitFor { await service.undoCalls == 1 }
         let shutdown = Task { await model.shutdown() }
@@ -275,7 +285,7 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         let pending = await service.lookupWaiters.count
         #expect(pending <= 1, "AS-004: repeated commands started multiple lastRun lookups")
         await service.releaseLookup(ModelProbeEngine.run())
-        try await waitFor { model.undoSession != nil }
+        try await waitFor { if case .confirm = model.undoSession?.phase { return true }; return false }
         model.confirmUndo()
         try await waitFor { await service.undoCalls == 1 }
         if pending > 1 {
@@ -322,6 +332,33 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         try await waitFor { model.undoSession != nil }
         #expect(model.undoSession?.run.id == displayed.id, "AS-006: result action selected a different run")
         await service.drain()
+    }
+
+    /// S17.1(a): the confirmation counts what the engine's preview says, not the app's copy of the run.
+    @Test func undoConfirmationShowsWhatTheEnginePreviewBlocks() async throws {
+        let (model, service) = fixture()
+        let r = ModelProbeEngine.root.path
+        let run = OperationRun(ruleSetName: "probe", entries: [
+            OperationEntry(kind: "rename", fromPath: r + "/a", toPath: r + "/a2", outcome: .done),
+            OperationEntry(kind: "rename", fromPath: r + "/b", toPath: r + "/b2", outcome: .done)])
+        let done = run.entries
+        await service.setBlocked([done[0].id: "It is outside the folders you added."])
+        model.undoSession = nil
+        model.presentUndo(run)
+        try await waitFor { if case .confirm = model.undoSession?.phase { return true }; return false }
+        #expect(model.undoSession?.entries.count == done.count)
+        #expect(model.undoSession?.blockedEntries.count == 1)
+        #expect(model.undoSession?.restorable.count == done.count - 1)
+        #expect(model.undoSession?.blockedReasons == ["It is outside the folders you added."])
+    }
+
+    /// A preview for another run is refused: nothing is offered.
+    @Test func undoConfirmationRefusesAPreviewForAnotherRun() async throws {
+        let (model, service) = fixture()
+        await service.setPreviewRunOverride(UUID())
+        model.presentUndo(ModelProbeEngine.run())
+        try await waitFor { if case .failed = model.undoSession?.phase { return true }; return false }
+        #expect(model.undoSession?.restorable.isEmpty == true)
     }
 }
 #endif

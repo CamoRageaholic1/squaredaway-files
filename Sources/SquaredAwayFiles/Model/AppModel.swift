@@ -56,11 +56,30 @@ struct PlanSession: Identifiable {
 }
 
 struct UndoSession: Identifiable {
-    enum Phase { case confirm, working, finished(UndoReport), failed(String) }
+    enum Phase { case checking, confirm, working, finished(UndoReport), failed(String) }
     let id = UUID()
     var run: OperationRun
-    var phase: Phase = .confirm
-    var restorable: [OperationEntry] { run.entries.filter { $0.outcome == .done } }
+    var phase: Phase = .checking
+    /// What the engine says undo would do right now (S17.1a). The confirmation shows this and never the app's own
+    /// copy of the run, so what is listed is what undo acts on.
+    var preview: UndoPreview?
+    /// Every entry undo would act on, last change first.
+    var entries: [OperationEntry] { preview?.entries ?? [] }
+    var blocked: [UUID: String] { preview?.blocked ?? [:] }
+    /// Entries the engine expects to put back.
+    var restorable: [OperationEntry] { entries.filter { blocked[$0.id] == nil } }
+    var blockedEntries: [OperationEntry] { entries.filter { blocked[$0.id] != nil } }
+    /// The distinct reasons entries cannot be put back, most common first. The engine names the item's own path in its
+    /// sentence, so the path is replaced before counting; otherwise every item would be a reason of its own.
+    var blockedReasons: [String] {
+        var counts: [String: Int] = [:]
+        for e in blockedEntries {
+            guard var r = blocked[e.id] else { continue }
+            for path in [e.fromPath, e.toPath].compactMap({ $0 }) where !path.isEmpty { r = r.replacingOccurrences(of: path, with: "This item") }
+            counts[r, default: 0] += 1
+        }
+        return counts.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.map(\.key)
+    }
 }
 
 /// Where the engine says the items of a run that ended uncertain are, for the "Where are my files?" sheet.
@@ -781,9 +800,29 @@ final class AppModel {
         presentUndo(shown)
     }
 
-    private func presentUndo(_ run: OperationRun) {
+    func presentUndo(_ run: OperationRun) {
         guard undoSession == nil, planSession == nil, editingRuleSet == nil, !isShuttingDown else { return }
-        undoSession = UndoSession(run: run)
+        let session = UndoSession(run: run)
+        undoSession = session
+        Task {
+            @MainActor func stillShowing() -> Bool {
+                guard undoSession?.id == session.id, case .checking = undoSession?.phase else { return false }
+                return true
+            }
+            do {
+                let preview = try await engine.undoer.undoPreview(for: run)
+                guard stillShowing() else { return }
+                guard preview.runID == run.id else {
+                    undoSession?.phase = .failed("The check answered for a different run. Nothing was changed.")
+                    return
+                }
+                undoSession?.preview = preview
+                undoSession?.phase = .confirm
+            } catch {
+                guard stillShowing() else { return }
+                undoSession?.phase = .failed("\(AppInfo.name) could not check what can be put back (\(error.localizedDescription)). Nothing was changed.")
+            }
+        }
     }
 
     /// Only the confirmation that is on screen can start the undo, and a session that is working is never replaced.

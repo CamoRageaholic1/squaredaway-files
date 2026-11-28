@@ -9,6 +9,13 @@ struct UndoSheet: View {
         Group {
             if let s = model.undoSession {
                 switch s.phase {
+                case .checking:
+                    VStack(spacing: 12) {
+                        ProgressView().accessibilityLabel("Checking")
+                        Text("Checking what can be put back\u{2026}")
+                        Button("Cancel", role: .cancel) { model.closeUndo() }.keyboardShortcut(.cancelAction)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .confirm: confirm(s)
                 case .working:
                     VStack(spacing: 12) {
@@ -32,13 +39,27 @@ struct UndoSheet: View {
         .frame(minWidth: 620, idealWidth: 700, minHeight: 400, idealHeight: 480)
     }
 
+    private static func changes(_ n: Int) -> String { n == 1 ? "1 change" : "\(n) changes" }
+
     private func confirm(_ s: UndoSession) -> some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Undo \u{201C}\(s.run.ruleSetName)\u{201D}?").font(.title2.weight(.semibold))
-                Text("Applied \(Fmt.date(s.run.date)). These \(s.restorable.count) changes will be reversed, last first. Nothing is overwritten: if an original spot is taken, that item is skipped.")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if s.blockedEntries.isEmpty {
+                    Text("Applied \(Fmt.date(s.run.date)). These \(Self.changes(s.restorable.count)) will be reversed, last first. Nothing is overwritten: if an original spot is taken, that item is skipped.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("Applied \(Fmt.date(s.run.date)). \(s.restorable.count) of \(s.entries.count) changes can be put back; \(s.blockedEntries.count) cannot right now. Nothing is overwritten: if an original spot is taken, that item is skipped.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Label(s.blockedReasons.count == 1
+                          ? "Cannot be put back: \(s.blockedReasons[0])"
+                          : "Cannot be put back, for \(s.blockedReasons.count) reasons. Each is shown under its change.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if s.run.completion != .completed {
                     Label(s.run.completion == .cancelled
                           ? "This run was cancelled part way. Only the finished part is listed."
@@ -50,15 +71,25 @@ struct UndoSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
             Divider()
-            List(s.restorable.reversed()) { e in
-                Label(e.undoSummary, systemImage: "arrow.uturn.backward").lineLimit(2)
+            List(s.entries) { e in
+                if let why = s.blocked[e.id] {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label(e.undoSummary, systemImage: "exclamationmark.triangle").lineLimit(2)
+                        Text(why).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                } else {
+                    Label(e.undoSummary, systemImage: "arrow.uturn.backward").lineLimit(2)
+                }
             }
             .listStyle(.inset)
             Divider()
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { model.closeUndo() }.keyboardShortcut(.cancelAction)
-                Button("Undo \(s.restorable.count) Changes") { model.confirmUndo() }.keyboardShortcut(.defaultAction)
+                Button("Undo \(Self.changes(s.restorable.count))") { model.confirmUndo() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(s.restorable.isEmpty)
             }
             .padding()
         }
