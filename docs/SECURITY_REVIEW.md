@@ -1,27 +1,36 @@
 # Security and durability review (SquaredAway Files, internal name Arbor)
 
-Reviewer: Mythos. **Pass 2**, 2026-11-28 01:00 local, engine at `9e290eb` (tests at `99a49e5`). Pass 1 was written
+Reviewer: Mythos. **Pass 2**, 2026-11-28 01:00 local, engine at `9e290eb` (tests at `99a49e5`); SEC-044 added at
+01:35 against engine `d5bac42` (tests `b78cd87`). Pass 1 was written
 before the engine could run; this pass has run it. Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat
 model: `docs/THREAT_MODEL.md`. Tests: `Tests/ArborSecurityTests/` (run with `./scripts/test.sh
 Tests/ArborSecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, and it is close.** What I would stand behind now: the mutation path. Every finding
+**Would I ship today? No.** Late in this pass I confirmed a root escape (SEC-044, High): a destination written as
+`../` followed by a combining character hides a real `..` from the engine, and on the committed engine a rename
+moved a file out of the granted folder while the preview showed nothing wrong; a rule from an imported rule set can
+create a folder outside it the same way. One level up, never an overwrite, journaled, but it breaks the promise that
+the app only touches the folders you picked. It must be fixed and retested before anything else below matters.
+
+What I would stand behind apart from that: the mutation path. Every finding
 from pass 1 that could lose or misplace a file is fixed and retested on the live engine: moves are the kernel's
 no-overwrite rename between verified folder handles, previews are bound to file identity, the journal is written
 and flushed before each change, and killing the process at random points during apply, undo, a case-only rename
 and a cross-volume copy (dozens of SIGKILLs) never lost, duplicated or half-copied a file, and undo always put
 things back. The last full run inside the jail (tests at `99a49e5`, 102 tests in 18 suites, built with
 ThreadSanitizer) passed 97; the 5 that fail are the SEC-040 proofs, red on purpose until it is fixed.
-AddressSanitizer and ThreadSanitizer reported nothing. What stops me: one open Medium found tonight by the fuzzer
-(SEC-040: every "is this inside that folder" decision is wrong for file names that start with a combining
-character, which switches off the protected-path guard for those names), the sandboxed build has never been run,
-the 100,000-file soak has not been run, and nobody has used it on real folders, which the release gate requires
-anyway. Fix SEC-040, run the soak, then the owner's trial.
+AddressSanitizer and ThreadSanitizer reported nothing. What else stops me: SEC-040, the Medium the fuzzer led to
+first (every "is this inside that folder" decision is wrong for names that start with a combining character, which
+switches off the protected-path guard for those names; SEC-044 is the same root cause in the path-splitting code),
+the sandboxed build has never been run, the 100,000-file soak has not been run, and nobody has used it on real
+folders, which the release gate requires anyway. Fix SEC-044 and SEC-040 together, rerun the fuzzer and the suite,
+run the soak, then the owner's trial.
 
 ## Status
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
+| SEC-044 | Root escape: a `..` hidden behind a combining mark is honored by the kernel, unseen by the engine | **High** | opus (+ sonnet) | **open**, confirmed at d5bac42 (new in pass 2) |
 | SEC-040 | "Inside" checks are grapheme-based: names starting with a combining mark defeat them | Medium | opus | **open**, confirmed (new in pass 2) |
 | SEC-041 | Regex budget is wall-clock: a busy machine refuses a harmless preview | Low | opus | open, observed (new) |
 | SEC-042 | Trash is detect-after, not prevent: a parent swapped in the last microseconds trashes the wrong item | Low | owner | residual, needs written acceptance |
@@ -48,6 +57,40 @@ anyway. Fix SEC-040, run the soak, then the owner's trial.
 | C-001 | Debug driver / mock env switches in release | (High) | sonnet | **verified fixed** 9134303 |
 
 ## Open findings
+
+### SEC-044 Root escape through a dot-dot hidden behind a combining mark — High (confirmed)
+High: a file was moved out of the granted folder, and folders were created outside it, on the committed engine,
+with an unblocked preview. That breaks invariant 8 and the app's basic promise. The rule-set variant needs only an
+imported rule set. Not Critical: one level above the root only, nothing is overwritten (`RENAME_EXCL`) or deleted,
+the move is journaled, and a sandboxed build would be stopped by the kernel sandbox. CWE-22 / CWE-176.
+- **Where:** `Sources/ArborCore/Paths.swift`: `components` (`path.split(separator: "/")`), `parent` and
+  `lastComponent` (`lastIndex(of: "/")`) work on Characters. In `root/../\u{0301}x` the second slash and the accent
+  are one Character, so Swift sees the single component `../́x` and no `..`. `standardized` therefore leaves the
+  `..` in place, `parent` returns `root`, `lastComponent` returns `../́x`, and the grant check (a byte prefix test)
+  passes because the string still starts with `root/`. `FileOps` then hands `../́x` to `renameatx_np` / `mkdirat`
+  relative to the root's descriptor, and the kernel, which splits on bytes, steps out of the root.
+  The same blind spot is in every "does this name contain a slash" test: `Template.swift` (rename templates),
+  `NameRules.validNewName`, and the app's rename validation.
+- **Proof** (`HiddenDotDotTests`, all red at d5bac42, 4 combining characters each; everything stays inside the
+  test fixture, whose base folder plays the part of the root's parent):
+  - `renameCannotLeaveTheRootThroughAHiddenDotDot`: `plan(manual: rename a.txt -> root/../<mark>x)` is not blocked;
+    apply moves the file to `<parent of root>/<mark>x`.
+  - `moveCannotCreateAnythingOutsideTheRoot`: a manual move to `root/../<mark>x/a.txt` creates the folder
+    `<parent of root>/<mark>x` (the file itself is then refused).
+  - `ruleTemplateCannotCreateAnythingOutsideTheRoot`: a rule with move template `../<mark>x` does the same. With
+    `~/Downloads` as the root that is a new folder in the home folder, which invariant 8 says can never be a destination.
+  - `pathArithmeticSplitsOnBytes`: `standardized("/a/b/../<mark>x")` keeps the live `..`; `parent("/a/b/<mark>x")`
+    is `/a`.
+  - The plan fuzzer finds it since its templates include these characters (seed 14130619291868983016, through
+    U+0600, a "prepend" character that fuses with the slash AFTER it).
+  - Kernel probe: `renameatx_np(fd, "a", fd, "../<mark>x", RENAME_EXCL | RENAME_NOFOLLOW_ANY)` succeeds and escapes;
+    with `RENAME_RESOLVE_BENEATH` added it fails with errno 107 and honest names still work.
+- **Fix:** (1) split paths on bytes everywhere (`utf8.split` on 0x2F, `utf8.lastIndex(of: 0x2F)`), and test for a
+  slash on bytes; (2) in `FileOps`, before every `renameatx_np`, `mkdirat`, `openat` and `fstatat` relative to a
+  folder descriptor, require the name to be exactly one component (no 0x2F byte, not `.` or `..`) and fail closed:
+  this alone stops all three proofs; (3) add `RENAME_RESOLVE_BENEATH` / `O_RESOLVE_BENEATH` as a kernel backstop
+  where the running macOS accepts them (present in this SDK; check macOS 14; `mkdirat` has no such flag).
+  Requirements: SR-B1 amended, SR-B5 added.
 
 ### SEC-040 "Inside" checks are grapheme-based — Medium (confirmed)
 Medium: the single function behind every "is this path inside that folder" decision gives the wrong answer for a
@@ -134,14 +177,16 @@ All retests ran inside the write jail against committed code (commit in the Stat
   listed and reviewed in `SourceSurfaceTests.swift`).
 - **Plan authority**: forged, edited and replayed plans are refused; grants come from current bookmarks and are
   re-read before each step; a removed root stops the next change (`removedRootIsNoLongerGranted`, Astra's suite).
-- **Containment under fuzzing**: 150 random trees x templates per run: planning never wrote to disk and no unblocked
-  destination left the root (several runs, seeds printed). Apply then undo restored names, bytes, xattrs, tags and
-  mtimes in 40 random cases per run. 300 mutated rule set files per run never crashed import.
+- **Fuzzing**: 150 random trees x templates per run: planning never wrote to disk (several runs, seeds printed).
+  Containment held for every template WITHOUT separator-hiding characters; once the generator was given combining
+  and prepend characters it found SEC-044 at once, so containment is NOT clean (see Open findings). Apply then undo
+  restored names, bytes, xattrs, tags and mtimes in 40 random cases per run. 300 mutated rule set files per run
+  never crashed import.
 - **Protected paths**: 24 spellings (case, `/private`, `/etc`, firmlinks, `..`, trailing and double slashes) and
   symlinks into `/System`, `~/Library`, `/private/etc` are blocked; protected and too-broad folders are refused as
-  roots (8 cases). Limited by SEC-040.
+  roots (8 cases). Limited by SEC-040 and SEC-044.
 - **Token and template traversal**: 14 rename and 9 move cases (stem `..`, NUL, `~`, percent-encoding, 400-byte
-  expansions): blocked or contained.
+  expansions): blocked or contained. These cases use plain slashes and dots; the hidden-separator class is SEC-044.
 - **Rule store and import**: hostile names never become paths (13 names), delete is confined, an import with a
   colliding ID does not replace a set, format is versioned and a future version refused, 64 MB and 200,000-deep JSON
   refused quickly, a FIFO named `.json` does not hang.

@@ -21,6 +21,15 @@ see `PlatformHazardTests`. Contract text in `API.swift` wins where this is silen
   `path.utf8.starts(with: (folder + "/").utf8)`, after applying the same key to both sides.
   **Check:** `rootPrefixSiblingIsOutside`, `protectedPathSpellingsAreBlocked`, `hazardPathStringsAreNotIdentities`,
   `CombiningMarkEngineTests.*`, `pathContainmentIsByteWise`.
+- **SR-B5** (added 2026-11-28, SEC-044) Paths are byte strings to the kernel, so the engine splits them on bytes:
+  components with `path.utf8.split(separator: 0x2F)`, parent and last component with `utf8.lastIndex(of: 0x2F)`,
+  "contains a slash" with `name.utf8.contains(0x2F)`. Never `split(separator: "/")`, `lastIndex(of: "/")` or
+  `contains("/")` on a String: a combining mark after the slash, or a prepend character (U+0600) before it, fuses
+  with it into one Character and the separator disappears. And at the last moment: a name passed to
+  `renameatx_np`, `mkdirat`, `openat` or `fstatat` relative to a folder descriptor MUST be one component (no 0x2F
+  byte, not `.` or `..`), checked in `FileOps` itself, failing closed. Kernel backstop where available:
+  `RENAME_RESOLVE_BENEATH`, `O_RESOLVE_BENEATH` (probed here: the escape fails with errno 107).
+  **Check:** `HiddenDotDotTests.*`, `fuzzPlanNeverEscapesRootAndNeverWrites`.
 - **SR-B2** Every path handed to a mutating syscall is the canonical (`realpath` of the parent + final name) spelling,
   and the syscall carries a no-follow-anywhere flag: `RENAME_NOFOLLOW_ANY` on `renamex_np`, `O_NOFOLLOW_ANY` on `open`.
   The kernel then refuses (`ELOOP`) if any component became a symlink after the check. Note `/var` and `/tmp` are
