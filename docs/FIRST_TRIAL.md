@@ -6,11 +6,11 @@ Open the app you build from this repository. Do not use `ARBOR_MOCK=1`. If the t
 
 ## Known limits, before any folder
 
-`docs/SECURITY_REVIEW.md`, rewritten against engine `dcc0962`, answers "Would I ship today? Not yet, and it is close." It marks SEC-044 and SEC-040 fixed and retested. This plan does not repeat that retest. It still leaves these open:
+`docs/SECURITY_REVIEW.md` answers "Would I ship today? Not yet, and it is close." It says every engine finding in that file is fixed and retested. The last full run it records is engine `086c402`, 114 tests, no race reports. This plan did not repeat that run. What it still names:
 
-- SEC-046, Low. Mythos's status line marks this verified fixed at `711c28f`: a name that is not one component is refused at the rename call. The review file, read after that line, still lists it open. Mythos said the final wording waits on sanitizer runs. This plan did not repeat the test. Stop if any file leaves the folder you added.
-- SEC-045, Low. Mythos's status line marks the retention verified fixed at `9cb5950`. Finished runs older than 90 days are pruned beyond the newest 200. An unfinished run, or one that needs recovery, is kept. A pruned run can no longer be undone. The review file still lists SEC-045 open, pending that final wording. This plan did not repeat the test. The review records about 51 MB after four runs of 20,000 items, and 192 MB after three runs of 100,000. This plan did not measure either.
-- SEC-041, Low. Mythos's status line marks this verified fixed at `4eb7b42`: the regex budget uses thread CPU time. The review file still lists it open, pending that final wording. This plan did not repeat the test. If Preview fails while the Mac is busy, wait and try once more before you treat it as a stop.
+- SEC-046, fixed at `711c28f`. A name that is not one component is refused at the rename call. Stop if any file leaves the folder you added.
+- SEC-045, fixed at `9cb5950`. Finished runs older than 90 days are pruned beyond the newest 200. An unfinished run, or one that needs recovery, is kept. A pruned run can no longer be undone. The review records about 51 MB after four runs of 20,000 items, and 192 MB after three runs of 100,000. This plan did not measure either.
+- SEC-041, fixed at `4eb7b42`. The regex budget uses thread CPU time. If Preview fails while the Mac is busy, wait and try once more before you treat it as a stop.
 - SEC-047, Low. Do not run `scripts/sandbox-test.sh` on this Mac. The review says that script uses the real bundle id, can kill a running SquaredAway Files, and scans Documents and Desktop. This plan did not run it.
 - SEC-042 and SEC-043 wait for your written acceptance. SEC-042: Trash is checked after the move, not by file id. After any Trash action, confirm the item in the Trash is the one you meant. SEC-043: a tag on a hard-linked file is also applied to that file's other names. Do not use a tag rule on a folder full of hard links until you have accepted that.
 
