@@ -119,7 +119,7 @@ Ranked from the comparison above. This is not a request to copy unsafe actions.
 1. Watch folders are not in this release. The README lists them under Planned. Hazel, File Arbor Pro, and AutoShelf treat "act when a file lands" as the normal way the tool works.
 2. Rules do not read inside files. The opened tools use contents, OCR, EXIF, or on-device vision for the cases their pages describe. The current rule list does not.
 3. There is no duplicate finder. The README lists one as planned. One opened review (jonx03, Folder Tidy) describes iCloud duplicates as the mess the app was bought to fix.
-4. There are no starter rule sets in the repo yet. Folder Tidy's listing says 22 built-in rules. AutoShelf and File Arbor describe presets. Writing examples is a later docs task, after the rule JSON is checked against the engine.
+4. The app does not ship built-in rules. Six example envelopes are in `docs/examples/`. The status board on 2026-11-28 records an import test that passed all six. This note did not run that test. Folder Tidy's listing says 22 built-in rules. AutoShelf and File Arbor describe presets.
 5. This release is specified to plan only the direct children of a root. The status board on 2026-11-28 records that as intended. File Arbor Pro and the organize README both describe subfolder scanning. This note did not measure either app.
 6. A disk-usage view is listed as planned. The pages opened here were about moves, undo, and cloud files. A usage map was not the complaint on those pages, so it stays below the items above.
 7. Permanent delete, shell or upload actions, and silent overwrite showed up in other products or in one request. They are not gaps to copy. The contract forbids delete, overwrite, and network use.

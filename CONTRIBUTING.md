@@ -64,7 +64,7 @@ Tests create their own temporary directories and delete them when they finish. A
 1. Nothing changes on disk without a preview that the user applied. The planner never writes.
 2. Never delete. The only removal is moving to the Trash (`FileManager.trashItem`).
 3. Never overwrite. If the destination exists, the item is blocked, not replaced.
-4. Moves use `FileManager` move on the same volume. Cross-volume is flagged and handled as copy, verify, then Trash the source. Never copy, then delete.
+4. Same-volume moves, and both steps of a case-only rename, use the kernel rename with atomic no-overwrite (`renamex_np` with `RENAME_EXCL`). Cross-volume is flagged and handled as copy, verify, then Trash the source. Never copy, then delete.
 5. Case-only renames go through a temporary name (two steps).
 6. Packages are single items. Symlinks are never followed. iCloud placeholders are never read.
 7. The intent is written to the operation log before the first change. Undo reverses in reverse order and never overwrites.

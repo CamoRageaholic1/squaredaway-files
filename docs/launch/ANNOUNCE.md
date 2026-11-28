@@ -2,7 +2,7 @@ DRAFT, NOT FOR POSTING
 
 This file is a draft in the repository. Do not post it, submit it, or send it. There is no public URL, no download, and no release. Each draft below says the same two facts: files move only after a preview, and the last run can be undone.
 
-The wording matches `README.md` and `RELEASE_NOTES_0.1.0.md` as of 2026-11-28. It does not claim the open High finding AS-008 is fixed, and it does not claim a Developer ID signature.
+The wording matches `README.md` and `RELEASE_NOTES_0.1.0.md` as of 2026-11-28. It does not claim the open High finding SEC-044 is fixed, and it does not claim a Developer ID signature.
 
 ## Short post
 

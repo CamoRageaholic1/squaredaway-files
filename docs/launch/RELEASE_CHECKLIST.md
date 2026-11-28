@@ -18,7 +18,7 @@ Tried and true, in that contract, means every safety and security finding is clo
 
 Stop here. The steps below are the sequence after that sign-off. They are not permission to do them now.
 
-As of 2026-11-28 the gate is not met. AS-008 is an open High finding in `docs/SAFETY_AUDIT.md`. `docs/SECURITY_REVIEW.md` pass 1 says it would not ship, and that file still lists SEC-008 and SEC-001 as High. Later status-board lines name commits for some of those items. This checklist did not retest them, so they are not counted as closed.
+As of 2026-11-28 the gate is not met. `docs/SECURITY_REVIEW.md` pass 2 answers "Would I ship today? No." SEC-044 is an open High finding. SEC-040 is open. AS-008 is marked fixed in `docs/SAFETY_AUDIT.md`. This checklist did not retest any of them.
 
 ## 1. Findings
 
