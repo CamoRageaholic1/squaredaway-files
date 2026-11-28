@@ -11,10 +11,12 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? No.** As of 09:30 one High is open (SEC-053: recovery sends whatever the journal names as its
-temporary copy to the Trash, so a forged journal entry gets a never-added file or folder trashed at the next launch,
-with no click). It was found, with a Medium that is fixed since (SEC-052), after three full greens of the release
-gate. Before that, every engine
+**Would I ship today? Not yet.** Nothing is open in this review as of 09:45, but an hour ago that sentence would
+have been wrong while I believed it: a High (SEC-053: recovery sent whatever the journal named as its temporary copy
+to the Trash, so a forged journal entry got a never-added folder trashed at the next launch, with no click) and a
+Medium (SEC-052) were found after three full greens of the release gate, the Medium by a second reader. Both are
+fixed and retested. The safety audit still has findings open from that second read (`docs/SAFETY_AUDIT.md`), and
+the second reader's source-side sweep is not finished. Read "nothing open" as "nothing found yet", not as clean. Before that, every engine
 finding in this review was fixed and retested, the last of them (SEC-048, Medium, found and fixed after 02:00)
 against engine `694889c`, where the whole suite passed again: 116 tests in 25 suites. In Phase D, on the renamed tree with
 the engine of 07:05 (`b216644`: the SEC-049 fix, the release pools and the one-transaction cancel), it is 126 tests
@@ -49,7 +51,7 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
-| SEC-053 | Recovery sends whatever exists at the journal's `temp_path` to the Trash, with no identity, containment or name check: a forged interrupted entry gets a never-added file or folder trashed when the journal is next read (at launch) | **High** | opus | **open**, found 09:24 in the journal-side sweep (astra found the same line independently, R5); proof `TamperedJournalTests.forgedInterruptedEntryCannotGetAnOutsideFolderTrashedAtLaunch` (known issue) |
+| SEC-053 | Recovery sends whatever exists at the journal's `temp_path` to the Trash, with no identity, containment or name check: a forged interrupted entry gets a never-added file or folder trashed when the journal is next read (at launch) | **High** | opus | **fixed** 38bda54, retested 09:45 (the forged entry gets nothing trashed, outside or inside the added folders; found 09:24 in the journal-side sweep, and independently by astra as R5) |
 | SEC-052 | Undo's cross-volume cleanup sends the "verified copy" to the Trash without asking whether it is inside the added folders: a forged journal entry gets a never-added file trashed (the tampered-journal side of AS-028) | Medium | opus | **fixed** a07ce18, retested 09:30 (preview promises 0, undo restores 0 and says why, the never-added file stays) |
 | SEC-051 | The undo preview promises a step that undo then skips when the item is locked or a folder is read-only (the shared check does not look at whether a place may be changed) | Low | opus | **fixed** 64e523c + d6c82aa, retested 08:25 (all 5 cases blocked in the preview; fuzzer with locks and read-only folders: about 900 runs, 0 over-promises; read-only but movable things still put back) |
 | SEC-050 | Undo and its preview look at a journal-supplied path before asking whether it is inside the added folders: with a tampered journal the reason shown depends on whether an outside file exists | Info | opus | **fixed** 76c2a8d, retested (same answer whether the outside file exists or not; containment is decided from the path alone, first) |
@@ -86,7 +88,19 @@ owner's trial would be well spent.
 
 ## Open findings
 
-### SEC-053 Recovery trashes whatever the journal calls its temporary copy — High (OPEN)
+### SEC-053 Recovery trashes whatever the journal calls its temporary copy — High (FIXED 38bda54, retested)
+**Fix and retest (09:45 local, engine `38bda54`).** Recovery now removes a leftover only when all of this holds:
+it is inside the folders added right now, judged from the path alone, and not protected; it is in the
+destination's own folder under the engine's temporary name for this run and this step; and it is a folder whose
+identity was journaled for this step before any byte was copied into it (a new journal column, schema 2; cross-volume
+copies are now made inside that folder). Otherwise it is left where it is and the step's message says so. A plain
+read of the journal has no grants and touches no user file. Retested with the same forgery: after one read of the
+journal the never-added folder and its file are still in place, and the step says "Something is left at ...; it was
+not removed because it cannot be proven to be this app's own unfinished copy." Second forgery, aimed where the
+containment question is answered yes: an ordinary folder INSIDE the added folder, named as the temporary copy with
+its true identity written into the new column: left alone too (the name is not the engine's). Whole suite on
+committed sources at `38bda54`: 137 tests in 31 suites, all pass, no known issue. Not rerun on this commit by me
+yet: sanitizers. *As found:*
 **What.** `Recovery.settle` (`Sources/SquaredAwayCore/Recovery.swift:35`), settling a cross-volume move that was
 interrupted while the original is still in place: `if let temp = e.tempPath, FileIdentity.exists(temp) { _ = try?
 FileOps.trash(temp) }`. Whatever exists at the journal's `temp_path` goes to the Trash. Nothing asks whether it is

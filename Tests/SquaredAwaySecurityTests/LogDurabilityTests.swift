@@ -340,15 +340,39 @@ struct TamperedJournalTests {
         let runs = try? await fresh.undoer.recentRuns(limit: 5)
         let entry = runs?.first { $0.id == run.id }?.entries.first
         print("note: forged interrupted entry after one read of the journal: step is now \(entry.map { "\($0.outcome)" } ?? "?") (\(entry?.message ?? "")); never-added folder still in place: \(f.exists(victim)), its file: \(f.exists(kept))")
-        // OPEN as of 2026-11-28 on engine d6c82aa (SEC-053). Recorded as a known issue so the suite stays green; when
-        // recovery stops acting on a path the journal names without proving it, this fails on purpose ("known issue
-        // was not recorded") and the wrapper comes off in the retest.
-        withKnownIssue("SEC-053 open: recovery sends the journal's temp_path to the Trash with no identity or containment check") {
-            #expect(f.exists(victim) && f.content(kept) == "never granted", "reading the journal sent a never-added folder to the Trash (forged interrupted entry)")
-        }
+        // SEC-053 (High), as found on d6c82aa and a07ce18: the step read "skipped" and the never-added folder was in the
+        // Trash. Fixed in 38bda54: recovery removes a leftover only when it is inside the added folders, carries the
+        // engine's temporary name for this run and step in the destination's own folder, and has the identity
+        // journaled before the copy began; a plain read without grants touches no file.
+        #expect(f.exists(victim) && f.content(kept) == "never granted", "reading the journal sent a never-added folder to the Trash (forged interrupted entry)")
         if !f.exists(victim) {
             #expect(TrashVolume.owns(volume.mount.appendingPathComponent(".Trashes").path), "the victim left its place and the Trash it went to is not the test's own")
         }
+        await fresh.roots.stopAccessingAll()
+
+        // The same forgery aimed INSIDE the added folder, where the containment question is answered yes: an ordinary
+        // folder there, named as the temporary copy with its true identity written into the journal, must stay too.
+        // Only a folder that carries the engine's own temporary name for this run and step may go.
+        let inside = f.root.appendingPathComponent("ordinary-folder", isDirectory: true)
+        let insideKept = try f.file("ordinary-folder/keep.txt", "the user's")
+        var ist = stat()
+        #expect(lstat(inside.path, &ist) == 0)
+        do {
+            let db = try #require(sqliteFiles(in: f.support).first)
+            let probe = try #require(SQLiteProbe(db.path))
+            let hasTempInode = probe.exec("SELECT temp_inode FROM entries LIMIT 1") == SQLITE_OK
+            let sql = "UPDATE entries SET state='started', kind='move', cross_volume=1, copy_inode=NULL, source_trash_path=NULL, " +
+                      "from_path='\(here.path)', to_path='\(f.root.appendingPathComponent("elsewhere.txt").path)', temp_path='\(inside.path)', " +
+                      (hasTempInode ? "temp_inode=\(Int64(bitPattern: UInt64(ist.st_ino))), " : "") +
+                      "device=\(hs.st_dev), inode=\(Int64(bitPattern: UInt64(hs.st_ino))) WHERE run_id='\(run.id.uuidString)'"
+            #expect(probe.exec(sql) == SQLITE_OK, "schema changed? could not forge the entry a second time")
+            #expect(probe.exec("UPDATE runs SET state='running' WHERE id='\(run.id.uuidString)'") == SQLITE_OK || true)
+        }
+        let again = try await f.relaunch()
+        let rerun = try? await again.undoer.recentRuns(limit: 5)
+        let second = rerun?.first { $0.id == run.id }?.entries.first
+        print("note: forged interrupted entry aimed inside the added folder: step is now \(second.map { "\($0.outcome)" } ?? "?") (\(second?.message ?? "")); ordinary folder still in place: \(f.exists(inside))")
+        #expect(f.exists(inside) && f.content(insideKept) == "the user's", "recovery sent an ordinary folder inside the added folder to the Trash because the journal called it a temporary copy")
     }
 
     // The rest of the class (chief, 2026-11-28): every other journal field that leads to an action on a path, each
