@@ -61,7 +61,9 @@ struct MoverAuthorityTests {
         // Astra, 09:30: a fix that refuses to publish must not then clean the replacement away either.
         // Between 4af37b7 and 5f75484 the cleanup sent the copy folder to the Trash with that file in it.
         #expect(text(URL(fileURLWithPath: replacement)) == "REPLACEMENT", "the file someone else put there was removed by the cleanup")
-        #expect(thrown.map { "\($0)" }?.contains("holds something this step did not put there") == true,
+        // Since 53d615f the sentence is the narrowed claim: what the folder holds is not PROVED to be only
+        // this step's own copy (before: "holds something this step did not put there").
+        #expect(thrown.map { "\($0)" }?.contains("holds something that is not proved to be only this step") == true,
                 "the refusal must say why the copy folder was left")
         #expect(text(held) == "the verified original")
     }
@@ -128,7 +130,7 @@ struct MoverAuthorityTests {
     /// that is older than this step. (An empty folder made in that same instant cannot be told from the
     /// engine's own and holds nothing of anyone's; opus 15:01. That case is not tested.)
     @Test(.enabled(if: SafetyDiskImage.shared != nil), arguments: PlantedFolder.allCases)
-    func aFolderThatTookTheNameOfTheNewCopyFolderIsNeverUsedOrTrashed(_ kind: PlantedFolder) async throws {
+    func aFolderAtTheNewCopyFoldersNameIsUsedOnlyIfEmpty(_ kind: PlantedFolder) async throws {
         let volume = try #require(SafetyDiskImage.shared)
         let f = try SafetyFixture(on: volume)
         let (image, destinationRoot) = try secondVolume(); defer { image.detach() }
@@ -153,18 +155,32 @@ struct MoverAuthorityTests {
         let planted = try #require(plantedAt.get(), "precondition: the seam put the other folder at the new folder's name")
         let inside = (try? FileManager.default.contentsOfDirectory(atPath: planted))?.sorted()
         print("AUTHORITY-NOTE AC8 copy folder (\(kind)): other folder now holds: \(inside.map { "\($0)" } ?? "GONE"); at the destination name: \(text(destination) ?? "nothing"); original: \(text(source) ?? "gone"); message: \(message ?? "none"); error: \(thrown.map { "\($0)" } ?? "none")")
-        #expect(inside == kind.contents, "someone else's folder was written into, emptied or removed")
-        if kind == .holdsAFile { #expect(text(URL(fileURLWithPath: planted + "/theirs.txt")) == "someone else's") }
-        #expect(text(destination) == nil, "nothing may get the destination name through a folder the engine did not make")
-        #expect(text(source) == "the verified original", "the original must stay")
-        #expect(thrown.map { "\($0)" }?.contains("is not the one this step just made") == true, "the refusal must say why")
+        switch kind {
+        case .holdsAFile:
+            // The guard: a folder that holds anything is never used, filled or trashed.
+            #expect(inside == ["theirs.txt"], "someone else's folder was written into, emptied or removed")
+            #expect(text(URL(fileURLWithPath: planted + "/theirs.txt")) == "someone else's")
+            #expect(text(destination) == nil, "nothing may get the destination name through a folder that was not empty")
+            #expect(text(source) == "the verified original", "the original must stay")
+            #expect(thrown.map { "\($0)" }?.contains("was not empty when this step opened it") == true, "the refusal must say why")
+        case .emptyButOlder:
+            // NARROWED CLAIM since 53d615f (chief 15:10, opus 16:03): a new folder is PROVED EMPTY, not proved
+            // made by the engine; the creation-date test was dropped because FAT and network volumes cannot
+            // be trusted on it. So an EMPTY folder at the name is used: the move finishes, and that folder
+            // ends where the engine's own copy folder ends, in the Trash. Nothing of anyone's was in it.
+            // On fa75120 this case was refused. This records what the engine does now, so a change is seen.
+            #expect(thrown == nil, "an empty folder at the name stopped the move: \(String(describing: thrown))")
+            #expect(text(destination) == "the verified original", "the move must finish whole")
+            #expect(text(source) == nil, "after a finished move the original is gone from its place")
+            #expect(inside == nil, "record: the empty folder that was used is discarded like the engine's own")
+        }
     }
 
     /// AC8, the top of a FOLDER's copy (the one whose identity is journaled as the copy target): if someone
     /// else's folder stands at that name inside the copy folder, it must not be adopted as this run's copy,
     /// filled, or sent to the Trash together with the copy folder.
     @Test(.enabled(if: SafetyDiskImage.shared != nil), arguments: PlantedFolder.allCases)
-    func aFolderThatTookTheNameOfAFolderCopysTopIsNeverAdoptedFilledOrTrashed(_ kind: PlantedFolder) async throws {
+    func aFolderAtTheNameOfAFolderCopysTopIsUsedOnlyIfEmpty(_ kind: PlantedFolder) async throws {
         let volume = try #require(SafetyDiskImage.shared)
         let f = try SafetyFixture(on: volume)
         let (image, destinationRoot) = try secondVolume(); defer { image.detach() }
@@ -202,12 +218,23 @@ struct MoverAuthorityTests {
         if let target = journaledTarget.get(), let plantedID { adopted = target.isSameItem(plantedID) }
         let atDestination = f.fm.fileExists(atPath: destination.path)
         print("AUTHORITY-NOTE AC8 folder copy's top (\(kind)): other folder now holds: \(inside.map { "\($0)" } ?? "GONE"); journaled as this run's copy: \(String(describing: adopted)); something at the destination name: \(atDestination); original folder's file: \(text(inner) ?? "gone"); message: \(message ?? "none"); error: \(thrown.map { "\($0)" } ?? "none")")
-        #expect(inside == kind.contents, "someone else's folder was filled, emptied or removed")
-        if kind == .holdsAFile { #expect(text(URL(fileURLWithPath: planted + "/theirs.txt")) == "someone else's") }
-        #expect(adopted != true, "someone else's folder was journaled as this run's copy")
-        #expect(!atDestination, "nothing may get the destination name")
-        #expect(text(inner) == "the user's file", "the original folder must stay as it is")
-        #expect(thrown.map { "\($0)" }?.contains("is not the one this step just made") == true, "the refusal must say why")
+        switch kind {
+        case .holdsAFile:
+            // The guard: a folder that holds anything is never adopted, filled or trashed.
+            #expect(inside == ["theirs.txt"], "someone else's folder was filled, emptied or removed")
+            #expect(text(URL(fileURLWithPath: planted + "/theirs.txt")) == "someone else's")
+            #expect(adopted != true, "someone else's folder was journaled as this run's copy")
+            #expect(!atDestination, "nothing may get the destination name")
+            #expect(text(inner) == "the user's file", "the original folder must stay as it is")
+            #expect(thrown.map { "\($0)" }?.contains("was not empty when this step opened it") == true, "the refusal must say why")
+        case .emptyButOlder:
+            // NARROWED CLAIM since 53d615f, as in the test above: an EMPTY folder at the name is used as the
+            // top of the copy. It is filled with the copy, checked against the original and given the
+            // destination name; the move finishes. On fa75120 this case was refused.
+            #expect(thrown == nil, "an empty folder at the name stopped the move: \(String(describing: thrown))")
+            #expect(text(destination.appendingPathComponent("inner.txt")) == "the user's file", "the move must finish whole")
+            #expect(text(inner) == nil, "after a finished move the original is gone from its place")
+        }
     }
 
     // MARK: AC9 (fable-review, 2026-11-28 14:39): a link's copy is known as the object that was checked

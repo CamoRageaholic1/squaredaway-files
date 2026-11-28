@@ -41,6 +41,159 @@ struct ForeignVolumeTests {
         return "an empty file's inode number \(empty.st_ino == written.st_ino ? "stays the same" : "CHANGES") once bytes are written (\(empty.st_ino) -> \(written.st_ino)); a rename that refuses to replace \(renameError)"
     }
 
+    /// Does a file keep its volume and inode numbers when it is renamed, moved to another folder, and when
+    /// the volume is taken away and mounted again? Undo and recovery find an item by those two numbers.
+    private func describeIdentityOverRenameAndRemount(_ image: SafetyDiskImage, in root: URL) -> String {
+        func numbers(_ path: String) -> (dev: Int32, ino: UInt64)? {
+            var st = stat()
+            return lstat(path, &st) == 0 ? (st.st_dev, st.st_ino) : nil
+        }
+        let first = root.appendingPathComponent("id-probe-\(UUID().uuidString)").path
+        let second = root.appendingPathComponent("id-renamed-\(UUID().uuidString)").path
+        let sub = root.appendingPathComponent("id-sub-\(UUID().uuidString)").path
+        let third = sub + "/moved"
+        guard FileManager.default.createFile(atPath: first, contents: Data("identity".utf8)), let made = numbers(first) else { return "identity probe file could not be made" }
+        guard rename(first, second) == 0, let renamed = numbers(second) else { return "plain rename failed: \(String(cString: strerror(errno)))" }
+        guard mkdir(sub, 0o700) == 0, rename(second, third) == 0, let moved = numbers(third) else { return "plain move into a folder failed: \(String(cString: strerror(errno)))" }
+        var remounted = "not tried"
+        do {
+            try SafetyDiskImage.hdiutil(["detach", "-quiet", "-force", image.mount.path], limit: 60)
+            try SafetyDiskImage.hdiutil(["attach", "-quiet", "-nobrowse", "-noverify", "-noautoopen", "-mountpoint", image.mount.path, image.image.path])
+            if let after = numbers(third) {
+                remounted = "inode \(after.ino == moved.ino ? "the same" : "CHANGED (\(moved.ino) -> \(after.ino))"), volume number \(after.dev == moved.dev ? "the same" : "CHANGED (\(moved.dev) -> \(after.dev))")"
+            } else { remounted = "the file was not found after mounting again" }
+        } catch { remounted = "could not mount again: \(error)" }
+        unlink(third); rmdir(sub)
+        return "inode after a rename: \(renamed.ino == made.ino ? "the same" : "CHANGED (\(made.ino) -> \(renamed.ino))"); after a move into another folder: \(moved.ino == renamed.ino ? "the same" : "CHANGED (\(renamed.ino) -> \(moved.ino))"); after the volume was taken away and mounted again: \(remounted)"
+    }
+
+    /// One move or rename through the real Mover, as apply does it. Returns the refusal, if any.
+    private func attempt(from: URL, to: URL, roots: [URL]) async -> Error? {
+        guard let identity = FileIdentity.of(from.path) else { return FixtureError.diskImage("no identity for \(from.lastPathComponent)", -1) }
+        do { _ = try await moveAsApply(Mover(gate: SafetyGate(grantedRoots: roots)), from: from, to: to, expected: identity); return nil }
+        catch { return error }
+    }
+
+    /// Chief 2026-11-28 15:57: the other direction. The volume that is not APFS is the SOURCE: a file and a
+    /// folder are moved off it onto APFS, and a file is renamed and moved between folders on it. This is a
+    /// probe: it prints what the engine does and requires only what must hold whatever is decided: each
+    /// item is at exactly one of its two places, whole.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil), arguments: ["ExFAT", "MS-DOS FAT32", "HFS+"])
+    func aVolumeThatIsNotAPFSAsTheSource(_ fileSystem: String) async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let image: SafetyDiskImage
+        do { image = try SafetyDiskImage(megabytes: 64, fileSystem: fileSystem) }
+        catch {
+            Issue.record("a \(fileSystem) image could not be made inside the write-jail, so this volume type is NOT tested as a source: \(error)")
+            return
+        }
+        defer { image.detach() }
+        let made = image.mount.appendingPathComponent("SquaredAwaySafety-source-\(UUID().uuidString)")
+        try f.fm.createDirectory(at: made, withIntermediateDirectories: false)
+        let stick = URL(fileURLWithPath: made.resolvingSymlinksInPath().path, isDirectory: true)
+        let roots = [stick, f.root]
+        func whole(_ a: URL, _ b: URL, _ bytes: String) -> Bool {
+            let atA = text(a), atB = text(b)
+            return (atA == bytes) != (atB == bytes) && (atA == nil || atB == nil)
+        }
+
+        // 1. A file moved off the stick onto APFS.
+        let file = stick.appendingPathComponent("off-\(UUID().uuidString).txt")
+        try Data("a file from the stick".utf8).write(to: file)
+        let fileDestination = f.root.appendingPathComponent(file.lastPathComponent)
+        let fileError = await attempt(from: file, to: fileDestination, roots: roots)
+        print("FOREIGN-NOTE \(fileSystem) as source, file moved off: at the destination: \(text(fileDestination) ?? "nothing"); original still on the stick: \(f.fm.fileExists(atPath: file.path)); error: \(fileError.map { "\($0)" } ?? "none")")
+
+        // 2. A folder moved off the stick onto APFS.
+        let folder = stick.appendingPathComponent("off-folder-\(UUID().uuidString)", isDirectory: true)
+        try f.fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data("inside the folder".utf8).write(to: folder.appendingPathComponent("inner.txt"))
+        let folderDestination = f.root.appendingPathComponent(folder.lastPathComponent, isDirectory: true)
+        let folderError = await attempt(from: folder, to: folderDestination, roots: roots)
+        print("FOREIGN-NOTE \(fileSystem) as source, folder moved off: its file at the destination: \(text(folderDestination.appendingPathComponent("inner.txt")) ?? "nothing"); original still on the stick: \(f.fm.fileExists(atPath: folder.path)); error: \(folderError.map { "\($0)" } ?? "none")")
+
+        // 3. A file renamed on the stick.
+        let before = stick.appendingPathComponent("rename-\(UUID().uuidString).txt")
+        try Data("renamed on the stick".utf8).write(to: before)
+        let after = stick.appendingPathComponent("renamed-\(UUID().uuidString).txt")
+        let renameError = await attempt(from: before, to: after, roots: roots)
+        print("FOREIGN-NOTE \(fileSystem) as source, rename on the stick: under the new name: \(text(after) ?? "nothing"); still under the old name: \(f.fm.fileExists(atPath: before.path)); error: \(renameError.map { "\($0)" } ?? "none")")
+
+        // 4. A file moved between two folders on the stick.
+        let into = stick.appendingPathComponent("into-\(UUID().uuidString)", isDirectory: true)
+        try f.fm.createDirectory(at: into, withIntermediateDirectories: false)
+        let moving = stick.appendingPathComponent("move-\(UUID().uuidString).txt")
+        try Data("moved on the stick".utf8).write(to: moving)
+        let movedTo = into.appendingPathComponent(moving.lastPathComponent)
+        let moveError = await attempt(from: moving, to: movedTo, roots: roots)
+        print("FOREIGN-NOTE \(fileSystem) as source, move between folders on the stick: in the new folder: \(text(movedTo) ?? "nothing"); still in the old place: \(f.fm.fileExists(atPath: moving.path)); error: \(moveError.map { "\($0)" } ?? "none")")
+
+        let leftovers = ((try? f.fm.contentsOfDirectory(atPath: stick.path)) ?? []).filter { $0.hasPrefix(".squaredaway-") }
+            + ((try? f.fm.contentsOfDirectory(atPath: f.root.path)) ?? []).filter { $0.hasPrefix(".squaredaway-") }
+        print("FOREIGN-NOTE \(fileSystem) as source: hidden folders of the engine left behind: \(leftovers)")
+
+        #expect(whole(file, fileDestination, "a file from the stick"), "the file is at neither place, at both, or not whole")
+        #expect(whole(folder.appendingPathComponent("inner.txt"), folderDestination.appendingPathComponent("inner.txt"), "inside the folder"), "the folder's file is at neither place, at both, or not whole")
+        #expect(whole(before, after, "renamed on the stick"), "the renamed file is at neither name, at both, or not whole")
+        #expect(whole(moving, movedTo, "moved on the stick"), "the moved file is at neither place, at both, or not whole")
+        #expect(leftovers.isEmpty, "the engine left a hidden folder of its own behind")
+        if fileSystem.lowercased().contains("fat") {
+            // Decided for v1 (53d615f): a rename or a move ON such a volume has its destination there, so it
+            // is refused with the plain sentence. Before 53d615f: "Operation not supported".
+            let format = fileSystem == "ExFAT" ? "exFAT" : "FAT"
+            #expect(renameError.map { "\($0)" }?.contains("formatted as \(format)") == true, "a rename on the volume must be refused naming the format")
+            #expect(moveError.map { "\($0)" }?.contains("formatted as \(format)") == true, "a move on the volume must be refused naming the format")
+        } else {
+            #expect(fileError == nil && folderError == nil && renameError == nil && moveError == nil, "something could not be moved or renamed on a \(fileSystem) volume")
+        }
+
+        // Last, because it takes the volume away: what undo and recovery would find after a re-plug.
+        print("FOREIGN-NOTE \(fileSystem) identity: \(describeIdentityOverRenameAndRemount(image, in: stick))")
+    }
+
+    /// The promise is that a change can be undone. A move OFF such a volume is undone by copying back ONTO
+    /// it. Through the real planner, applier and undoer: move a file off, look at the undo preview, undo.
+    /// A probe: it prints what happens and requires only that the file is whole at exactly one place and
+    /// that the preview does not promise what undo then does not do.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil), arguments: ["ExFAT", "MS-DOS FAT32", "HFS+"])
+    func aMoveOffAVolumeThatIsNotAPFSAndItsUndo(_ fileSystem: String) async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let image: SafetyDiskImage
+        do { image = try SafetyDiskImage(megabytes: 64, fileSystem: fileSystem) }
+        catch {
+            Issue.record("a \(fileSystem) image could not be made inside the write-jail, so undo onto this volume type is NOT tested: \(error)")
+            return
+        }
+        defer { image.detach() }
+        let made = image.mount.appendingPathComponent("SquaredAwaySafety-undo-\(UUID().uuidString)")
+        try f.fm.createDirectory(at: made, withIntermediateDirectories: false)
+        let stick = URL(fileURLWithPath: made.resolvingSymlinksInPath().path, isDirectory: true)
+        let source = stick.appendingPathComponent("undo-\(UUID().uuidString).txt")
+        try Data("came from the stick".utf8).write(to: source)
+        let destination = f.root.appendingPathComponent(source.lastPathComponent)
+        let root = f.root
+        let log = OperationLog(supportDirectory: f.support)
+        let registry = PlanRegistry()
+        let grants: @Sendable () async -> [URL] = { [root, stick] }
+        let planner = RulePlanner(grantedRoots: grants, registry: registry)
+        let applier = PlanApplier(log: log, registry: registry, grantedRoots: grants)
+        let undoer = OperationUndoer(log: log, grantedRoots: grants)
+        let plan = try await planner.plan(manual: [.move(from: source, to: destination)], roots: [root, stick])
+        let run = try await applier.apply(plan, progress: { _ in })
+        let stored = try #require(try await undoer.recentRuns(limit: 5).first { $0.id == run.id })
+        let applied = stored.entries.first
+        print("FOREIGN-NOTE \(fileSystem) move off through apply: step is \(String(describing: applied?.outcome)), message: \(applied?.message ?? ""); at the destination: \(text(destination) ?? "nothing"); still on the stick: \(f.fm.fileExists(atPath: source.path))")
+        let preview = try await undoer.undoPreview(for: stored)
+        let undone = try await undoer.undo(stored)
+        let backOnStick = text(source), stillAtDestination = text(destination)
+        let leftovers = ((try? f.fm.contentsOfDirectory(atPath: stick.path)) ?? []).filter { $0.hasPrefix(".squaredaway-") }
+        print("FOREIGN-NOTE \(fileSystem) undo of the move off: preview blocked \(preview.blocked.count) \(preview.blocked.values.map { "\($0)" }); undo restored \(undone.restored), skipped \(undone.skipped.map { $0.message ?? "" }); back on the stick: \(backOnStick ?? "no"); still at the destination: \(stillAtDestination ?? "no"); hidden folders left on the stick: \(leftovers)")
+        #expect((backOnStick == "came from the stick") != (stillAtDestination == "came from the stick"), "the file is at neither place, at both, or not whole")
+        #expect(Set(preview.blocked.keys) == Set(undone.skipped.map(\.id)), "the preview and the undo disagree about which steps cannot be undone")
+    }
+
     @Test(.enabled(if: SafetyDiskImage.shared != nil), arguments: ["ExFAT", "MS-DOS FAT32", "HFS+"])
     func aFileAndAFolderMoveOntoAVolumeThatIsNotAPFS(_ fileSystem: String) async throws {
         let volume = try #require(SafetyDiskImage.shared)
@@ -83,29 +236,61 @@ struct ForeignVolumeTests {
         let leftovers = ((try? f.fm.contentsOfDirectory(atPath: destinationRoot.path)) ?? []).filter { $0.hasPrefix(".squaredaway-") }
         print("FOREIGN-NOTE \(fileSystem): hidden folders of the engine left at the destination: \(leftovers)")
 
-        // AS-048, OPEN: on exFAT and FAT32 neither move finishes (seen on fa75120), and each attempt leaves a
-        // hidden copy folder on that volume. Carried as a known issue for those two; HFS+ must pass.
+        // The same two kinds of move through the real planner and applier, on a second file and folder, so
+        // the preview is looked at too.
+        let plannedFile = try f.file("planned-\(UUID().uuidString).txt", "a planned file")
+        let plannedFolder = f.root.appendingPathComponent("planned-folder-\(UUID().uuidString)", isDirectory: true)
+        try f.fm.createDirectory(at: plannedFolder, withIntermediateDirectories: false)
+        try Data("inside the planned folder".utf8).write(to: plannedFolder.appendingPathComponent("inner.txt"))
+        let plannedFileDestination = destinationRoot.appendingPathComponent(plannedFile.lastPathComponent)
+        let plannedFolderDestination = destinationRoot.appendingPathComponent(plannedFolder.lastPathComponent, isDirectory: true)
+        let root = f.root
+        let log = OperationLog(supportDirectory: f.support)
+        let registry = PlanRegistry()
+        let grants: @Sendable () async -> [URL] = { [root, destinationRoot] }
+        let plan = try await RulePlanner(grantedRoots: grants, registry: registry)
+            .plan(manual: [.move(from: plannedFile, to: plannedFileDestination), .move(from: plannedFolder, to: plannedFolderDestination)], roots: [root, destinationRoot])
+        let previewReasons: [[String]] = plan.items.map { item in
+            item.issues.compactMap { issue -> String? in if case .cannotApply(let reason) = issue { return reason } else { return nil } }
+        }
+        let beforeApply = Set((try? f.fm.contentsOfDirectory(atPath: destinationRoot.path)) ?? [])
+        let run = try await PlanApplier(log: log, registry: registry, grantedRoots: grants).apply(plan, progress: { _ in })
+        let stored = try #require(try await OperationUndoer(log: log, grantedRoots: grants).recentRuns(limit: 5).first { $0.id == run.id })
+        let madeByApply = Set((try? f.fm.contentsOfDirectory(atPath: destinationRoot.path)) ?? []).subtracting(beforeApply)
+        print("FOREIGN-NOTE \(fileSystem) preview: blocked \(plan.items.map(\.isBlocked)), reasons \(previewReasons); apply: \(stored.entries.map { "\($0.outcome): \($0.message ?? "")" }); made at the destination by apply: \(madeByApply.sorted())")
+
         let isFAT = fileSystem.lowercased().contains("fat")
-        withKnownIssue("AS-048: nothing can be moved onto an exFAT or FAT32 volume, and each attempt leaves a hidden copy folder there") {
+        if isFAT {
+            // AS-048, v1 (chief 15:57, opus 53d615f): a destination on exFAT or FAT is refused in the preview
+            // and at apply, before anything is made there, with a sentence that names the format. Before
+            // 53d615f the moves were tried, failed, and each left a hidden copy folder on that volume.
+            let format = fileSystem == "ExFAT" ? "exFAT" : "FAT"
+            #expect(fileError.map { "\($0)" }?.contains("formatted as \(format)") == true, "the mover's refusal of a file must name the format")
+            #expect(folderError.map { "\($0)" }?.contains("formatted as \(format)") == true, "the mover's refusal of a folder must name the format")
+            #expect(plan.items.count == 2 && plan.items.allSatisfy(\.isBlocked), "the preview must show both moves as blocked")
+            #expect(previewReasons.allSatisfy { $0.contains { $0.contains("formatted as \(format)") } }, "the preview's reason must name the format")
+            #expect(stored.entries.allSatisfy { $0.outcome != .done }, "apply recorded a move onto a \(fileSystem) volume as done")
+            #expect(madeByApply.isEmpty, "apply made something on the \(fileSystem) volume")
+            let everything = (try? f.fm.contentsOfDirectory(atPath: destinationRoot.path)) ?? ["unreadable"]
+            #expect(everything.isEmpty, "something was made on the \(fileSystem) volume: \(everything)")
+            #expect(text(plannedFile) == "a planned file" && text(plannedFolder.appendingPathComponent("inner.txt")) == "inside the planned folder", "the planned originals must stay")
+        } else {
             #expect(fileError == nil, "a file could not be moved onto a \(fileSystem) volume")
             #expect(text(fileDestination) == "a file for the other disk")
             #expect(!f.exists(file), "the original file must be gone from its place after a finished move")
             #expect(folderError == nil, "a folder could not be moved onto a \(fileSystem) volume")
             #expect(innerThere == "inside the folder")
             #expect(!f.fm.fileExists(atPath: folder.path), "the original folder must be gone from its place after a finished move")
-            #expect(leftovers.isEmpty, "the engine left a hidden folder of its own behind")
-        } when: { isFAT }
+            #expect(plan.items.allSatisfy { !$0.isBlocked }, "the preview blocked a move onto a \(fileSystem) volume")
+            #expect(stored.entries.allSatisfy { $0.outcome == .done }, "apply did not finish a move onto a \(fileSystem) volume")
+            #expect(text(plannedFileDestination) == "a planned file" && text(plannedFolderDestination.appendingPathComponent("inner.txt")) == "inside the planned folder")
+        }
+        #expect(leftovers.isEmpty, "the engine left a hidden folder of its own behind")
         // Whatever happened, nothing may be lost or doubled under the user's names: each item is at exactly
         // one of its two places, whole.
         #expect(f.exists(file) != (text(fileDestination) != nil), "the file is at neither place, or at both")
         #expect(text(file) == "a file for the other disk" || text(fileDestination) == "a file for the other disk", "the file's bytes are not whole")
         #expect(f.fm.fileExists(atPath: folder.path) != (innerThere != nil), "the folder is at neither place, or at both")
         #expect(text(folder.appendingPathComponent("inner.txt")) == "inside the folder" || innerThere == "inside the folder", "the folder's file is not whole")
-        // A move that did not finish must say so and name what it left.
-        if let fileError, let left = leftovers.first(where: { "\(fileError)".contains($0) }) {
-            print("FOREIGN-NOTE \(fileSystem): the file's refusal names the folder it left: \(left)")
-        } else if fileError != nil {
-            Issue.record("the file's refusal does not name the hidden folder it left behind: \(leftovers)")
-        }
     }
 }
