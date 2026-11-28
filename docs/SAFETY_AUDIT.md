@@ -2,6 +2,8 @@
 
 ## Current verdict
 
+**ONE OPEN FINDING ABOVE AN OBSERVATION (Fable, 2026-11-28 14:42): AS-045, Low (fable-review's R1), reproduced on the committed engine 66266e2 and carried as a known issue: recovery records an unfinished copy as "Copied and verified" and the step as done. With it the safety suite has 172 tests. AS-043 (Low, observation; fable-review's R2) is routed to the same commit by the chief at 14:40. Not mine to test and not in this file: SEC-056 / AC8 and AC9 (source findings by Mythos and fable-review at 14:39).**
+
 **AS-044 (Astra's AC7) VERIFIED FIXED at 66266e2 (Fable, 2026-11-28 14:39): guard through Opus's seam passes on the committed engine and fails on a scratch copy with the old lookup put back. Safety suite on 66266e2: 171 tests in 29 suites, PASS, no known issue. No full check has run on 66266e2. Still open: AS-043 (Low, observation).**
 
 **AS-039, AS-040, AS-041 AND AS-042 VERIFIED FIXED at bc8fc33 (Fable, 2026-11-28 14:14). The two paragraphs below are superseded. All five tests pass with their wrappers removed on the committed tree; the whole safety suite is 170 tests in 29 suites, PASS, no known issue. No finding above Low is open in this file. One Low observation is open: AS-043 (wording, and what it means for journals written before schema 4). No full check has run on bc8fc33: the fifth green (4090508) is older than these fixes. Not tested by me: S1 and S2 (window not reachable); they are closed by Opus's change as read, not by a test of mine.**
@@ -644,6 +646,16 @@ All three reproduce on the committed engine 0d432c9 (the commit of the fifth gre
 **Failing test:** `CheckAgainSafetyTests.checkAgainDoesNotSettleAnItemWhoseFolderWasRemovedMeanwhile`: two unproven steps in two added folders; a second connection holds the journal's write lock while Check Again runs; the second folder is removed from the grants during the wait. The call waited 0.68 s, and the second step was recorded done.
 
 **Fix:** read the added folders again and recompute each item after the previous awaited write.
+
+### AS-045 — Low: after a stop in the middle of a copy, an unfinished copy found at the destination name is recorded as "Copied and verified" and the step as done (fable-review's R1)
+
+**Severity reason:** the engine changes nothing wrongly: the original stays in place and is not trashed. What is wrong is the record: it says a partial copy is verified and the move done, and a user who trusts that sentence may remove the original. It needs someone to move the engine's unfinished file out of its hidden folder to the exact destination name between the stop and the next launch.
+
+**Status:** OPEN, reproduced by Fable 2026-11-28 14:42 in a scratch copy of the committed tree (engine 66266e2). **Owner:** opus (chief 14:40: fixed in his next small commit). **Where (fable-review):** `onCopyTarget` and `onCopied` write the same two journal columns (`PlanApplier.swift:144-145`), the first before any byte is copied; recovery calls that identity found at the destination copied and verified (`Recovery.swift:54-56`, `:60-64`).
+
+**Failing test:** `RefusalHonestyTests.anUnfinishedCopyFoundAtTheDestinationNameIsNotCalledVerified` (known issue): the journal, seeded with the engine's own calls, holds the copy folder and the file made for the copy and nothing after; that file holds the first 9 of 36 bytes and sits at the destination name. After the next launch the step is `done` with the message "Copied and verified; the original is still at …". The original is untouched and the unfinished file is left as it was.
+
+**Fix:** a separate mark written only after verification (by `onCopied`); recovery says copied and verified, and records done, only with that mark. Without it the step stays unproven and says what was found where.
 
 ### AS-044 — High by effect, very narrow window: a file that takes the name of the engine's new copy file is overwritten, given the destination name, and the original is trashed (Astra's AC7)
 

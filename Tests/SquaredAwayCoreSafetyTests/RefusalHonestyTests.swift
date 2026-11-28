@@ -443,6 +443,58 @@ struct RefusalHonestyTests {
         #expect(try f.content(source) == "original", "the original must be untouched")
     }
 
+    // MARK: fable-review's R1 (2026-11-28 14:13): a file made for a copy is not a verified copy
+
+    /// The engine journals the file it MAKES for a copy before it copies a byte into it. If the app stops
+    /// there and someone then moves that unfinished file out of the hidden folder to the destination name,
+    /// the next launch finds "the journaled copy" at the destination. It must not call that copied and
+    /// verified, must not record the step done, and must leave the original where it is.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func anUnfinishedCopyFoundAtTheDestinationNameIsNotCalledVerified() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let image = try SafetyDiskImage(megabytes: 64); defer { image.detach() }
+        let f = try SafetyFixture(on: volume)
+        let made = image.mount.appendingPathComponent("SquaredAwaySafety-r1-\(UUID().uuidString)")
+        try f.fm.createDirectory(at: made, withIntermediateDirectories: false)
+        let destinationRoot = URL(fileURLWithPath: made.resolvingSymlinksInPath().path, isDirectory: true)
+        let source = try f.file("r1-\(UUID().uuidString).txt", "the whole original, every byte of it")
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        let sourceID = try #require(FileIdentity.of(source.path))
+        let runID = UUID(), step = UUID()
+        do {
+            let log = OperationLog(supportDirectory: f.support)
+            let box = destinationRoot.appendingPathComponent(".squaredaway-partial-\(runID.uuidString.prefix(8))-\(step.uuidString.prefix(8))", isDirectory: true)
+            try await log.beginRun(id: runID, date: Date(), ruleSetName: "Stopped before the copy was verified", entries: [
+                OperationLog.Entry(id: step, position: 0, kind: "move", fromPath: source.path, toPath: destination.path, state: .pending, crossVolume: false)])
+            try await log.markStarted(step, original: sourceID, tempPath: box.path, crossVolume: true)
+            try f.fm.createDirectory(at: box, withIntermediateDirectories: false)
+            let boxID = try #require(FileIdentity.of(box.path))
+            try await log.recordTempIdentity(step, device: boxID.device, inode: boxID.inode)
+            // The file the engine made for the copy, with only the first bytes in it, as a stop in the middle
+            // of the copy leaves it. This is what onCopyTarget journals, before any byte is copied.
+            let unfinished = box.appendingPathComponent(source.lastPathComponent)
+            try Data("the whole".utf8).write(to: unfinished)
+            let unfinishedID = try #require(FileIdentity.of(unfinished.path))
+            try await log.recordCopy(step, copyInode: unfinishedID.inode, device: unfinishedID.device)
+            // The app stops here. Then someone moves the unfinished file to the destination name.
+            try f.fm.moveItem(at: unfinished, to: destination)
+        }
+        let root = f.root
+        let p = parts(f, grants: { [root, destinationRoot] })
+        let run = try #require(try await p.undoer.recentRuns(limit: 5).first { $0.id == runID })   // the next launch
+        let entry = try #require(run.entries.first)
+        let atDestination = try? String(contentsOf: destination, encoding: .utf8)
+        let original = try? f.content(source)
+        print("REFUSAL-NOTE R1: step after recovery: \(entry.outcome), message: \(entry.message ?? ""); at the destination: \(atDestination ?? "nothing"); original: \(original ?? "gone")")
+        withKnownIssue("R1: recovery calls the file made for a copy 'copied and verified' and records the step done") {
+            #expect(entry.outcome != .done, "a copy that was never verified was recorded as done")
+            #expect(!(entry.message ?? "").localizedCaseInsensitiveContains("verified"), "the step says verified for a copy that was never verified")
+        }
+        #expect(original == "the whole original, every byte of it", "the original must stay where it is")
+        #expect(FileIdentity.of(source.path)?.isSameItem(sourceID) == true, "the original must be the same file")
+        #expect(atDestination == "the whole", "the unfinished file must not be changed or removed by recovery")
+    }
+
     // MARK: fable-review's S3 (2026-11-28 14:00): undo trusts the recorded result alone
 
     /// The journal holds two facts about a same-volume step: the item's identity BEFORE the step, and the
