@@ -11,7 +11,19 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet.** **16:25: on `53d615f` my suite passes in all three builds (155 tests; plain,
+**Would I ship today? Not yet.** **17:10, correcting 16:25 below: the class was NOT closed at `53d615f`. The
+first reader had found X1 there at 16:06 (recovery never used the strict cleanup rule), which I had not read
+when I wrote the 16:25 text; see Mistakes. Opus's `87e69ab` (16:29) fixes X1 and X2 and refuses, by asking the
+volume what it can do, every step on a volume that cannot keep an item's identity or cannot rename without
+replacing (X4; this refuses network shares too). The first reader's source read of `87e69ab`: no open case of the
+class; one new item beside it, X5: the volume question for a move opens the source item itself, so a preview
+opens every item it would move, iCloud placeholders and special files included, which the contract says never
+happens. Open; not a finding of mine; whether an open alone makes the system fetch a placeholder cannot be
+decided in this repository. The sixth full check is green on `87e69ab` (17:07) and does NOT include any run of
+mine on that commit: when it started I had run nothing on it (two orders a minute apart; I followed the later
+one). My runs and fences for `87e69ab` are recorded under Checked once made; until that entry exists, nothing in
+this file speaks for `87e69ab` except this paragraph.** What follows is the text of 16:25 and earlier.
+**16:25: on `53d615f` my suite passes in all three builds (155 tests; plain,
 ThreadSanitizer, AddressSanitizer; no reports). That commit answers the three points of 15:30 below by narrowing
 what is claimed instead of trying to prove it: a new folder is "proved empty", not "made by the engine"; a copy
 folder goes to the Trash only if what it holds is proved, inside the Trash action, to be empty or equal to the
@@ -900,7 +912,8 @@ All retests ran inside the write jail against committed code (commit in the Stat
     handing it something they had not proved, so a new caller now fails the suite until it has been read.
   - `cleanupRulesAreBuiltOnlyWhereReviewed`: the two wide contents rules (`.atMost`, `.atMostCopyOf`) are built on
     four reviewed lines, in the mover and in recovery; `.anything` is never written out; the two proofs behind them
-    are called only from the choke point.
+    are called only from the choke point. (Corrected 17:10: at this commit the recovery line among them could
+    never be reached, which is X1, found by the first reader at 16:06 and not by me; see Mistakes.)
   Read, not measured: the proof of "equal to the source" reads the leftover copy byte for byte, synchronously,
   inside the Trash action. After an interrupted copy of a very large folder the next launch pays for that
   comparison before anything else happens with the journal. Safe; possibly slow; nobody has timed it. And it gives
@@ -1086,6 +1099,15 @@ All retests ran inside the write jail against committed code (commit in the Stat
 - Apple's frameworks and Quick Look generators: out of scope (`THREAT_MODEL.md`).
 
 ## Mistakes of mine this pass (so nobody repeats them)
+- X1, 16:06 to 16:25. The first reader posted at 16:06 that on `53d615f` recovery could never pick the strict
+  cleanup rule: the journal did not record what kind of item the original was, so the condition in front of that
+  rule was false for every step. I did not read that line before my result of 16:19 or my text here of 16:25,
+  which said the class question was "with the reader" when the reader had already answered it: not closed. And my
+  new fence `cleanupRulesAreBuiltOnlyWhereReviewed` listed the recovery line as reviewed. I had read the line and
+  not what selects it. A fence that pins a line says the line is where it was, never that it is reached; and
+  before any result line I now read every board line since my last one, from every pane, with no filter by name
+  (the filter I used left the first reader out). This is the second time today a result of mine was posted over
+  a line I had not read (SEC-056 was the first).
 - The first version of my AC6 guard depended on timing: it watched the journal for the first steps and then removed
   the folder. On a quiet machine the folder went at step 5 to 8 of 151; under ThreadSanitizer the whole batch had
   finished first. What saved the result was that the test checks that its case was reached and fails if not, so it
