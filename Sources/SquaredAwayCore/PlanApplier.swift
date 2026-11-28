@@ -177,7 +177,9 @@ public struct PlanApplier: PlanApplying {
             }
         } catch let error as UserFiles.Stranded {
             // AC3: never an ordinary failure: the item is under a temporary name, and the journal says where.
-            try await finish(entry.id, .needsRecovery, toPath: error.path, message: error.localizedDescription)
+            // P1: temp_path (journaled by onStart) already names where it is, so it is listed once and Check Again
+            // can settle it there; to_path keeps the step's destination.
+            try await finish(entry.id, .needsRecovery, message: error.localizedDescription)
         } catch let error as SquaredAwayError {
             if case .operationLog = error { throw error }
             try await finish(entry.id, .failed, message: error.localizedDescription)

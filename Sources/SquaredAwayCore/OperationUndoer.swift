@@ -60,7 +60,8 @@ public struct OperationUndoer: OperationUndoing {
                     restored += 1
                 } catch let error as UserFiles.Stranded {
                     // AC3: the item sits under a temporary name; the journal says exactly where, and Check Again finds it.
-                    try await log.finish(entry.id, .needsRecovery, toPath: error.path, message: error.localizedDescription)
+                    // P1: undo's onStart journaled the temporary name; it is listed once, as .temporary.
+                    try await log.finish(entry.id, .needsRecovery, message: error.localizedDescription)
                     skipped.append(Self.skipped(entry, error.localizedDescription))
                 } catch let error as SquaredAwayError {
                     if case .operationLog = error { throw error }

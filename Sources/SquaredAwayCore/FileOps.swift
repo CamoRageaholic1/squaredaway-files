@@ -204,13 +204,60 @@ enum FileOps {
     /// file flushed to the device with F_FULLFSYNC, then compared with the original (type, size, bytes,
     /// extended attributes, link text). Only a copy that is on the disk and identical is trusted.
     static func copyVerified(from source: String, to destination: String) throws {
+        try copyWhole(source, destination)
+        try flushTree(destination)
+        guard try sameTree(source, destination) else { throw Failure("The copy of \(source) does not match the original.") }
+    }
+
+    /// One item copied whole (a folder with everything in it), never replacing anything, never following a link.
+    private static func copyWhole(_ source: String, _ destination: String) throws {
         var st = stat()
         guard lstat(source, &st) == 0 else { throw Failure("\(source) is gone.") }
         var flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_EXCL | COPYFILE_NOFOLLOW)
         if st.st_mode & S_IFMT == S_IFDIR { flags |= copyfile_flags_t(COPYFILE_RECURSIVE) }
         guard copyfile(source, destination, nil, flags) == 0 else { throw Failure("Copying \(source) failed: \(errnoText()).") }
-        try flushTree(destination)
-        guard try sameTree(source, destination) else { throw Failure("The copy of \(source) does not match the original.") }
+    }
+
+    /// Data (for a file) and attributes copied descriptor to descriptor.
+    private static func copyThrough(_ source: Int32, _ destination: Int32, _ label: String) throws {
+        guard fcopyfile(source, destination, nil, copyfile_flags_t(COPYFILE_ALL)) == 0 else {
+            throw Failure("Copying \(label) failed: \(errnoText()).")
+        }
+    }
+
+    /// SEC-054: a folder copied into the empty folder `target` that the engine made (and journaled) first, so a
+    /// half-copied tree is provably the engine's own: each item inside is copied whole into it, then the folder's
+    /// own attributes, then everything is flushed and compared like any copy.
+    static func copyFolderVerified(from place: UserFiles.Place, expected: FileIdentity, into folder: Folder, _ name: String,
+                                   target: FileIdentity) throws {
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+        let source = place.folder.map { openat($0.fd, place.name, flags) } ?? open(place.canonical, flags)
+        guard source >= 0 else { throw Failure("\(place.canonical) could not be opened for the copy: \(errnoText()).") }
+        defer { close(source) }
+        let destination = openat(folder.fd, name, flags)
+        guard destination >= 0 else { throw Failure("The folder for the copy could not be opened: \(errnoText()).") }
+        defer { close(destination) }
+        var a = stat(), b = stat()
+        guard fstat(source, &a) == 0, Int64(a.st_dev) == expected.device, UInt64(a.st_ino) == expected.inode, a.st_mode & S_IFMT == S_IFDIR,
+              fstat(destination, &b) == 0, Int64(b.st_dev) == target.device, UInt64(b.st_ino) == target.inode, b.st_mode & S_IFMT == S_IFDIR else {
+            throw Failure("The original or the folder for its copy changed before the copy; nothing was copied.")
+        }
+        let copied = Paths.join(folder.realPath, name)
+        let listing = dup(source)
+        guard listing >= 0, let dir = fdopendir(listing) else { if listing >= 0 { close(listing) }; throw Failure("\(place.canonical) could not be read.") }
+        var names: [String] = []
+        while let entry = readdir(dir) {
+            let entryName = withUnsafePointer(to: &entry.pointee.d_name) { String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self)) }
+            if entryName != ".", entryName != ".." { names.append(entryName) }
+        }
+        closedir(dir)
+        for item in names {
+            try requireOneComponent(item)
+            try copyWhole(Paths.join(place.canonical, item), Paths.join(copied, item))
+        }
+        try copyThrough(source, destination, place.canonical)   // the folder's own attributes, after its contents
+        try flushTree(copied)
+        guard try sameTree(place.canonical, copied) else { throw Failure("The copy of \(place.canonical) does not match the original.") }
     }
 
     /// A regular file copied into the empty file `target` that the engine made in `folder` (so its identity was
@@ -218,21 +265,21 @@ enum FileOps {
     /// by identity, data and attributes copied fd to fd, flushed to the device, then compared like any copy.
     static func copyFileVerified(from place: UserFiles.Place, expected: FileIdentity, into folder: Folder, _ name: String,
                                  target: FileIdentity) throws {
-        let source = place.folder.map { openat($0.fd, place.name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC) }
-            ?? open(place.canonical, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        // O_NONBLOCK: a pipe or device put at either name after the proof cannot make an open wait under the lease
+        // (remark a); then both ends must be regular files of the proven identities.
+        let source = place.folder.map { openat($0.fd, place.name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) }
+            ?? open(place.canonical, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard source >= 0 else { throw Failure("\(place.canonical) could not be opened for the copy: \(errnoText()).") }
         defer { close(source) }
-        let destination = openat(folder.fd, name, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
+        let destination = openat(folder.fd, name, O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard destination >= 0 else { throw Failure("The file for the copy could not be opened: \(errnoText()).") }
         defer { close(destination) }
         var a = stat(), b = stat()
-        guard fstat(source, &a) == 0, Int64(a.st_dev) == expected.device, UInt64(a.st_ino) == expected.inode,
-              fstat(destination, &b) == 0, Int64(b.st_dev) == target.device, UInt64(b.st_ino) == target.inode else {
+        guard fstat(source, &a) == 0, Int64(a.st_dev) == expected.device, UInt64(a.st_ino) == expected.inode, a.st_mode & S_IFMT == S_IFREG,
+              fstat(destination, &b) == 0, Int64(b.st_dev) == target.device, UInt64(b.st_ino) == target.inode, b.st_mode & S_IFMT == S_IFREG else {
             throw Failure("The original or the file for its copy changed before the copy; nothing was copied.")
         }
-        guard fcopyfile(source, destination, nil, copyfile_flags_t(COPYFILE_ALL)) == 0 else {
-            throw Failure("Copying \(place.canonical) failed: \(errnoText()).")
-        }
+        try copyThrough(source, destination, place.canonical)
         guard fcntl(destination, F_FULLFSYNC) == 0 else { throw Failure("The copy could not be flushed to the disk: \(errnoText()).") }
         let copied = Paths.join(folder.realPath, name)
         guard try sameTree(place.canonical, copied) else { throw Failure("The copy of \(place.canonical) does not match the original.") }
@@ -497,6 +544,9 @@ struct Mover {
         }
         func failed(_ error: Error, discarding contents: UserFiles.Contents = .nothingBut([])) async -> Error {
             let note = await discardBox(contents)
+            // A journal failure keeps its type, so the applier stops the run as needsRecovery (remark e); the copy
+            // folder stays journaled, so recovery names or removes it.
+            if let journal = error as? SquaredAwayError, case .operationLog = journal { return error }
             return note.isEmpty ? error : FileOps.Failure(error.localizedDescription + note)
         }
         do { try await onTempCreated(box) } catch { throw await failed(error) }
@@ -504,9 +554,12 @@ struct Mover {
         // written (onCopyTarget), so recovery can prove even a half-written copy is ours (F2). Every copy is
         // journaled again once verified (onCopied).
         var target: FileIdentity?
-        if !current.isDirectory, !current.isSymlink {
+        if !current.isSymlink {
             do {
-                let made = try await UserFiles.makeFile(dstName, in: boxFolder, grants: grants)
+                // SEC-054: a folder's top is made first too, so a half-copied tree is provably ours.
+                let made = current.isDirectory
+                    ? try await UserFiles.makeFolder(dstName, in: boxFolder, mode: 0o700, grants: grants).1
+                    : try await UserFiles.makeFile(dstName, in: boxFolder, grants: grants)
                 target = made
                 try await onCopyTarget(made.inode)
             } catch { throw await failed(error, discarding: target.map { .atMost(name: dstName, identity: $0) } ?? .nothingBut([])) }

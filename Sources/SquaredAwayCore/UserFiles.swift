@@ -31,6 +31,10 @@ enum UserFiles {
         var errorDescription: String? { "It is now at \(path) (\(reason)); undo can put it back from there once checked." }
     }
 
+    /// TEST SEAM, never set by the app: called synchronously between the two renames of a case-only rename, so a
+    /// test can occupy both names and drive the Stranded branch (chief 10:55).
+    nonisolated(unsafe) static var betweenCaseSteps: (() -> Void)?
+
     /// What a folder may hold when it goes to the Trash, checked after the grants read, right before the call.
     enum Contents: Sendable {
         case anything
@@ -84,7 +88,10 @@ enum UserFiles {
         if case .anything = contents {} else {
             guard let folder = place.folder, let inside = FileOps.contents(of: place.name, in: folder, expected: expected),
                   contents.allows(inside.names, child: inside.identity) else {
-                throw Refused("\(place.canonical) holds something this step did not put there, so it was left where it is.")
+                if case .atMost = contents {
+                    throw Refused("\(place.canonical) holds something this step did not put there, so it was left where it is.")
+                }
+                throw Refused("\(place.canonical) holds something this app cannot prove is its own, so it was left where it is.")
             }
         }
         do { return try FileOps.trash(place.canonical) }
@@ -115,6 +122,7 @@ enum UserFiles {
         try proveTarget(held, temp, gate: gate)
         try proveTarget(folder, name, gate: gate)
         try FileOps.renameExclusive(held, place.name, held, temp)
+        betweenCaseSteps?()
         do { try FileOps.renameExclusive(held, temp, folder, name) }
         catch {
             do { try FileOps.renameExclusive(held, temp, held, place.name) }
@@ -141,12 +149,16 @@ enum UserFiles {
         guard gate.isGranted(canonical: destination), !ProtectedPaths.isProtectedDestination(destination) else {
             throw Refused("\(destination) is not inside the folders you added, so nothing was copied.")
         }
-        if let target {
+        if let target, target.isDirectory {
+            try FileOps.copyFolderVerified(from: place, expected: expected, into: folder, name, target: target)
+        } else if let target {
             try FileOps.copyFileVerified(from: place, expected: expected, into: folder, name, target: target)
         } else {
             try FileOps.copyVerified(from: place.canonical, to: destination)
         }
         guard let copy = FileOps.identity(in: folder, name) else { throw Refused("The copy at \(destination) disappeared.") }
+        // (b): what gets published is exactly the file or folder made and journaled for this copy.
+        if let target, !copy.isSameItem(target) { throw Refused("The copy at \(destination) is not the one this step made.") }
         return copy
     }
 
