@@ -73,7 +73,8 @@ public struct OperationUndoer: OperationUndoing {
     }
 
     private func reverse(_ entry: OperationLog.Entry, gate: SafetyGate) async throws {
-        let mover = Mover(gate: gate)
+        var mover = Mover(gate: gate)
+        mover.currentGrants = grantedRoots
         switch entry.kind {
         case "move", "rename":
             if entry.crossVolume { return try await reverseCrossVolume(entry, mover: mover) }

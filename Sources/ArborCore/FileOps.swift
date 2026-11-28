@@ -207,6 +207,8 @@ struct Mover {
     var onStart: (_ tempPath: String?, _ crossVolume: Bool) async throws -> Void = { _, _ in }
     var onCopied: (_ copyInode: UInt64) async throws -> Void = { _ in }
     var onSourceTrashed: (_ trashPath: String) async throws -> Void = { _ in }
+    /// Current grants, read again after every journal write (the write can block while a folder is removed).
+    var currentGrants: (@Sendable () async -> [URL])?
 
     /// `expected` is the identity the caller verified; `checkSource` is false only for undo, whose
     /// source may sit in the Trash and is vouched for by its recorded identity instead.
@@ -227,11 +229,18 @@ struct Mover {
             throw FileOps.Failure("\(from) is outside the added folders or protected.")
         }
         /// Re-checked after every journal write, right before the syscall it guards: the journal write can
-        /// block (another connection holds the lock), and the source may be swapped meanwhile.
-        func requireSameSource() throws {
+        /// block (another connection holds the lock), and meanwhile the source may be swapped or its folder
+        /// removed from the added folders.
+        func requireStillAllowed(_ dstReal: String) async throws {
             let now = srcFolder.map { FileOps.identity(in: $0, srcName) } ?? FileIdentity.of(srcReal)
             guard let now, now.isSameItem(current) else {
                 throw FileOps.Failure("The item at \(from) changed just before the step; it was left alone.")
+            }
+            if let currentGrants {
+                let fresh = SafetyGate(grantedRoots: await currentGrants())
+                guard (!checkSource || fresh.isGranted(canonical: srcReal)), fresh.isGranted(canonical: dstReal) else {
+                    throw FileOps.Failure("\(from) is no longer inside the folders you added; it was left alone.")
+                }
             }
         }
         func renameSource(to folder: FileOps.Folder, _ name: String) throws {
@@ -259,7 +268,7 @@ struct Mover {
             // Same file under another case or normalization: two steps through a temporary name.
             let temp = ".arbor-case-\(tempTag)"
             try await onStart(Paths.join(srcFolder.realPath, temp), false)
-            try requireSameSource()
+            try await requireStillAllowed(dstReal)
             try FileOps.renameExclusive(srcFolder, srcName, srcFolder, temp)
             do { try FileOps.renameExclusive(srcFolder, temp, dstFolder, dstName) }
             catch { try? FileOps.renameExclusive(srcFolder, temp, srcFolder, srcName); throw error }
@@ -268,7 +277,7 @@ struct Mover {
 
         if dstFolder.device == current.device {
             try await onStart(nil, false)
-            try requireSameSource()
+            try await requireStillAllowed(dstReal)
             try renameSource(to: dstFolder, dstName)
             return nil
         }
@@ -277,7 +286,7 @@ struct Mover {
         let temp = ".arbor-partial-\(tempTag)"
         let tempReal = Paths.join(dstFolder.realPath, temp)
         try await onStart(tempReal, true)
-        try requireSameSource()
+        try await requireStillAllowed(dstReal)
         do { try FileOps.copyVerified(from: srcReal, to: tempReal) }
         catch {
             if FileOps.identity(in: dstFolder, temp) != nil { _ = try? FileOps.trash(tempReal) }
@@ -291,11 +300,12 @@ struct Mover {
               still.isSameItem(current) else {
             return "Copied and verified; the original changed during the copy and was left at \(from)."
         }
-        do {
-            if let trashed = try FileOps.trash(srcReal) { try await onSourceTrashed(trashed) }
-            return nil
-        } catch {
-            return "Copied and verified; the original could not be moved to the Trash and is still at \(from)."
-        }
+        let trashed: String?
+        do { trashed = try FileOps.trash(srcReal) }
+        catch { return "Copied and verified; the original could not be moved to the Trash and is still at \(from)." }
+        // Not inside the catch above: the original IS in the Trash now. If its location cannot be journaled
+        // the error propagates and the run stops as needsRecovery, never "still at" the old place.
+        if let trashed { try await onSourceTrashed(trashed) }
+        return nil
     }
 }
