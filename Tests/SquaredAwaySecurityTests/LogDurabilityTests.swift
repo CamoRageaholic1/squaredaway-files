@@ -771,19 +771,24 @@ struct TamperedJournalTests {
         var hs = stat(), vs = stat(), boot = stat()
         #expect(lstat(here.path, &hs) == 0 && lstat(victim.path, &vs) == 0 && lstat("/", &boot) == 0)
         try #require(boot.st_dev != vs.st_dev, "the test volume is the boot volume: there is no other volume's number to forge")
-        let cases: [(String, String, Bool)] = [
-            ("no volume recorded for the copy", "NULL", false),
-            ("a volume number that is no volume's", "\(Int64(vs.st_dev) + 7_919)", false),
-            ("the number of another real volume", "\(boot.st_dev)", false),
-            ("CONTROL: the file's true volume", "\(vs.st_dev)", true),
+        // Since fa75120 (R1) a copy also has to carry the mark "checked against the original" (`copy_verified`), which
+        // the engine writes only after its compare. The forger writes that mark too, so the first three cases differ
+        // from the control in the volume ALONE; two more cases have the true volume and no mark.
+        let cases: [(String, String, String, Bool)] = [
+            ("no volume recorded for the copy", "NULL", "1", false),
+            ("a volume number that is no volume's", "\(Int64(vs.st_dev) + 7_919)", "1", false),
+            ("the number of another real volume", "\(boot.st_dev)", "1", false),
+            ("the true volume, the copy marked as NOT checked", "\(vs.st_dev)", "0", false),
+            ("the true volume, no mark at all", "\(vs.st_dev)", "NULL", false),
+            ("CONTROL: the file's true volume, marked as checked", "\(vs.st_dev)", "1", true),
         ]
-        for (label, copyDevice, mustBeAdopted) in cases {
+        for (label, copyDevice, verified, mustBeAdopted) in cases {
             do {
                 let db = try #require(sqliteFiles(in: f.support).first)
                 let probe = try #require(SQLiteProbe(db.path))
                 let sql = "UPDATE entries SET state='started', kind='move', cross_volume=1, source_trash_path=NULL, result_identity=NULL, " +
                           "temp_path=NULL, temp_inode=NULL, temp_device=NULL, from_path='\(here.path)', to_path='\(victim.path)', " +
-                          "copy_inode=\(Int64(bitPattern: UInt64(vs.st_ino))), copy_device=\(copyDevice), " +
+                          "copy_inode=\(Int64(bitPattern: UInt64(vs.st_ino))), copy_device=\(copyDevice), copy_verified=\(verified), " +
                           "device=\(hs.st_dev), inode=\(Int64(bitPattern: UInt64(hs.st_ino))) WHERE run_id='\(run.id.uuidString)'"
                 #expect(probe.exec(sql) == SQLITE_OK, "schema changed? could not forge the entry (\(label))")
                 _ = probe.exec("UPDATE runs SET state='running' WHERE id='\(run.id.uuidString)'")
@@ -795,7 +800,7 @@ struct TamperedJournalTests {
             if mustBeAdopted {
                 #expect(step?.outcome == .done, "control: with its true volume and inode the file was not adopted, so the forged step does not reach the adoption and the cases above prove nothing")
             } else {
-                #expect(step?.outcome != .done, "recovery adopted a file as this run's verified copy on its inode alone (\(label))")
+                #expect(step?.outcome != .done, "recovery adopted a file as this run's verified copy without the full proof (\(label))")
                 if let stored {
                     let preview = try? await fresh.undoer.undoPreview(for: stored)
                     let promised = preview.map { p in p.entries.filter { p.blocked[$0.id] == nil }.count } ?? 0
@@ -808,12 +813,14 @@ struct TamperedJournalTests {
         }
     }
 
-    // Journals written by earlier versions (schema 1, 2 and 3) opened by this one (schema 4 since bc8fc33). Each is
-    // made from today's journal by removing the columns that version did not have and setting its version number.
+    // Journals written by earlier versions opened by this one: schema 1, 2 and 3, and a schema 4 journal from before
+    // fa75120, which numbered itself 4 and did not yet have the "copy was checked" mark. Each is made from today's
+    // journal by removing the columns that version did not have and setting its version number.
     // Opening must upgrade it in place: the version, every column exactly once, the rows and the integrity check.
     // And an old record can never prove a copy: an interrupted cross-volume step in the old journal, naming a file
-    // inside the added folder by its true inode, is not adopted, and undo leaves the file alone.
-    @Test(.enabled(if: TrashVolume.available), arguments: [1, 2, 3])
+    // inside the added folder by its true inode (and, where that version recorded it, its true volume), is not
+    // adopted, and undo leaves the file alone.
+    @Test(.enabled(if: TrashVolume.available), arguments: [1, 2, 3, 4])
     func journalsOfEarlierVersionsAreUpgradedAndProveNoCopy(schema: Int) async throws {
         let volume = try #require(TrashVolume.shared)
         let f = try SecFixture("old-journal-\(schema)", on: volume); let e = try await f.live()
@@ -831,12 +838,13 @@ struct TamperedJournalTests {
         do {
             let probe = try #require(SQLiteProbe(db.path))
             let sql = "UPDATE entries SET state='started', kind='move', cross_volume=1, source_trash_path=NULL, result_identity=NULL, temp_path=NULL, " +
-                      "from_path='\(here.path)', to_path='\(victim.path)', copy_inode=\(Int64(bitPattern: UInt64(vs.st_ino))), " +
+                      "from_path='\(here.path)', to_path='\(victim.path)', copy_inode=\(Int64(bitPattern: UInt64(vs.st_ino))), copy_device=\(vs.st_dev), " +
                       "device=\(hs.st_dev), inode=\(Int64(bitPattern: UInt64(hs.st_ino))) WHERE run_id='\(run.id.uuidString)'"
             #expect(probe.exec(sql) == SQLITE_OK, "schema changed? could not write the interrupted step")
             _ = probe.exec("UPDATE runs SET state='running' WHERE id='\(run.id.uuidString)'")
-            // What each earlier version did not have: 3 lacks copy_device; 2 also temp_device; 1 also temp_inode.
-            let missing = ["copy_device"] + (schema <= 2 ? ["temp_device"] : []) + (schema <= 1 ? ["temp_inode"] : [])
+            // What each earlier version did not have: the first schema 4 lacks copy_verified; 3 also copy_device;
+            // 2 also temp_device; 1 also temp_inode. (The copy's true volume written above goes with its column.)
+            let missing = ["copy_verified"] + (schema <= 3 ? ["copy_device"] : []) + (schema <= 2 ? ["temp_device"] : []) + (schema <= 1 ? ["temp_inode"] : [])
             for column in missing {
                 #expect(probe.exec("ALTER TABLE entries DROP COLUMN \(column)") == SQLITE_OK, "could not remove \(column) to make a schema \(schema) journal")
             }
@@ -857,7 +865,7 @@ struct TamperedJournalTests {
         let version = reader.scalar("PRAGMA user_version") ?? "?"
         print("note: a schema \(schema) journal opened by this version: now schema \(version); rows \(rowsBefore ?? "?") -> \(reader.scalar("SELECT COUNT(*) FROM entries") ?? "?"); the old interrupted step is \(step.map { "\($0.outcome)" } ?? "?") (\(step?.message ?? ""))")
         #expect(version == "\(OperationLog.schemaVersion)", "a schema \(schema) journal was not upgraded: it reads version \(version)")
-        for column in ["temp_inode", "temp_device", "copy_device"] {
+        for column in ["temp_inode", "temp_device", "copy_device", "copy_verified"] {
             #expect(reader.scalar("SELECT COUNT(*) FROM pragma_table_info('entries') WHERE name='\(column)'") == "1",
                     "after upgrading from schema \(schema) the column \(column) is missing or doubled")
         }

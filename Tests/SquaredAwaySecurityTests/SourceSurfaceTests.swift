@@ -489,7 +489,10 @@ struct SourceSurfaceTests {
     // in the app it is always nil; and there is no other hook of that shape (a static, optional function variable)
     // anywhere under Sources, so a third seam fails this test until someone has read it and named it here.
     @Test func theTestSeamsInTheChokePointAreNeverSetByShippedCode() throws {
-        let reviewedSeams = ["betweenCaseSteps", "betweenFileCreateAndIdentity"]
+        // Read at fa75120: each is declared in UserFiles.swift, called once there, synchronously, at the one point its
+        // name says, and does nothing unless a test sets it. The last two came with AC8 (a folder the engine makes) and
+        // AC9 (the copy of a link).
+        let reviewedSeams = ["betweenCaseSteps", "betweenFileCreateAndIdentity", "betweenFolderCreateAndOpen", "betweenLinkCopyAndIdentity"]
         let hookShape = try NSRegularExpression(pattern: "static var (\\w+): \\(\\(.*\\) (?:async )?(?:throws )?-> .*\\)\\?")
         #expect(Self.hit([hookShape], "nonisolated(unsafe) static var afterSomething: (() -> Void)?"), "the fence does not see a hook-shaped static")
         #expect(!Self.hit([hookShape], "nonisolated(unsafe) private static var activeRuns = Set<UUID>()"), "the fence takes an ordinary static for a hook")
