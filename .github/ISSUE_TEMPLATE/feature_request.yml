@@ -1,0 +1,38 @@
+name: Feature request
+description: Suggest a change to Arbor.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Say what you want Arbor to do. Watch folders, a duplicate finder, and a disk usage view are already planned and not in this release.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what gets in the way?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you want
+      description: The behavior you want, including what the preview should show before anything changes.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Other ways you considered, if any.
+
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Still true for this request
+      options:
+        - label: A preview still happens before any change.
+        - label: Nothing is deleted outright. Removal is the Trash.
+        - label: Nothing is overwritten.

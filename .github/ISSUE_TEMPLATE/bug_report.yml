@@ -1,0 +1,84 @@
+name: Bug report
+description: A file was lost or moved, or something else broke.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe what Arbor did. If a file moved or went to the Trash, include the paths you are willing to share. Do not paste file contents or secrets.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, and what changed on disk.
+      placeholder: I previewed a rule that should move PDFs, applied it, and one file did not land where the preview said.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      description: The version from About This Mac.
+      placeholder: "14.6"
+    validations:
+      required: true
+
+  - type: input
+    id: build
+    attributes:
+      label: Arbor build
+      description: The git commit you built, or the path of the binary you ran. This project has no release version number yet.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: preview
+    attributes:
+      label: Did a preview appear before anything changed?
+      options:
+        - "Yes"
+        - "No"
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: preview-notes
+    attributes:
+      label: Preview
+      description: Blocking issues and warnings the preview showed. Say which items were blocked.
+
+  - type: textarea
+    id: rules
+    attributes:
+      label: Rule set
+      description: Paste the rule set JSON if you have it.
+      render: json
+
+  - type: textarea
+    id: paths
+    attributes:
+      label: Paths
+      description: Roots, source paths, and destination paths. Include only paths you are willing to share.
+
+  - type: textarea
+    id: undo
+    attributes:
+      label: Undo
+      description: If you tried undo, what was restored and what was skipped? When did the run happen?
+
+  - type: checkboxes
+    id: contents
+    attributes:
+      label: Files
+      options:
+        - label: I did not include file contents or secrets.
+          required: true

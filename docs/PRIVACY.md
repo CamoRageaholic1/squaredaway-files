@@ -6,7 +6,7 @@ The only record of a run is the operation log. The log stores paths: where an it
 
 Arbor also keeps the rule sets you save, and bookmarks for the folders you granted, so it can reopen those folders next time. Bookmarks are the permits macOS issues for those folders. They are not a list of every file inside them.
 
-That data lives in the support directory the app was given. For the bundled app the bundle identifier is `dev.camozeroday.arbor`, and the directory is:
+The app's bundle identifier is `dev.camozeroday.arbor`. When the on-disk engine is connected, that data lives in the support directory:
 
 `~/Library/Application Support/dev.camozeroday.arbor/`
 
@@ -14,8 +14,10 @@ A sandboxed copy keeps the same folder inside its container:
 
 `~/Library/Containers/dev.camozeroday.arbor/Data/Library/Application Support/`
 
-The operation log is stored with the system SQLite library, in that directory. Saved rule sets are JSON. The contract does not name the individual files.
+The operation log is specified to use the system SQLite library, in that directory. Saved rule sets are JSON. The contract does not name the individual files.
 
-To delete the log, quit Arbor first. If you still want a run reversed, undo it in the app before you delete anything. Undo is what puts items back. Then move the support directory to the Trash.
+The build in this checkout still uses an in-memory engine. It does not create that folder. Quitting the app drops the in-memory log and the in-memory rule sets. Export is the exception: it writes the JSON file you picked, and it will not replace a file that is already there.
+
+When the on-disk engine is in use, quit Arbor before you delete anything. If you still want a run reversed, undo it in the app first. Undo is what puts items back. Then move the support directory to the Trash.
 
 Deleting that directory removes the log, your saved rule sets, and the folder bookmarks. It does not move your files back, and it does not change anything Arbor already applied.

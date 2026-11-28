@@ -37,7 +37,7 @@ Each rule has one action.
 | Action | Effect |
 |---|---|
 | `move` | Move the item into a folder. An absolute path is used as written. A relative path is resolved from the root that item belongs to. |
-| `rename` | Rename the item in place, using a template. |
+| `rename` | Rename the item in place, using a template. The item stays in the same folder. A template that points somewhere else is blocked. |
 | `addTag` | Add a Finder tag. This does not remove tags the item already has. |
 | `moveToTrash` | Move the item to the Trash. Arbor has no action that deletes outright. |
 
@@ -239,7 +239,7 @@ At most 4096 bytes, and older than 30 days:
 
 ## JSON shape
 
-A rule set file is the JSON encoding of a `RuleSet`. Every field below is required. The type has no version field.
+A rule set file is the JSON encoding of a `RuleSet`. Export writes that encoding and does not replace a file that is already at the destination. Every field below is required. The type has no version field.
 
 `id` values are UUID strings. `matchMode` is `all` or `any`. `isKind` is `file`, `folder`, `package`, or `symlink`.
 
