@@ -1,0 +1,41 @@
+DRAFT, NOT FOR POSTING
+
+This file is a draft in the repository. Do not post it, attach it to a tag, or publish a download. There is no release. The `0.1.0` in the file name is the default of `ARBOR_VERSION` in `scripts/bundle.sh`. It is not a git tag and not a published version.
+
+Read on 2026-11-28: `docs/STATUS.md`, `docs/SAFETY_AUDIT.md`, `docs/SECURITY_REVIEW.md`, `docs/SECURITY_REQUIREMENTS.md`, `README.md`, and `scripts/bundle.sh`. These notes describe only what those sources support. This draft did not rebuild the app and did not repeat the smoke test.
+
+## What works
+
+A release build runs on the on-disk engine. `ARBOR_MOCK=1` exists only in a debug build.
+
+In this checkout the app can:
+
+- Show one or more folders you choose, as a tree, one level at a time. A package is one item. Symlinks are listed and not followed. An iCloud file that is not downloaded is marked and not read.
+- Match rules on extension, name, size, age, Finder tag, or kind. A match can move, rename, add a tag, or move the item to the Trash.
+- List every planned change before it writes. Blocked items are skipped. A destination that already exists is not overwritten.
+- Apply after that preview, write an operation log that does not store file contents, and undo the last run without overwriting.
+- Save, import, and export rule sets as JSON. Export does not replace a file that is already there.
+- Drag and drop inside the tree through the same preview. Quick Look and an inspector are in the app.
+
+The status board records a smoke test on a temporary tree and a disposable support folder: preview, apply, and undo. That test was not repeated for this draft. It was not run on a real home folder.
+
+The local build script, `scripts/build.sh`, compiles for `arm64-apple-macosx14.0`. The app bundle is `.build/local/SquaredAway Files.app`. The executable inside it is `SquaredAwayFiles`. The binaries `scripts/build.sh` and `swift build` produce are still `.build/local/Arbor` and `.build/debug/Arbor`.
+
+`scripts/bundle.sh` signs that bundle ad hoc, with the hardened runtime (`codesign --sign -`). That is not a Developer ID signature and it is not notarization. `./scripts/bundle.sh --sandbox` is a separate release-only build that adds the app sandbox. The default bundle is not sandboxed.
+
+## Known limitations
+
+- The build is not signed with a Developer ID and it is not notarized. Apple's support page [Safely open apps on your Mac](https://support.apple.com/en-us/102445) (opened 2026-11-28, page date May 27, 2026) says macOS checks a Developer ID signature and, since Catalina, expects notarization. If Apple cannot check an app for malicious software, the alert on that page offers "Move to Trash" or "Done". If the developer cannot be verified and the app has not been notarized, the page says macOS cannot verify that the app is free of malware. If macOS decides the app was modified or damaged, it says the app cannot be opened. This draft did not download a built app through a browser, so it does not choose which of those alerts this binary produces. An ad-hoc signature is not a distribution signature.
+- Developer ID signing and notarization need a paid Apple Developer account, and the owner has to do that enrollment. It has not been done.
+- AS-008 is open and High in `docs/SAFETY_AUDIT.md` (2026-11-28). In a jailed test, revoking a root during apply did not stop the next change in that same run. The test used a temporary fixture, not a real folder. The audit's closing line says the release gate stays blocked by AS-008 and by the open security findings.
+- `docs/SECURITY_REVIEW.md` is pass 1, against an older tree, and its own answer is "Would I ship today? No." That file still lists SEC-008 and SEC-001 as High and not closed. Later status-board lines name commits for SEC-008, SEC-001, SEC-035, and several app findings (SEC-031, SEC-032, SEC-036, SEC-037, SEC-038). This draft did not retest those commits and does not mark the findings closed.
+- The same review had not run the live engine suites, a cross-volume move on a second disk, a case-sensitive volume, or sanitizers. The safety audit's live run skipped two cross-volume tests because no second device was configured.
+- Rules plan only the direct children of a root. The status board records that as intended for this release.
+- Watch folders, a duplicate finder, and a disk usage view are not in this release.
+- Rules do not read the contents of a file. They do not do OCR or EXIF.
+- The privacy note describes the operation log as paths, kind, outcome, and tag name. It does not store file contents. A sandboxed build keeps its support folder in the container for `dev.camozeroday.squaredawayfiles`. The default bundle is not sandboxed, and its support folder is `~/Library/Application Support/SquaredAway Files/`.
+- macOS 14 or later. The scripted build is Apple silicon only.
+
+## Not a release
+
+Do not tag this, upload a zip, or write a Homebrew cask from this draft. The checklist in `RELEASE_CHECKLIST.md` starts with the release gate. Until the owner signs off, these notes stay in the repo.
