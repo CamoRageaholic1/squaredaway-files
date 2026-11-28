@@ -15,9 +15,9 @@ Open the app you build from this repository. Do not use `ARBOR_MOCK=1`. If the t
 
 `docs/SAFETY_AUDIT.md` still lists three Low findings open. This plan does not mark them closed.
 
-- AS-017. One step could still run after you removed a folder during the journal write that starts that step. Commit `dcc0962` reports a fix. The audit has not been updated to say it was retested.
-- AS-018. A journal failure after a copy to another disk could say the original was still at its old path when it was already in the Trash. The same commit reports a fix. The audit has not been updated to say it was retested. If a result says the original is still in place, check both the folder and the Trash before you do anything else.
-- AS-019. A rule can match a file and the preview can leave that file out. If a file you expected is missing from the preview, stop. Do not Apply.
+- AS-017. One step could still run after you removed a folder during the journal write that starts that step. Commit `dcc0962` reports that apply reads grants again after that write. Commit `074881d` reports that undo reads grants after its own journal write. The audit has not been updated to say either was retested.
+- AS-018. A journal failure after a copy to another disk could say the original was still at its old path when it was already in the Trash. Commit `dcc0962` reports that this failure stops the run as needs recovery instead. The audit has not been updated to say it was retested. If a result says the original is still in place, check both the folder and the Trash before you do anything else.
+- AS-019. A rule could match a file and the preview could leave that file out. Commit `32de317` returns that file as a blocked row, with the reason. The audit still lists AS-019 open. If a file you expected is missing from the preview, stop. Do not Apply.
 
 Rules match only the direct children of the folder you added. They do not look inside subfolders, and they do not read file contents. Nothing is overwritten. The only removal is the Trash. The app's typed-rename check still looks for the `/` character. The security review has not verified that check. You do not need to type a new name for this plan.
 
