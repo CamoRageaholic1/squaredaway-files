@@ -37,6 +37,10 @@ private let reviewedSites: [(String, String)] = [
     // exempt only because `privacySettingsLinksAreFixedSystemAddresses` (below) proves what `pane` can be: one of
     // the fixed x-apple.systempreferences: literals declared in the same private enum, and nothing else.
     ("ContentView.swift", "if let pane { NSWorkspace.shared.open(pane) }"),
+    // The ONE place the app renders Markdown from a file: the attribution sheet, from ATTRIBUTION.md inside the app's
+    // own signed bundle. Exempt only because `appTextNeverTurnsDataIntoMarkdownOrLinks` also requires that file to
+    // carry no link.
+    ("SettingsView.swift", "return (try? AttributedString(markdown: md, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))"),
 ]
 
 private struct Hit: CustomStringConvertible {
@@ -378,6 +382,37 @@ struct SourceSurfaceTests {
         print("test seam betweenCaseSteps: \(uses.count) lines in shipped code, \(unexpected.count) unexpected")
         #expect(uses.count == 2, "the seam should be declared once and called once in shipped code:\n\(uses.joined(separator: "\n"))")
         #expect(unexpected.isEmpty, "shipped code sets or uses the choke point's test seam:\n\(unexpected.joined(separator: "\n"))")
+    }
+
+    // The app shows names it does not control (files, folders, imported rule sets, paths, reasons) inside its own
+    // text, by interpolation into text literals in about twenty places. Probed on this Mac on 2026-11-28 (a scratch
+    // program comparing laid-out widths): SwiftUI renders Markdown written in a text LITERAL, but not Markdown inside
+    // a value interpolated into it. `Text("Doing \(name)")` showed a link-shaped name at its full length, exactly as
+    // `Text(verbatim:)` does (351 points against 30 for the rendered link), so a file named like a Markdown link stays
+    // plain text. What WOULD turn data into Markdown or a link is building the key or the attributed text from the
+    // data itself. So none of that may appear: no `LocalizedStringKey(...)`, no `Text(.init(...))`, no attributed
+    // text from Markdown or HTML except the one reviewed line for the bundled attribution file, no `Link`, no
+    // `openURL`. And that bundled file carries no link, so the sheet that renders it has nothing to click.
+    @Test func appTextNeverTurnsDataIntoMarkdownOrLinks() throws {
+        let patterns = ["LocalizedStringKey\\(", "Text\\(\\.init\\(", "AttributedString\\(markdown", "\\(markdown:", "NSAttributedString\\(html",
+                        "\\bLink\\(", "\\bShareLink\\(", "\\bopenURL\\b", "\\.link\\s*="]   // not `.buttonStyle(.link)`: that is a button
+        let regexes = try Self.regexes(patterns)
+        for breach in ["Text(LocalizedStringKey(node.name))", "Text(.init(entry.message))", "let text = try AttributedString(markdown: reason)",
+                       "Link(node.name, destination: url)", "@Environment(\\.openURL) private var openURL", "text.link = url"] {
+            #expect(Self.hit(regexes, breach), "the fence does not see this breach: \(breach)")
+        }
+        for fine in ["Text(\"\\(c.op.verb) \\(c.op.source.lastPathComponent)\").lineLimit(1)", "Text(node.name)", "Text(verbatim: node.name)",
+                     "NavigationLink(value: set.id) { Text(set.name) }", "case .symlink: return \"Link\"",
+                     "Button(\"Add Folder\") { model.addFolders() }.buttonStyle(.link)"] {
+            #expect(!Self.hit(regexes, fine), "the fence flags a line that is not a breach: \(fine)")
+        }
+        let hits = scan(Self.allSources, patterns)
+        #expect(hits.isEmpty, "the app builds Markdown, attributed text or a link from something other than its own literals:\n\(listing(hits))")
+
+        let attribution = try String(contentsOf: repoRoot.appendingPathComponent("ATTRIBUTION.md"), encoding: .utf8)
+        for forbidden in ["](", "http://", "https://", "mailto:", "file:", "<a "] {
+            #expect(!attribution.contains(forbidden), "ATTRIBUTION.md is rendered as Markdown inside the app and now contains \(forbidden): the sheet would show something to click")
+        }
     }
 
     // The narrow allowance behind the exemption above. `NSWorkspace.shared.open` may appear exactly once in all of

@@ -759,6 +759,25 @@ All retests ran inside the write jail against committed code (commit in the Stat
   tests and scanned sources all taken from the commit, builds checked to be instrumented): ThreadSanitizer 144
   tests in 31 suites, pass, no reports; AddressSanitizer 144, pass, no reports. The fourth full run of the release
   gate, by the data-integrity lead, was green on the same engine at 12:14.
+- **A file name cannot become a link or formatting in the app's own text (probed 13:36, during the thaw after the
+  fifth green).** The app puts names it does not control into text literals by interpolation in about twenty
+  places: the file being worked on (`PlanSheet.swift:183`), folder names (`ContentView.swift:191`,
+  `SidebarView.swift:64`), rule-set names, which can come from an imported file (`ContentView.swift:104`,
+  `UndoSheet.swift:47`), paths and reasons (`ContentView.swift:77`, `:135`). A SwiftUI text literal is a localized
+  key in which Markdown is rendered, and no place uses `Text(verbatim:)`, so the question was whether Markdown
+  inside an interpolated VALUE is rendered too. I did not know and did not guess. A scratch program outside the
+  repo decided it by laid-out width, no window, no network: for the value `[Click](https://example.invalid/...)`,
+  `Text(verbatim:)` is 351 points wide, `Text(LocalizedStringKey(value))` is 30 (the rendered link, the control
+  that proves the method sees Markdown), and `Text("\(value)")` is 351; `Text("Doing \(value)")` and a `Label` with
+  the value are the literal length too. The same with bold and italic marks (195 literal, 158 rendered, 195
+  interpolated). So the name is shown as written. Kept that way by `appTextNeverTurnsDataIntoMarkdownOrLinks`: no
+  `LocalizedStringKey(...)`, no `Text(.init(...))`, no attributed text from Markdown or HTML except one reviewed
+  line, no `Link`, no `openURL`, anywhere under Sources. The one reviewed line renders the bundled `ATTRIBUTION.md`
+  (`SettingsView.swift:115`); the same test requires that file to contain no link (it has none: 11 lines).
+- **`0d432c9` and the fifth full run of the release gate.** Plain suite 146 tests in 31 suites, pass, no known
+  issue (13:00). The data-integrity lead's fifth full run of the gate was green on that engine at 13:30, the
+  security suite inside it 146 of 146. Sanitizers were last run on `8017bf8` (clean, 146 tests each); `0d432c9`
+  differs from it in one reporting file.
 - **Recovery of failed steps, from the forged-journal side (`8017bf8`, AS-038).** Since that commit recovery also
   removes the copy folder of a step that FAILED, under the same proofs as for an interrupted one. Every forgery of
   `forgedInterruptedEntryCannotGetAnOutsideFolderTrashedAtLaunch` now runs twice, with the step forged "started" and
@@ -895,6 +914,9 @@ All retests ran inside the write jail against committed code (commit in the Stat
 - **The app's UI paths** beyond source reading: drag and drop, Quick Look and the preview sheet were not driven by
   me (Astra's app-model probes cover the plan-to-apply path).
 - **Folder contents during a folder move**: by contract only the top-level identity is validated.
+- **The Markdown question on other macOS versions.** The probe recorded under "Checked and found clean" (a name
+  interpolated into a text literal is shown as written) ran on this Mac's system only. The app's minimum is macOS
+  14; I have no machine with it. The source fence does not depend on the answer.
 - **Copy folders that the AS-038 decision leaves out** (the second reader's note, not tested by me): one left on a
   step recorded as done (the publish worked and the discard was refused), one left by an undo, and one whose run
   has since been pruned from the journal are named at the time and not looked at again.
