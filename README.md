@@ -59,7 +59,7 @@ or, after `swift build`:
 .build/debug/Arbor
 ```
 
-A double-clickable `Arbor.app` is produced by `scripts/bundle.sh` (bundle identifier `dev.camozeroday.arbor`). That script is part of the app work for this release.
+Packaging a double-clickable `Arbor.app` is `scripts/bundle.sh`, with bundle identifier `dev.camozeroday.arbor`. Until that script is in the tree, run the executable above.
 
 ## Permissions
 
