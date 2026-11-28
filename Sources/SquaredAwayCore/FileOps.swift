@@ -126,10 +126,13 @@ enum FileOps {
     }
 
     /// Moves an item to the Trash and returns where it went.
+    /// Runs once per item, so Foundation's autoreleased objects are drained here, not when the thread idles.
     static func trash(_ path: String) throws -> String? {
-        var resulting: NSURL?
-        try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &resulting)
-        return resulting?.path
+        try autoreleasepool {
+            var resulting: NSURL?
+            try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &resulting)
+            return resulting?.path
+        }
     }
 
     /// Cross-volume copy (SR-C5): copyfile with EXCL and NOFOLLOW into a new hidden name, every copied
@@ -242,10 +245,12 @@ struct Mover {
     /// source may sit in the Trash and is vouched for by its recorded identity instead.
     /// The item sits at the top level of the Trash folder of its own volume (canonical, byte-wise).
     static func isDirectlyInTrash(_ canonicalPath: String) -> Bool {
-        guard let trash = try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask,
-                                                       appropriateFor: URL(fileURLWithPath: canonicalPath), create: false)
-        else { return false }
-        return Paths.sameKey(Paths.parent(canonicalPath), Paths.canonicalFolder(trash.path))
+        autoreleasepool {
+            guard let trash = try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask,
+                                                           appropriateFor: URL(fileURLWithPath: canonicalPath), create: false)
+            else { return false }
+            return Paths.sameKey(Paths.parent(canonicalPath), Paths.canonicalFolder(trash.path))
+        }
     }
 
     @discardableResult
