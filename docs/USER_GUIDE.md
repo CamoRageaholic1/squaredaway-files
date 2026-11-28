@@ -228,4 +228,4 @@ Dismiss hides the banner. It does not fix the folder. Add the folder again if yo
 - Undo Last Run reaches the newest run only.
 - The local bundle is ad hoc. It is not notarized. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
-Privacy, including the support folder, is in [PRIVACY.md](PRIVACY.md). The app keeps its own data under `~/Library/Application Support/SquaredAway Files/` (a sandboxed bundle uses the container path in that note). Inside it, `Journal` is the operation log, `roots.plist` is the saved folders, and `rulesets/` holds the rule sets. Those files are not your documents. The log does not store file contents.
+Privacy, including the support folder, is in [PRIVACY.md](PRIVACY.md). The app keeps its own data under `~/Library/Application Support/SquaredAway Files/` (a sandboxed bundle uses the container path in that note). Inside it, `Journal/operations.sqlite` is the operation log, `roots.plist` is the saved folders, and `rulesets/` holds the rule sets. Those files are not your documents. The log stores paths plus identity and recovery metadata, not file contents. The fields are in [PRIVACY.md](PRIVACY.md).

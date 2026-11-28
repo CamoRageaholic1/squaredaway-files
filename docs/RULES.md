@@ -237,9 +237,13 @@ At most 4096 bytes, and older than 30 days:
 }
 ```
 
+## What a run records
+
+Apply writes an operation log before the first change. The log stores paths and the minimum identity, operation, and recovery metadata. It does not store the contents of your files. [PRIVACY.md](PRIVACY.md) lists the fields.
+
 ## JSON shape
 
-A rule set file is the JSON encoding of a `RuleSet`. Export writes that encoding and does not replace a file that is already at the destination. Every field below is required. The type has no version field.
+Export writes a JSON file and does not replace a file that is already at the destination. The file is an envelope: `formatVersion` is 1, and `ruleSet` holds the rule set. A file with no format version is refused, including a file that is only the object below. Every field in that object is required. `RuleSet` itself has no version field.
 
 `id` values are UUID strings. `matchMode` is `all` or `any`. `isKind` is `file`, `folder`, `package`, or `symlink`.
 
@@ -313,5 +317,4 @@ The names exist. The contract does not define the details, so this page does not
 - What a size condition does when the size is not known yet.
 - What an age condition does when the modification date is missing.
 - Whether a missing destination folder is created.
-- What a rule with an empty condition list does.
-- A version field on the file. `RuleSet` does not have one.
+- What a rule with an empty condition list does. The editor will not save a rule with no condition. The importer refuses a rule set the validator rejects.

@@ -33,7 +33,7 @@ The local build script, `scripts/build.sh`, compiles for `arm64-apple-macosx14.0
 - Rules plan only the direct children of a root. The status board records that as intended for this release.
 - Watch folders, a duplicate finder, and a disk usage view are not in this release.
 - Rules do not read the contents of a file. They do not do OCR or EXIF.
-- The privacy note describes the operation log as paths, kind, outcome, and tag name. It does not store file contents. A sandboxed build keeps its support folder in the container for `dev.camozeroday.squaredawayfiles`. The default bundle is not sandboxed, and its support folder is `~/Library/Application Support/SquaredAway Files/`.
+- The operation log stores paths and the minimum identity, operation, and recovery metadata. It does not store file contents. See `docs/PRIVACY.md`. A sandboxed build keeps its support folder in the container for `dev.camozeroday.squaredawayfiles`. The default bundle is not sandboxed, and its support folder is `~/Library/Application Support/SquaredAway Files/`.
 - macOS 14 or later. The scripted build is Apple silicon only.
 
 ## Not a release

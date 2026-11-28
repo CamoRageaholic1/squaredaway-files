@@ -66,7 +66,7 @@ Add a folder in the open panel. The home folder itself, `~/Library`, and the sys
 
 ## Where does it keep rules and the log?
 
-In `~/Library/Application Support/SquaredAway Files/` for the default bundle. `Journal` is the operation log, `roots.plist` is the saved folders, and `rulesets/` holds the rule sets. The log stores the record of the run, not the contents of your files. A sandboxed bundle uses the container path in [PRIVACY.md](PRIVACY.md). The default `scripts/bundle.sh` bundle is not sandboxed.
+In `~/Library/Application Support/SquaredAway Files/` for the default bundle. `Journal/operations.sqlite` is the operation log, `roots.plist` is the saved folders, and `rulesets/` holds the rule sets. The log stores paths plus identity and recovery metadata, not the contents of your files. [PRIVACY.md](PRIVACY.md) lists the fields. A sandboxed bundle uses the container path in [PRIVACY.md](PRIVACY.md). The default `scripts/bundle.sh` bundle is not sandboxed.
 
 Deleting that folder does not move your files back. Undo in the app first if you still want a run reversed, and quit the app before you remove the folder.
 

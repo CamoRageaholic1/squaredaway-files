@@ -98,7 +98,7 @@ These are ten specific pages, in the order they were useful, not a ranking of fr
 
 ## Where the promise is different, and where it is ordinary
 
-The promise used here is the one in the current README, the privacy note, and contract invariants 1, 2, 3, 7, and 9: local only, a preview before every change, undo, Trash only, open source, no telemetry. Contract invariant 9 also says the journal stores paths and the minimum identity, operation, and recovery metadata, never the contents of user files. `docs/PRIVACY.md` still describes the log as paths, kind, outcome, and tag name. The longer journal wording is not yet written into that user page.
+The promise used here is the one in the current README, the privacy note, and contract invariants 1, 2, 3, 7, and 9: local only, a preview before every change, undo, Trash only, open source, no telemetry. Contract invariant 9 says the journal stores paths and the minimum identity, operation, and recovery metadata, never the contents of user files. `docs/PRIVACY.md` now says the same thing.
 
 Local-only and no telemetry is also what AutoShelf's Mac page claims, what Putaway's page claims, and what Folder Tidy's unverified privacy label says. It is different from File Arbor, which states that it sends anonymous usage statistics. It is not something this note can claim against Hazel: Hazel documents an Upload action, and a telemetry page was not opened.
 

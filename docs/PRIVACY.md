@@ -2,7 +2,9 @@
 
 SquaredAway Files runs on your Mac. It does not use the network. It has no account, no analytics, and no telemetry.
 
-The only record of a run is the operation log. The log stores paths: where an item was, where it went (including a Trash location), the kind of change, the outcome, and the tag name when a rule added a tag. It does not store the contents of your files. It is written before the first change, and it stays on this Mac.
+The only record of a run is the operation log. It is written before the first change, and it stays on this Mac. It stores paths and the minimum identity, operation, and recovery metadata. It does not store the contents of your files.
+
+Paths in the log are where an item was, where it was going, a temporary path used during a rename, a Trash location, and any folder the run created. The operation record is the kind of change, the rule set name, the time, how the run ended, a short message when a step did not complete, the tag name when a step adds a tag, and whether that tag was already on the item. Identity is the device and inode of the item, plus a snapshot of device, file id, size, modified time, changed time, and kind. That snapshot is how undo checks it is the same item. It is not a hash of the file and it is not the file's bytes. Recovery metadata is whether a move crossed to another disk, the inode of a verified copy, and the process id and a per-process id of the app that started the run. None of that is your name or an account.
 
 SquaredAway Files also keeps the rule sets you save, and bookmarks for the folders you granted, so it can reopen those folders next time. Bookmarks are the permits macOS issues for those folders. They are not a list of every file inside them.
 
@@ -14,9 +16,9 @@ The default bundle from `scripts/bundle.sh` is not sandboxed. `./scripts/bundle.
 
 `~/Library/Containers/dev.camozeroday.squaredawayfiles/Data/Library/Application Support/SquaredAway Files/`
 
-The operation log is specified to use the system SQLite library, in that directory. Saved rule sets are JSON. The contract does not name the individual files.
+The operation log is a folder named `Journal`. The database inside it is `operations.sqlite`, using the system SQLite library. SQLite may also write `operations.sqlite-wal` and `operations.sqlite-shm` beside that file. If the log is damaged, those files are moved aside in the same folder. The kept copy is named `journal.corrupt-` plus a number, ending in `.sqlite`, and it is not deleted. Saved folders are `roots.plist`. Saved rule sets are JSON files in `rulesets/`, one file per set, named from the set's id in lowercase. Export writes the JSON file you picked, and it will not replace a file that is already there.
 
-A release build uses the on-disk engine and that directory. A debug build does too, unless `ARBOR_MOCK=1`, which selects the in-memory engine. `ARBOR_SUPPORT_DIR` is a debug-only override of the support directory. Neither variable is read in a release build. Export writes the JSON file you picked, and it will not replace a file that is already there.
+A release build uses the on-disk engine and that directory. A debug build does too, unless `ARBOR_MOCK=1`, which selects the in-memory engine. `ARBOR_SUPPORT_DIR` is a debug-only override of the support directory. Neither variable is read in a release build.
 
 Quit SquaredAway Files before you delete the support directory. If you still want a run reversed, undo it in the app first. Undo is what puts items back. Then move the support directory to the Trash.
 

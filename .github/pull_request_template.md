@@ -10,7 +10,7 @@
 - [ ] Packages are single items. Symlinks are never followed. iCloud placeholders are never read.
 - [ ] The intent is written to the operation log before the first change. Undo reverses in reverse order and never overwrites.
 - [ ] These paths can never be a source or a destination: `/`, `/System`, `/Library`, `/Applications`, `/usr`, `/bin`, `/private`, the home folder itself, and `~/Library`.
-- [ ] Offline. No telemetry. No network code. The operation log stores paths only.
+- [ ] Offline. No telemetry. No network code. The operation log stores paths and the minimum identity, operation, and recovery metadata. It never stores file contents.
 - [ ] No third-party dependencies.
 - [ ] Tests use temporary directories only. They do not touch real user folders.
 

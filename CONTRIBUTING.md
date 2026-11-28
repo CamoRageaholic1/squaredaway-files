@@ -69,7 +69,7 @@ Tests create their own temporary directories and delete them when they finish. A
 6. Packages are single items. Symlinks are never followed. iCloud placeholders are never read.
 7. The intent is written to the operation log before the first change. Undo reverses in reverse order and never overwrites.
 8. These paths can never be a source or a destination: `/`, `/System`, `/Library`, `/Applications`, `/usr`, `/bin`, `/private`, the home folder itself, and `~/Library`.
-9. Offline. No telemetry. No network code at all. The operation log stores paths only.
+9. Offline. No telemetry. No network code at all. The operation log stores paths and the minimum identity, operation, and recovery metadata. It never stores file contents.
 10. No third-party dependencies.
 
 ## Reporting a bug that lost or moved a file
@@ -85,6 +85,6 @@ Use the bug report form. Include:
 - Whether you tried undo, what it restored, and what it skipped.
 - When the run happened.
 
-Do not send the contents of your files, secrets, or a copy of your home folder. The operation log is paths only. Paste paths, not file bodies.
+Do not send the contents of your files, secrets, or a copy of your home folder. The operation log holds paths and identity and recovery metadata, not file contents. Paste paths, not file bodies.
 
 A bug that did not move a file can use the same form. Say what you did and what you expected.
