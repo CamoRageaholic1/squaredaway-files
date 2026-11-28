@@ -41,6 +41,56 @@ enum DemoDriver {
                     try? await Task.sleep(nanoseconds: 500_000_000)
                 case "reviewlast": if let r = model.interruptedRun { model.reviewRecovery(r) }
                 case "interrupted": print("demo: interrupted run=\(model.interruptedRun.map { "\($0.ruleSetName) completion=\($0.completion.rawValue) done=\($0.entries.filter { $0.outcome == .done }.count) total=\($0.entries.count)" } ?? "none")")
+                // ---- load measurements (S16) ----
+                case "loadtree":    // N small files in ONE folder, added as a root but not selected yet
+                    let n = Int(arg) ?? 100_000
+                    let root = URL(fileURLWithPath: "/private/tmp/SquaredAwayDemo/Load", isDirectory: true)
+                    try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                    let started = loadClock()
+                    let payload = Data(count: 8)
+                    for i in 0..<n { FileManager.default.createFile(atPath: root.appendingPathComponent(String(format: "f%06d.txt", i)).path, contents: payload) }
+                    try? await model.engine.roots.addRoot(root)
+                    model.roots.append(root.resolvingSymlinksInPath())
+                    // Half of them match: names whose first digit is 0-4.
+                    model.saveRuleSet(RuleSet(name: "Half", rules: [Rule(name: "Rename half", conditions: [.nameRegex("^f[0-4]")], action: .rename(template: "{name}-x.{ext}"))]))
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    print("demo: load: created \(n) files in \(loadMs(since: started)) ms")
+                case "selectload":
+                    loadMark = loadClock(); startStallMonitor()
+                    if let r = model.roots.last { model.select(.root(r)) }
+                case "waitrows":    // until the tree shows rows and is no longer loading
+                    let limit = loadClock() + 120_000_000_000
+                    while loadClock() < limit, !(model.tree.debugRows().count > 0 && !model.isLoadingTree) { try? await Task.sleep(nanoseconds: 5_000_000) }
+                    print("demo: load: first rows visible after \(loadMs(since: loadMark)) ms (rows=\(model.tree.debugRows().count))")
+                case "mark": loadMark = loadClock(); resetStalls()
+                case "since": print("demo: load: \(arg) \(loadMs(since: loadMark)) ms")
+                case "stalls": reportStalls(arg)
+                case "rss": print("demo: load: rss \(residentMB()) MB")
+                case "scrollend":
+                    let t = loadClock()
+                    if let ov = model.tree.outlineView { ov.scrollRowToVisible(ov.numberOfRows - 1) }
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    print("demo: load: scroll to the last row took \(loadMs(since: t) - 50) ms")
+                case "waitplan":    // until the preview sheet exists
+                    let limit = loadClock() + 180_000_000_000
+                    while loadClock() < limit, model.planSession == nil { try? await Task.sleep(nanoseconds: 5_000_000) }
+                    print("demo: load: preview sheet up after \(loadMs(since: loadMark)) ms with \(model.planSession?.plan.items.count ?? -1) items")
+                case "plantime":    // the engine's planning time alone, no UI
+                    if let set = model.activeRuleSet, let root = model.selectedRoot {
+                        let t = loadClock()
+                        let plan = try? await model.engine.planner.plan(ruleSet: set, roots: [root])
+                        print("demo: load: engine planning alone took \(loadMs(since: t)) ms for \(plan?.items.count ?? -1) items")
+                    }
+                case "cancelapply":
+                    let t = loadClock()
+                    model.cancelApply()
+                    let limit = loadClock() + 120_000_000_000
+                    while loadClock() < limit, model.isApplying { try? await Task.sleep(nanoseconds: 5_000_000) }
+                    var done = -1, completion = "?"
+                    switch model.planSession?.phase { case .finished(let r): done = r.entries.filter { $0.outcome == .done }.count; completion = r.completion.rawValue
+                    case .cancelled(let r): done = r?.entries.filter { $0.outcome == .done }.count ?? -1; completion = "cancelled"
+                    default: break }
+                    print("demo: load: cancel took \(loadMs(since: t)) ms to take effect; run is \(completion) with \(done) changes done")
                 case "crash": kill(getpid(), SIGKILL)      // a hard kill: no Quit, no cleanup, like a crash or power loss
                 case "demotree": await makeDemoTree(model: model, name: arg.isEmpty ? "Downloads" : arg)
                 case "expand": model.tree.debugExpand(named: arg)
@@ -179,6 +229,48 @@ enum DemoDriver {
         if let up = NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                                      windowNumber: window?.windowNumber ?? 0, context: nil, characters: chars,
                                      charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) { NSApp.sendEvent(up) }
+    }
+
+    // MARK: Load measurement helpers (S16)
+
+    private static var loadMark: UInt64 = 0
+    private static var stallTimer: Timer?
+    private static var lastTick: UInt64 = 0
+    private static var maxStall: UInt64 = 0
+    private static var stallsOver100 = 0
+    private static var tickCount = 0
+
+    private static func loadClock() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
+    private static func loadMs(since t: UInt64) -> Int { Int((loadClock() - t) / 1_000_000) }
+
+    /// A 10 ms timer on the main run loop: how late each tick fires is how long the main thread was busy.
+    private static func startStallMonitor() {
+        guard stallTimer == nil else { resetStalls(); return }
+        lastTick = loadClock()
+        stallTimer = Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { _ in
+            let now = DispatchTime.now().uptimeNanoseconds
+            let gap = now - lastTick
+            lastTick = now
+            tickCount += 1
+            if gap > maxStall { maxStall = gap }
+            if gap > 100_000_000 { stallsOver100 += 1 }
+        }
+    }
+
+    private static func resetStalls() { maxStall = 0; stallsOver100 = 0; tickCount = 0; lastTick = loadClock() }
+
+    private static func reportStalls(_ label: String) {
+        print("demo: load: \(label) main thread: longest stall \(maxStall / 1_000_000) ms, \(stallsOver100) stalls over 100 ms, \(tickCount) ticks")
+        resetStalls()
+    }
+
+    private static func residentMB() -> Int {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count) }
+        }
+        return result == KERN_SUCCESS ? Int(info.resident_size / 1_048_576) : -1
     }
 
     /// Runs on a background thread, like the real accessibility server: SwiftUI's bridge hops to the main thread

@@ -18,7 +18,10 @@ struct TreeView: NSViewRepresentable {
         ov.autosaveExpandedItems = false
         ov.style = .inset
         ov.rowSizeStyle = .default
-        ov.usesAutomaticRowHeights = true
+        // Fixed row height: automatic row heights make AppKit measure rows, which froze the main thread for seconds on a
+        // folder with 100,000 files (S16). Every row here is one line of the same font.
+        ov.usesAutomaticRowHeights = false
+        ov.rowHeight = 24
         ov.setAccessibilityLabel("File tree")
         ov.setAccessibilityHelp("Arrow keys expand and collapse. Space opens Quick Look. Return renames. Command-Delete moves to the Trash after a preview.")
 

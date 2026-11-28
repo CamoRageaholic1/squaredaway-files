@@ -184,7 +184,7 @@ private struct ApplyingContent: View {
                     .foregroundStyle(.secondary)
             }
             if model.isCancellingApply {
-                Text("Stopping after the current item\u{2026}").foregroundStyle(.secondary)
+                Text("Stopping: finishing the current item and recording what was not done\u{2026}").foregroundStyle(.secondary)
             }
             Button("Cancel") { model.cancelApply() }.keyboardShortcut(.cancelAction)
                 .disabled(model.isCancellingApply)

@@ -79,7 +79,9 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
             do {
                 let nodes = try await scanner.children(of: url)
                 guard gen == generation else { return }
-                top = sorted(nodes.map { TreeItem(node: $0, parent: nil) })
+                let items = await orderedItems(nodes, parent: nil)
+                guard gen == generation else { return }
+                top = items
                 top.forEach { byURL[$0.node.id] = $0 }
                 rootLoaded = true
                 outlineView?.reloadData()
@@ -104,8 +106,10 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
             do {
                 let nodes = try await scanner.children(of: root)
                 guard gen == generation else { return }
+                let items = await orderedItems(nodes, parent: nil)
+                guard gen == generation else { return }
                 byURL = [:]
-                top = sorted(nodes.map { TreeItem(node: $0, parent: nil) })
+                top = items
                 top.forEach { byURL[$0.node.id] = $0 }
                 ov.reloadData()
                 for url in expanded {
@@ -133,7 +137,8 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         do {
             let nodes = try await scanner.children(of: item.node.url)
             guard gen == generation else { return }
-            let kids = sorted(nodes.map { TreeItem(node: $0, parent: item) })
+            let kids = await orderedItems(nodes, parent: item)
+            guard gen == generation else { return }
             kids.forEach { byURL[$0.node.id] = $0 }
             item.children = kids
             outlineView?.reloadItem(item, reloadChildren: true)
@@ -163,20 +168,32 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     }
 
     private func sorted(_ items: [TreeItem]) -> [TreeItem] {
-        items.sorted { a, b in
-            let r: Bool
-            switch sort {
-            case .name:
-                r = a.node.name.localizedStandardCompare(b.node.name) == .orderedAscending
-            case .size:
-                let sa = a.node.size ?? -1, sb = b.node.size ?? -1
-                r = sa == sb ? a.node.name.localizedStandardCompare(b.node.name) == .orderedAscending : sa < sb
-            case .date:
-                let da = a.node.modified ?? .distantPast, db = b.node.modified ?? .distantPast
-                r = da == db ? a.node.name.localizedStandardCompare(b.node.name) == .orderedAscending : da < db
-            }
-            return ascending ? r : !r
+        let sort = self.sort, ascending = self.ascending
+        return items.sorted { Self.isOrdered($0.node, $1.node, sort, ascending) }
+    }
+
+    nonisolated static func isOrdered(_ a: FileNode, _ b: FileNode, _ sort: TreeSort, _ ascending: Bool) -> Bool {
+        let r: Bool
+        switch sort {
+        case .name:
+            r = a.name.localizedStandardCompare(b.name) == .orderedAscending
+        case .size:
+            let sa = a.size ?? -1, sb = b.size ?? -1
+            r = sa == sb ? a.name.localizedStandardCompare(b.name) == .orderedAscending : sa < sb
+        case .date:
+            let da = a.modified ?? .distantPast, db = b.modified ?? .distantPast
+            r = da == db ? a.name.localizedStandardCompare(b.name) == .orderedAscending : da < db
         }
+        return ascending ? r : !r
+    }
+
+    /// Sorts a freshly loaded level OFF the main thread (a locale-aware sort of 100,000 names takes about a second),
+    /// then wraps the result in rows on the main thread.
+    private func orderedItems(_ nodes: [FileNode], parent: TreeItem?) async -> [TreeItem] {
+        let sort = self.sort, ascending = self.ascending
+        let ordered = nodes.count < 2_000 ? nodes.sorted { Self.isOrdered($0, $1, sort, ascending) }
+            : await Task.detached(priority: .userInitiated) { nodes.sorted { Self.isOrdered($0, $1, sort, ascending) } }.value
+        return ordered.map { TreeItem(node: $0, parent: parent) }
     }
 
     func setHighlights(_ plan: Plan?) {
