@@ -13,6 +13,8 @@ Kept by the chief while the owner is away. Nothing here blocks the team; each it
 6. **Name: "SquaredAway Files".** No exact-name hit on GitHub, Homebrew or the App Store. An unrelated app "Squared Away - Inventory Magic" exists. No trademark search has been run on any name.
 7. **No GitLab push mirror** for this repo (your Forgejo repos normally have one), so Checkmk's "Forgejo push mirrors" check will warn about it.
 
+8a. **Undo history is kept for 90 days and at least the newest 200 runs**, then pruned (SEC-045: the journal otherwise grows forever). A run that is unfinished or needs recovery is never pruned. Older runs can no longer be undone.
+
 ## Things only you can do
 8. **Run it on your own folders.** The release gate needs this, and the security review says the same.
 9. **Empty or restore from your Trash:** two test files are in your real Trash from early test runs, `large.bin` (256 MB) and an 11-byte `ArborSafety-trash-*` file. Harmless. Left alone because the Trash is yours.
