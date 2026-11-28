@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+"""Bound the entire suite, including a broken scanner's noncooperative traversal.
+
+Run with: python3 /absolute/path/to/Tests/ArborCoreSafetyTests/run_bounded.py
+Extra arguments are forwarded to Swift Testing, e.g. --filter MutationSafetyTests.
+"""
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+
+repo = Path(__file__).resolve().parents[2]
+command = [str(repo / "scripts/test.sh"), str(repo / "Tests/ArborCoreSafetyTests")]
+if len(sys.argv) > 1:
+    command += ["--", *sys.argv[1:]]
+process = subprocess.Popen(command, cwd=repo, start_new_session=True)
+try:
+    result = process.wait(timeout=180)
+except (subprocess.TimeoutExpired, KeyboardInterrupt):
+    # Terminate only this runner's process group; hung regex child/scanner cannot linger.
+    os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+    print("Safety runner exceeded 180 seconds or was interrupted; test group killed.", file=sys.stderr)
+    result = 124
+sys.exit(result)
