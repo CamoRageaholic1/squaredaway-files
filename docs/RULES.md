@@ -74,7 +74,7 @@ A blocked item is shown and then skipped. SquaredAway Files does not overwrite.
 - The destination already exists.
 - A folder would be moved into itself.
 - The destination is outside a folder you granted.
-- The path is protected. These paths cannot be a source or a destination: `/`, `/System`, `/Library`, `/Applications`, `/usr`, `/bin`, `/private`, your home folder itself, and `~/Library`.
+- The path is protected. `ProtectedPaths.swift` keeps three lists. Whole trees cannot be touched at all, including `/System`, `/Library`, `/Applications`, `/usr`, `/bin`, `/sbin`, `/opt`, `/etc`, `/dev`, `/cores`, `/private/etc`, `/private/var/db`, `/private/var/root`, `/Network`, `~/Library`, `~/Applications`, and `~/.Trash`. Some folders cannot themselves be moved, including `/`, `/private`, `/tmp`, `/Users`, `/Volumes`, your home folder, Desktop, Documents, Downloads, Movies, Music, Pictures, and Public, while items inside them can. Nothing may be placed directly into `/` or your home folder. iCloud Drive and `~/Library/CloudStorage` sit inside `~/Library`, and items inside them are allowed. The file is the full list. An open finding, SEC-040, says a name that starts with a combining character can get past this check. This pass did not retest it.
 - The item is an iCloud file that is not downloaded. SquaredAway Files does not read it, because reading it starts a download.
 - The source is gone.
 

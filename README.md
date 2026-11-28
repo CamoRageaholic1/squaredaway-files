@@ -73,6 +73,7 @@ Details are in [docs/PERMISSIONS.md](docs/PERMISSIONS.md).
 
 ## Documentation
 
+- [Architecture](docs/ARCHITECTURE.md)
 - [Rules](docs/RULES.md)
 - [Privacy](docs/PRIVACY.md)
 - [Permissions](docs/PERMISSIONS.md)

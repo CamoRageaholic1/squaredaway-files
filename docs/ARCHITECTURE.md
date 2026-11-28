@@ -1,0 +1,78 @@
+# Architecture
+
+The app the user sees is SquaredAway Files. The Swift modules, types, and the built executable stay `Arbor` and `ArborCore`. This note was read from the source on 2026-11-28. It is not a test report.
+
+`Package.swift` builds two products and no third-party dependencies. `ArborCore` is the engine library. `Arbor` is the SwiftUI app and depends only on `ArborCore`. The engine files import Foundation, Darwin, or the system SQLite library. None of them import SwiftUI. The language mode on both targets is Swift 5. The platform is macOS 14.
+
+A release build always uses `ArborEngine.live(supportDirectory:)`. A DEBUG build does the same unless `ARBOR_MOCK=1`, which builds the in-memory mock. `ARBOR_SUPPORT_DIR` is a DEBUG-only override of the support folder. Neither switch exists in a release build. See `EngineFactory` in `Sources/Arbor/AppInfo.swift`.
+
+## What each part owns
+
+`Sources/ArborCore/API.swift` is the public contract: the tree, the rule types, the plan, apply and undo, bookmarks, and the `ArborEngine` facade. Changing a signature there is a contract change.
+
+| File | Owns |
+|---|---|
+| `ArborEngine.swift` | Wires the live engine: scanner, planner, applier, undoer, bookmarks, and the rule-set store, all under the support directory the app passes in. Creating it turns off dataless iCloud materialization for the process. |
+| `FileSystemScanner.swift` | One level of children at a time. Does not follow symlinks, does not enter packages, does not read file contents. Folder summaries walk with `fts` in physical mode. |
+| `ItemInfo.swift` | One item's metadata from `lstat`. Size is set only for a regular file that is not an iCloud stub. |
+| `IgnoreList.swift` | Names left out of the tree and out of plans: `.DS_Store`, `._` files, Time Machine names, and the backup-snapshot pattern. |
+| `RuleSetStore.swift` | Saved rule sets as `rulesets/<lowercase uuid>.json`. Import and export use the versioned envelope. Import assigns new ids. Export does not replace a file. |
+| `RuleValidator.swift` | The shared limits and the matchers. A rule that fails here is not saved and is not planned. |
+| `Template.swift` | Move and rename tokens. |
+| `Glob.swift` | `nameGlob`, case-insensitive, with `*`, `?`, bracket sets, and backslash escapes. |
+| `RulePlanner.swift` | The dry run. Reads top-level items, writes nothing, and registers the preview. Apply accepts only a preview this engine issued, once. |
+| `SafetyGate.swift` | Whether one step may run. The planner uses it for the preview. Apply and undo build a new one from the current grants before each step. A plan's own root list does not grant access. |
+| `ProtectedPaths.swift` | Places that cannot be a source or a destination. Three lists: whole trees, folders that cannot themselves be moved, and places nothing may be dropped into. |
+| `Paths.swift` | Path spelling, canonical form, and identity. Safety comparisons go through here. |
+| `PlanApplier.swift` | Apply. Logs the intent before the first change, re-checks each step, and cancels between items. |
+| `FileOps.swift` | The only engine code that changes the disk. Renames use `RENAME_EXCL`. Removal is the Trash. Missing destination folders are created here, inside a grant. |
+| `OperationLog.swift` | The journal: `Journal/operations.sqlite`, system SQLite, WAL. Paths plus identity, operation, and recovery metadata. Not file contents. |
+| `OperationUndoer.swift` | Undo of a stored run, in reverse order, under the same one-run lease. It re-checks the recorded identity and does not overwrite. |
+| `Recovery.swift` | A step that was started and never recorded as finished. What it cannot prove becomes `needsRecovery`, which undo does not act on. |
+| `MutationLease.swift` | One apply or undo at a time for a support directory, including across processes, with an exclusive lock in the journal folder. |
+| `RootAccess.swift` | Security-scoped bookmarks in `roots.plist`. The path stored there is for display. The bookmark is the permit. |
+| `TagStore.swift` | Finder tags as an extended attribute, without following symlinks. |
+| `ProcessPolicy.swift` | Process-wide: dataless iCloud files are not materialized. Apply and undo refuse if that could not be set. |
+| `SQLiteDatabase.swift` | Bound parameters only. No SQL built by splicing values. |
+| `ArborError.swift` | Errors that stop a call. A problem with one item does not throw. It becomes an issue on that item or a skipped log entry. |
+
+The app target:
+
+| File | Owns |
+|---|---|
+| `ArborApp.swift` | The SwiftUI scene and commands. |
+| `AppInfo.swift` | The user-facing name, bundle id, support folder, and `EngineFactory`. |
+| `Model/AppModel.swift` | Holds the engine. Preview, apply, undo, and manual rename, move, and Trash all go through the engine's planner. |
+| `Model/RuleDrafts.swift` | The rule editor's draft and its validation strings. |
+| `Model/Formatting.swift` | Labels for preview rows and outcomes. |
+| `Views/` | The window, sidebar, preview sheet, rule editor, settings, inspector, and undo sheet. |
+| `Tree/` | The outline. A drop it allows is handed to `AppModel.requestMove`, which asks the engine for a manual plan. The outline also refuses a drop onto the current parent, onto itself, or into its own descendant before the engine sees it. That last check uses `hasPrefix`. |
+| `Debug/DemoDriver.swift` | DEBUG only, and only when `ARBOR_DEMO` is set. It can move files in its own snapshot directory. It is not in a release build. |
+| `Mocks/` | DEBUG only. An in-memory engine for UI work. |
+
+`AppModel.presentManual` calls `engine.planner.plan(manual:roots:)` for a direct rename, an accepted drop, and Trash. The comment on that function says the app keeps no safety policy of its own for those operations. The outline's drop filter runs first and can refuse a drag without asking the engine. `FileManager` in the app target is used to test whether a path exists, to find the support directory, and inside the DEBUG demo driver and the mock. The inspector can show a Quick Look of a downloaded file when the user asks. That is not a rule, and the engine still does not read file contents to decide a match.
+
+## One change, from rule to undo
+
+1. The user writes a rule. The editor's draft is not the stored file. Save and import both go through `RuleSetStore`, which validates the whole set and rejects it whole if it fails. The file on disk is the envelope `{"formatVersion": 1, "ruleSet": ...}`.
+
+2. Preview calls `RulePlanner.plan`. It validates again, keeps only enabled rules, and lists the direct children of each root. Subfolders are not searched. The first enabled rule that matches wins. The template is expanded. `SafetyGate` fills issues from the current grants. Items that would collide are marked. The planner writes nothing. It registers the plan.
+
+3. Apply accepts that plan only from the same engine, and only once. It takes the mutation lease. It writes the run to the journal before the first change. Before each step it builds a new `SafetyGate` from the grants at that moment and re-checks the source. `FileOps` does the rename, the copy-verify-then-trash for a cross-volume move, the tag write, or the Trash. A missing folder on the way is created only inside a grant, and the journal records it.
+
+4. Undo loads the stored run, not a list the app assembled, and reverses it. Each entry is matched to the identity recorded when it ran. An occupied destination is left alone. A second apply or undo while one is running gets `ArborError.busy`.
+
+## Where the safety checks sit
+
+- Protected places and grants: `ProtectedPaths` and `SafetyGate`, asked by the planner and again by apply and undo.
+- No overwrite: `renameatx_np` with `RENAME_EXCL` in `FileOps`.
+- Symlinks are not followed: scanner, tag store, and the directory opens in `FileOps`.
+- iCloud placeholders are not read by the engine, and the process policy asks the kernel not to materialize them.
+- Packages are one item. The scanner does not enter them.
+- The journal is written before the first change. `Recovery` covers a step that died in the middle.
+
+`Paths.isInside` compares a folded string with `hasPrefix`. SEC-040, reported on the status board and not retested for this note, says a name that starts with a combining character can get past the protected-path check and the check that a folder is not moved into itself. `SafetyGate.isGranted` compares UTF-8 bytes. The same report says that grant check still holds.
+
+## What the app may not do
+
+The app may display the tree, edit drafts, and call the engine. It may not apply a plan the engine did not issue, and it may not move or delete by a path of its own in a release build. A hand-built plan cannot grant itself a folder: grants come from `RootAccess`. The mock engine is not part of a release build.
