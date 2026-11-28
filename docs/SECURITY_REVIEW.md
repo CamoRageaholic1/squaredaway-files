@@ -59,7 +59,7 @@ owner's trial would be well spent.
 | SEC-037 | `bundle.sh` splices environment into Info.plist | Low | sonnet | **fixed** 4808f9a, verified |
 | SEC-038 | Release binary carried the mock engine | Info | sonnet | **fixed** 4808f9a: 0 `MockEngine` strings in a release build |
 | SEC-048 | Undo trusts the journal for its sources: a forged entry pulls a never-granted file into a root | Medium | opus | **open**, confirmed at 5cac8ca (new) |
-| SEC-047 | `scripts/sandbox-test.sh` runs against the real app's container and kills any running instance | Low | sonnet | open (test tooling, by reading) |
+| SEC-047 | `scripts/sandbox-test.sh` runs against the real app's container and kills any running instance | Low | sonnet | **fixed** 5cac8ca, verified by reading (own bundle id and container, `pkill -x` on the test executable only, real-folder probes removed); one cleanup nit left |
 | SEC-026 | A busy rejection consumes the plan | Info | opus | **fixed** 3463ee1 (lease taken before the plan is consumed; busy leaves the preview valid) |
 | C-001 | Debug driver / mock env switches in release | (High) | sonnet | **verified fixed** 9134303 |
 
@@ -214,7 +214,13 @@ or deleted, and the move is journaled. CWE-441 / CWE-345.
   skipped with a reason. Optional later: authenticate journal rows (a key in the Keychain) so tampering is detected
   rather than contained.
 
-### SEC-047 The sandbox test shares the real app's data — Low (test tooling, by reading)
+### SEC-047 The sandbox test shares the real app's data — Low (FIXED 5cac8ca, by reading)
+**Review of the fix (02:08 local, read, not run):** the test variant is now a different app
+(`SquaredAway Files Sandbox Test.app`, executable `SquaredAwayFilesSandboxTest`, bundle id
+`dev.camozeroday.squaredawayfiles.sandboxtest`), so it has its own container; the script kills only that executable
+(`pkill -x`); the `~/Documents` and `~/Desktop` probes are gone. One nit, safe in the right direction: the cleanup
+at `scripts/sandbox-test.sh:32` still compares the container path with the OLD bundle id, so it never removes the
+test container's `Data` and later runs start from leftover state. As found:
 `scripts/sandbox-test.sh` (4c08bef) builds a sandboxed DEBUG bundle with the real bundle id, so it runs in the real
 app's container (`~/Library/Containers/dev.camozeroday.squaredawayfiles`). It removes `Data` afterwards only if the
 container was empty before. Once the owner has used the sandboxed app, a test run adds its temporary folder to the
