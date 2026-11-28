@@ -220,9 +220,13 @@ scenario in the same minutes and posted first (18:40): the audit's AS-052, case 
 is AS-052. Her case B I have not reproduced: a move OFF the disk, undone with another disk in its place, nothing
 arranged (the two disks prepared the same way): undo reports restored 1, the other disk's file is untouched, and
 the run's file is no longer where the move put it on the Mac, while the original sits in the unplugged disk's
-Trash. Where the Mac's copy went was not yet seen when she posted. That case needs no arranged numbers and takes
-the user's own file out of view, so it weighs more than what I proved; she flagged it for a higher ranking by
-the chief, and if AS-052 is ranked High this finding goes with it, because the root is one. What my test adds
+Trash. Where the Mac's copy went she showed at 18:45: it is in the Trash of the Mac's volume, so nothing is
+destroyed in either case, and that is seen, not assumed. That case needs no arranged numbers and takes the
+user's own file out of view, so it weighs more than what I proved; she ranks it Medium and flagged it for the
+chief, and if AS-052 is ranked High this finding goes with it, because the root is one. Her contrast run also
+shows the cause: when the place came back under another volume number, the preview blocked the step and undo
+refused; the engine is wrong exactly when volume number and inode both collide. Whether they collide depends on
+the number the system hands out, so a run of either suite's test only counts when its note says they did. What my test adds
 to hers: launched as the app launches, the folder on the other disk is NOT restored from its bookmark, and undo
 offers nothing until the user adds that folder again.
 
