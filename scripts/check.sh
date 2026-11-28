@@ -59,7 +59,15 @@ def open_severe_findings(text):
         if severity is None:
             continue
         status = re.search(r"^\s*(?:[-+]\s*)?Status\s*:\s*(.+)$", plain, re.I | re.M)
-        if not status or not CLOSED.match(status.group(1).strip()):
+        if status:
+            closed = bool(CLOSED.match(status.group(1).strip()))
+        else:
+            # A status written in the heading itself, e.g. "... — High (FIXED 2377c23, retested)", closes that
+            # finding only, and only when nothing in it says otherwise. A Status field, when present, wins.
+            in_title = re.search(r"\(([^()]*)\)\s*$", re.sub(r"[*`]", "", title))
+            words = in_title.group(1).strip() if in_title else ""
+            closed = bool(CLOSED.match(words)) and not re.search(r"\b(?:not|un\w+|open|reopen\w*|partly|partial\w*)\b", words, re.I)
+        if not closed:
             findings.append(identity.group(0) if identity else title.strip())
     table_headers = None
     for raw in text.splitlines():
@@ -103,9 +111,10 @@ def unexpected_skips(xml):
         if case.find("skipped") is None:
             continue
         label = case.get("classname", "") + "/" + case.get("name", "")
-        # Child probes run via parents. The opt-in manual tree generator is not an assertion suite.
+        # Child probes run via parents. The opt-in manual tree generator and the opt-in timing probe
+        # (PerfProbeTests: "not a pass/fail gate", it prints listing times) are not assertion suites.
         # All skipped correctness/soak/cross-volume tests still block the gate.
-        if any(child in label for child in ("ChildEntryPoints", "crashChildProbe", "regexChildProbe", "TortureTreeGenerator")):
+        if any(child in label for child in ("ChildEntryPoints", "crashChildProbe", "regexChildProbe", "TortureTreeGenerator", "PerfProbeTests")):
             continue
         skipped.append(label)
     return skipped
@@ -119,6 +128,12 @@ def self_test():
     assert open_severe_findings("| ID | Sev | Status |\n|---|---|---|\n| SEC-1 | High | OPEN |\n") == ["SEC-1"]
     assert open_severe_findings("### AS-1 High\nStatus: not fixed\n") == ["AS-1"]
     assert open_severe_findings("### AS-1 High\nStatus: accepted\n") == ["AS-1"]
+    assert open_severe_findings("### SEC-044 Root escape — High (FIXED 2377c23, retested)\nDetails.\n") == []
+    assert open_severe_findings("### SEC-1 Escape — High (fixed abc, not verified)\n") == ["SEC-1"]
+    assert open_severe_findings("### SEC-1 Escape — High (fixed abc, unverified)\n") == ["SEC-1"]
+    assert open_severe_findings("### SEC-1 Escape — High (FIXED abc)\nStatus: open\n") == ["SEC-1"]
+    assert open_severe_findings("### SEC-2 Escape — High (open)\n") == ["SEC-2"]
+    assert open_severe_findings("### SEC-3 Escape (see note) — High\nfixed elsewhere\n") == ["SEC-3"]
     assert forbidden_tracked(".swarm/state.db") and forbidden_tracked("out/SquaredAway.app/Contents/MacOS/Arbor")
     assert not forbidden_tracked("Sources/ArborCore/API.swift")
     assert binary_hits("ARBOR_DEMO", "                 U _socket\n") == ["ARBOR_DEMO", "_socket"]
