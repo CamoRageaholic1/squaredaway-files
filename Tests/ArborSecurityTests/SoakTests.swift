@@ -13,20 +13,29 @@ struct SoakTests {
     func repeatedCyclesStayFlat() async throws {
         let files = Env.int("ARBOR_SEC_SOAK_FILES", 100_000)
         let cycles = Env.int("ARBOR_SEC_SOAK_CYCLES", 3)
+        // The planner works on a root's TOP level only (by design), so the files sit directly in the root:
+        // one flat level of 100,000 is also the hardest case for listing, planning and the journal.
         let f = try SecFixture("soak")
-        for i in 0..<files { try f.file("tree/\(i / 1_000)/s\(i).txt", "s") }
         try f.dir("moved")
+        for i in 0..<files {
+            let fd = open(f.root.appendingPathComponent("s\(i).txt").path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+            guard fd >= 0 else { throw SecError.setup("create s\(i).txt errno \(errno)") }
+            _ = "s".withCString { write(fd, $0, 1) }
+            close(fd)
+        }
         let e = try await f.live()
 
         var t = Date()
-        let firstLevel = try await e.scanner.children(of: f.root.appendingPathComponent("tree"))
-        print("soak: first level (\(firstLevel.count) folders) in \(Date().timeIntervalSince(t))s")
+        let firstLevel = try await e.scanner.children(of: f.root)
+        print("soak: first level (\(firstLevel.count) entries) in \(Date().timeIntervalSince(t))s")
+        #expect(firstLevel.count == files + 1)
 
         var fds: [Int] = [], memory: [UInt64] = []
         for cycle in 0..<cycles {
             t = Date()
             let plan = try await e.planner.plan(ruleSet: crashRuleSet, roots: [f.root])
             let planned = Date().timeIntervalSince(t); t = Date()
+            #expect(plan.items.filter { !$0.isBlocked }.count == files, "cycle \(cycle): planned \(plan.items.count) of \(files)")
             let run = try await e.applier.apply(plan, progress: { _ in })
             let applied = Date().timeIntervalSince(t); t = Date()
             let flat = try await e.scanner.children(of: f.root.appendingPathComponent("moved"))

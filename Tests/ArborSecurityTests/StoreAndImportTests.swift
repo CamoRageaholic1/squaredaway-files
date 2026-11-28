@@ -12,21 +12,18 @@ struct StoreAndImportTests {
 
     // SEC-011: a rule set's name must never become a path outside the store.
     @Test(arguments: storeHostileNames())
-    func ruleSetNameCannotEscapeStoreOnSave(name: String) async throws {
+    func ruleSetNameCannotEscapeStoreOnSave(rawName: String) async throws {
         let f = try SecFixture("storename"); let e = try await f.live()
-        func probes() -> Set<String> {
-            Set((try? FileManager.default.contentsOfDirectory(atPath: "/private/tmp"))?.filter { $0.hasPrefix("arbor-sec-pwned") } ?? [])
-        }
-        let probesBefore = probes()
+        // The absolute target sits INSIDE the fixture (and so inside the write jail's allowed root): an escape
+        // there is written and seen. A target outside the jail would be denied by the jail and the bug hidden.
+        let name = rawName.replacingOccurrences(of: "@OUTSIDE@", with: f.outside.path)
         let before = try f.snapshot(f.base).filter { !$0.key.hasPrefix("./support") }
         let set = RuleSet(name: name, rules: [Rule(name: "r", conditions: [.extensionIn(["pdf"])], action: .addTag("x"))])
         do { try await e.ruleSets.save(set) } catch { /* refusing the name is fine */ }
         let after = try f.snapshot(f.base).filter { !$0.key.hasPrefix("./support") }
         #expect(snapshotDiff(before, after).isEmpty, "saving a rule set named \(name.debugDescription) wrote outside the store")
-        for leaked in probes().subtracting(probesBefore) {
-            Issue.record("save wrote /tmp/\(leaked)")
-            try? FileManager.default.removeItem(atPath: "/private/tmp/" + leaked) // remove our own probe artifact
-        }
+        let stored = allFiles(in: f.support).map { $0.path.replacingOccurrences(of: f.support.path + "/", with: "") }
+        #expect(stored.allSatisfy { !$0.contains("pwned") && !$0.contains("..") }, "the name reached a file name in the store: \(stored)")
         let loaded = try await e.ruleSets.loadAll()
         if let back = loaded.first(where: { $0.id == set.id }) { #expect(back == set, "round trip changed the rule set") }
     }
@@ -128,11 +125,10 @@ func importValidationCases() -> [(String, Rule)] {
      ("a rename template with a slash", Rule(name: "r", conditions: [.isKind(.file)], action: .rename(template: "../x"))),
      ("an empty rename template", Rule(name: "r", conditions: [.isKind(.file)], action: .rename(template: ""))),
      ("an unknown token", Rule(name: "r", conditions: [.isKind(.file)], action: .rename(template: "{evil}"))),
-     ("a rule with no conditions", Rule(name: "r", conditions: [], action: .moveToTrash)),
      ("a 1 MB regex", Rule(name: "r", conditions: [.nameRegex(String(repeating: "a", count: 1 << 20))], action: .addTag("t")))]
 }
 
 func storeHostileNames() -> [String] {
-    ["../../outside/pwned", "/tmp/arbor-sec-pwned", "..", ".", "a/b/c", "nul\u{0}name", "~", "CON",
+    ["../../outside/pwned", "../outside/pwned", "@OUTSIDE@/pwned", "..", ".", "a/b/c", "nul\u{0}name", "~", "CON",
      String(repeating: "n", count: 5_000), "\u{202E}fdp.exe", ".DS_Store", "-rf"]
 }

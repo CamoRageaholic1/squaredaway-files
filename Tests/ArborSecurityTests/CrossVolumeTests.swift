@@ -36,7 +36,19 @@ final class DiskImage {
 
     deinit { detach() }
 
-    static var available: Bool { FileManager.default.isExecutableFile(atPath: "/usr/bin/hdiutil") }
+    /// hdiutil exists AND can create and mount an image here (it may be refused inside a sandbox). Probed once.
+    static let available: Bool = {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/hdiutil"), let root = try? TestTempRoot.url() else { return false }
+        let probe = root.appendingPathComponent("ArborSec-hdiutil-probe-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: probe) }   // our own probe folder
+        guard (try? FileManager.default.createDirectory(at: probe, withIntermediateDirectories: true)) != nil,
+              let image = try? DiskImage(in: probe, megabytes: 8) else {
+            print("note: hdiutil cannot create or mount a disk image here; cross-volume suite skipped")
+            return false
+        }
+        image.detach()
+        return true
+    }()
 
     @discardableResult
     static func hdiutil(_ args: [String]) throws -> Int32 {

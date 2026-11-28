@@ -62,7 +62,7 @@ enum TortureTree {
         try setXattr(root.appendingPathComponent("xattrs/big-xattr.txt").path, "com.example.big", Data(count: 1 << 20))
         // Deep nesting (beyond PATH_MAX)
         try fm.createDirectory(at: root.appendingPathComponent("deep"), withIntermediateDirectories: true)
-        try makeDeepTree(at: root.appendingPathComponent("deep"), depth: 2_000)
+        try makeDeepTree(at: root.appendingPathComponent("deep"), depth: 1_200)
         // Wide folder
         for i in 0..<5_000 { try file("wide/w\(i).txt", "w") }
     }

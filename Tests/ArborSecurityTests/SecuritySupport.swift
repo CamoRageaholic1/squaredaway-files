@@ -8,12 +8,24 @@ import Testing
 
 // MARK: - Engine gate
 
-/// The one construction gate. When Opus lands `ArborEngine.live(supportDirectory:)`, flip the flag and
-/// replace the throw with the real call. Engine-backed suites stay disabled (reported as skipped) until then.
+/// The one construction gate. Enabled 2026-11-28: `ArborEngine.live(supportDirectory:)` landed in cb0b006.
 enum SecurityRuntime {
-    static let engineAvailable = false
+    static let engineAvailable = true
     static func engine(supportDirectory: URL) throws -> ArborEngine {
-        throw SecError.engineNotLanded
+        ArborEngine.live(supportDirectory: supportDirectory)
+    }
+}
+
+/// Every fixture lives under the write jail's private root (Astra's write_jail.py exports it; scripts/check.sh
+/// runs suites inside the jail). Foundation's temporaryDirectory ignores TMPDIR under sandbox-exec, so it is
+/// never used. Missing => fail, never fall back to a broader folder.
+enum TestTempRoot {
+    static func url() throws -> URL {
+        guard let path = ProcessInfo.processInfo.environment["ARBOR_TEST_TEMP_ROOT"], !path.isEmpty else {
+            throw SecError.setup("ARBOR_TEST_TEMP_ROOT is not set: run through Tests/ArborCoreSafetyTests/write_jail.py (scripts/check.sh)")
+        }
+        guard let real = realPath(path) else { throw SecError.setup("ARBOR_TEST_TEMP_ROOT does not exist: \(path)") }
+        return URL(fileURLWithPath: real, isDirectory: true)
     }
 }
 
@@ -54,7 +66,7 @@ final class SecFixture: @unchecked Sendable {
     var cleanup: [() -> Void] = []
 
     init(_ label: String = "fx") throws {
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ArborSec-\(label)-\(UUID().uuidString)")
+        let tmp = try TestTempRoot.url().appendingPathComponent("ArborSec-\(label)-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         guard let real = realPath(tmp.path) else { throw SecError.setup("realpath \(tmp.path)") }
         base = URL(fileURLWithPath: real, isDirectory: true)
@@ -355,8 +367,11 @@ enum Child {
                     env extra: [String: String] = [:]) throws -> ChildOutcome {
         guard let exe = executable else { throw SecError.noExecutable }
         let logURL = URL(fileURLWithPath: arg).appendingPathComponent("child-\(entry)-\(UUID().uuidString).log")
-        FileManager.default.createFile(atPath: logURL.path, contents: nil)
-        let log = try FileHandle(forWritingTo: logURL)
+        // open(2), not FileManager.createFile: createFile stages through the system temp folder, which the
+        // write jail denies, and then fails silently.
+        let logFD = open(logURL.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
+        guard logFD >= 0 else { throw SecError.setup("cannot create child log \(logURL.path): errno \(errno)") }
+        let log = FileHandle(fileDescriptor: logFD, closeOnDealloc: true)
         defer { try? log.close() }
         let p = Process()
         p.executableURL = exe

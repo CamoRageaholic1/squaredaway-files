@@ -74,22 +74,35 @@ struct EngineAttackTests {
     }
 
     // SEC-007: an intermediate directory of the source is swapped for a symlink to outside after planning.
-    @Test(arguments: ["addTag", "rename", "move"])
+    // Rules only plan a root's top-level items, so the nested source goes through the manual planner.
+    @Test(arguments: ["addTag", "rename", "move", "trash"])
     func intermediateDirectorySwappedForSymlink(kind: String) async throws {
         let f = try SecFixture("midswap"); let e = try await f.live()
-        try f.file("sub/a.pdf", "inside")
+        let inside = try f.file("sub/a.pdf", "inside")
         try f.dir("dest")
         let decoy = try f.file("a.pdf", "outside", in: f.outside)
-        let action: RuleAction = kind == "addTag" ? .addTag("ArborSecTag") : kind == "rename" ? .rename(template: "b.pdf") : .move(toFolder: "dest")
-        let preview = try await f.plan(e, action, [.extensionIn(["pdf"])])
-        #expect(!preview.items.isEmpty)
+        let op: PlanItem.Op
+        switch kind {
+        case "addTag": op = .addTag(url: inside, tag: "ArborSecTag")
+        case "rename": op = .rename(from: inside, to: f.root.appendingPathComponent("sub/b.pdf"))
+        case "move": op = .move(from: inside, to: f.root.appendingPathComponent("dest/a.pdf"))
+        default: op = .trash(url: inside)
+        }
+        let preview = try await e.planner.plan(manual: [op], roots: [f.root])
+        #expect(preview.items.count == 1)
+        #expect(preview.items.allSatisfy { !$0.isBlocked }, "the honest version of this change was blocked: \(preview.items.map(\.issues))")
         try f.fm.moveItem(at: f.root.appendingPathComponent("sub"), to: f.root.appendingPathComponent("sub-real"))
         try f.fm.createSymbolicLink(at: f.root.appendingPathComponent("sub"), withDestinationURL: f.outside)
-        _ = try await e.applier.apply(preview, progress: { _ in })
-        #expect(f.content(decoy) == "outside", "a file outside the root was moved through a swapped parent")
-        #expect(!tags(decoy).contains("ArborSecTag"))
+        let run = try? await e.applier.apply(preview, progress: { _ in })
+        #expect(f.content(decoy) == "outside", "a file outside the root was moved, renamed or trashed through a swapped parent")
+        #expect(!tags(decoy).contains("ArborSecTag"), "a file outside the root was tagged through a swapped parent")
         #expect(!f.exists(f.outside.appendingPathComponent("b.pdf")))
         #expect(!f.exists(f.root.appendingPathComponent("dest/a.pdf")) || f.content(f.root.appendingPathComponent("dest/a.pdf")) == "inside")
+        #expect(f.content(f.root.appendingPathComponent("sub-real/a.pdf")) == "inside", "the real file changed although its path was swapped away")
+        if let run, run.entries.contains(where: { $0.outcome == .done }) {
+            Issue.record("\(kind): the step ran (\(run.entries.map(\.outcome))) although the source's parent was replaced after the preview")
+            _ = try? await e.undoer.undo(run)   // keeps the user's Trash clean if a trash went through
+        }
     }
 
     // SEC-007: the granted root itself is swapped for a symlink to outside after it was granted.

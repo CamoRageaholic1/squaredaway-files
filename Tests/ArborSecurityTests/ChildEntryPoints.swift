@@ -87,25 +87,35 @@ struct ChildEntryPoints {
     func childScanPlan() async throws {
         let f = self.f
         let e = try await f.relaunch()
+        // A thrown error is an acceptable answer to a hostile tree. Only a crash, a hang or a negative total is not.
         childMark("scan-start")
-        _ = try await e.scanner.children(of: f.root)
-        if let s = try await finalSummary(e, f.root) {
-            #expect(s.totalSize >= 0, "summary size went negative: \(s.totalSize)")
-            #expect(s.itemCount >= 0)
-            print("summary totalSize=\(s.totalSize) itemCount=\(s.itemCount)")
-        }
+        do { _ = try await e.scanner.children(of: f.root) } catch { print("children refused: \(error)") }
+        do {
+            if let s = try await finalSummary(e, f.root) {
+                #expect(s.totalSize >= 0, "summary size went negative: \(s.totalSize)")
+                #expect(s.itemCount >= 0)
+                print("summary totalSize=\(s.totalSize) itemCount=\(s.itemCount)")
+            }
+        } catch { print("summary refused: \(error)") }
         let action: RuleAction = Env.string("ARBOR_SEC_ACTION") == "rename" ? .rename(template: "{name}-x") : .addTag("ArborSecTag")
-        _ = try await e.planner.plan(ruleSet: f.ruleSet(action, hostileConditionsFromEnv()), roots: [f.root])
+        do { _ = try await e.planner.plan(ruleSet: f.ruleSet(action, hostileConditionsFromEnv()), roots: [f.root]) }
+        catch { print("plan refused: \(error)") }
         childMark("scan-end")
     }
 
-    /// Plans with hostile numeric or pattern conditions chosen by the parent.
+    /// Plans with hostile numeric or pattern conditions chosen by the parent. Rejecting the rule is fine.
     @Test(.enabled(if: Env.child("childPlanConditions")))
     func childPlanConditions() async throws {
         let f = self.f
         let e = try await f.relaunch()
         childMark("plan-start")
-        _ = try await e.planner.plan(ruleSet: f.ruleSet(.addTag("t"), hostileConditionsFromEnv(), mode: .any), roots: [f.root])
+        do {
+            _ = try await e.planner.plan(ruleSet: f.ruleSet(.addTag("t"), hostileConditionsFromEnv(), mode: .any), roots: [f.root])
+            childMark("plan-accepted")
+        } catch {
+            childMark("plan-refused")
+            print("plan refused: \(error)")
+        }
         childMark("plan-end")
     }
 
