@@ -2,15 +2,15 @@ import Foundation
 import Testing
 @testable import ArborCore
 
-// The only construction gate: enable this and replace the throw when Opus lands live().
+// Live factory landed in cb0b006. Execute these tests only through the write-jail runner.
 enum SafetyRuntime {
-    static let engineAvailable = false
+    static let engineAvailable = true
     static func engine(supportDirectory: URL) throws -> ArborEngine {
-        throw FixtureError.engineNotLanded
+        ArborEngine.live(supportDirectory: supportDirectory)
     }
 }
 
-enum FixtureError: Error { case engineNotLanded, missingSummary }
+enum FixtureError: Error { case engineNotLanded, missingSummary, missingWriteJail }
 
 /// Each test owns an isolated tree. No fixture points at a user's existing files.
 final class SafetyFixture: @unchecked Sendable {
@@ -21,7 +21,13 @@ final class SafetyFixture: @unchecked Sendable {
     let fm = FileManager.default
 
     init() throws {
-        base = fm.temporaryDirectory.appendingPathComponent("ArborSafety-\(UUID().uuidString)").standardizedFileURL
+        // Foundation ignores TMPDIR under sandbox-exec on this Mac. Never broaden the jail to
+        // the entire user temp folder: select the runner's dedicated root explicitly.
+        guard let temp = ProcessInfo.processInfo.environment["ARBOR_TEST_TEMP_ROOT"] else {
+            throw FixtureError.missingWriteJail
+        }
+        base = URL(fileURLWithPath: temp, isDirectory: true).resolvingSymlinksInPath()
+            .appendingPathComponent("ArborSafety-\(UUID().uuidString)").standardizedFileURL
         root = base.appendingPathComponent("root")
         support = base.appendingPathComponent("support")
         outside = base.appendingPathComponent("outside")
@@ -63,7 +69,10 @@ final class SafetyFixture: @unchecked Sendable {
 
     func apply(_ engine: ArborEngine, _ items: [PlanItem],
                progress: @escaping @Sendable (ApplyProgress) -> Void = { _ in }) async throws -> OperationRun {
-        try await engine.applier.apply(Plan(roots: [root], items: items), progress: progress)
+        // Legitimate fixtures obtain authority from the manual planner. Never hand-build a successful plan.
+        // An adversarial caller-owned plan must bypass this helper and call applier.apply directly.
+        let preview = try await engine.planner.plan(manual: items.map(\.op), roots: [root])
+        return try await engine.applier.apply(preview, progress: progress)
     }
 
     func plan(_ engine: ArborEngine, _ action: RuleAction,

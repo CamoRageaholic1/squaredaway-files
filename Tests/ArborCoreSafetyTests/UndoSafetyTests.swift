@@ -7,13 +7,17 @@ struct UndoSafetyTests {
     @Test func undoRunsInReverseOrder() async throws {
         let f = try SafetyFixture(); let e = try await f.live()
         let a = try f.file("a", "chain")
-        let b = f.root.appendingPathComponent("b"); let c = f.root.appendingPathComponent("c")
-        let run = try await f.apply(e, [f.item(.move(from: a, to: b)), f.item(.move(from: b, to: c))])
+        let b = f.root.appendingPathComponent("b")
+        // Both operations refer to a source present at preview time. Undo must rename it back
+        // before removing the tag at the original path; a fabricated future-source chain is invalid now.
+        let run = try await f.apply(e, [f.item(.addTag(url: a, tag: "ArborReverseOrder")), f.item(.rename(from: a, to: b))])
         #expect(run.entries.filter { $0.outcome == .done }.count == 2)
-        #expect(try f.content(c) == "chain")
+        #expect(try f.content(b) == "chain")
         let report = try await e.undoer.undo(run)
         #expect(report.restored == 2); #expect(report.skipped.isEmpty)
-        #expect(try f.content(a) == "chain"); #expect(!f.exists(b)); #expect(!f.exists(c))
+        #expect(try f.content(a) == "chain"); #expect(!f.exists(b))
+        let node = try #require(try await e.scanner.children(of: f.root).first { $0.url == a })
+        #expect(!node.tags.contains("ArborReverseOrder"))
     }
 
     @Test func partialFailureDoesNotStopRemainingItems() async throws {

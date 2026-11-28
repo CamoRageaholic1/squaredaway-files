@@ -1,12 +1,12 @@
-# Arbor safety audit — Astra
+# SquaredAway Files safety audit — Astra
 
 ## Current verdict
 
-**NOT CLEARED. Phase 1 tests are written. Path-guard and package-summary defects are reproduced; the full engine audit is awaiting the implementation.**
+**NOT CLEARED. AS-001/002 and AS-007 are fixed; AS-003/004/005/006 also verify fixed in Sonnet's current app source; AS-008 remains High. The live factory is enabled; independent jailed execution and mutation-source review are in progress.**
 
-At the 2026-11-27 23:23 source check, Opus's path, protection, item-metadata, ignore-list and error helpers had appeared; `FileSystemScanner.swift` followed at the next check. The live engine factory, planner, applier and undoer had not landed, and the status board had not announced the engine. The helpers and scanner are tested directly without enabling the live-engine gate. No implementation defect is claimed from a skipped test.
+The live factory landed in cb0b006; `SafetyRuntime.engineAvailable` is now true. Test execution uses `scripts/check.sh` and the fail-closed `write_jail.py` wrapper. Compilation is outside the jail; each test binary and its descendants may write only its dedicated temp root, `.build`, the user's Trash, and `/dev`. The wrapper's owned canaries verify denied outside write, source rename and symlink escape before any test runs. Foundation ignores TMPDIR under this sandbox on this Mac, so fixtures must use `ARBOR_TEST_TEMP_ROOT` explicitly.
 
-The suite uses Swift Testing and the team runner. `TestSupport.swift` is the only engine-construction gate. While `SafetyRuntime.engineAvailable` is false, all engine suites are explicitly skipped. There are no passing engine stubs. Change the gate to true and the factory to `try ArborEngine.live(supportDirectory: supportDirectory)` once Opus lands that factory (adjust `try` to the actual signature).
+The validation history below predates the live factory unless explicitly dated otherwise. Skipped tests are not passes. New work stays uncommitted for Friday.
 
 ## Validation evidence
 
@@ -20,23 +20,20 @@ The suite uses Swift Testing and the team runner. `TestSupport.swift` is the onl
 - Swift's module cache is outside the sandbox. The initial sandboxed compile failed with `Operation not permitted`; the approved outside-sandbox invocation compiled successfully.
 - No engine sources, API signatures, build scripts, dependency manifests, or UI files were changed by Astra.
 
-Run the entire suite with a hard process-group deadline (180 seconds, including compile):
+Run the complete release/build/test/audit gate:
 
 ```sh
-python3 /Users/dosisek/Projects/arbor/Tests/ArborCoreSafetyTests/run_bounded.py
+/Users/dosisek/Projects/arbor/scripts/check.sh
 ```
 
-Or use the team runner directly (no overall timeout):
-
-```sh
-/Users/dosisek/Projects/arbor/scripts/test.sh /Users/dosisek/Projects/arbor/Tests/ArborCoreSafetyTests
-```
-
-Run outside a sandbox that denies the Swift compiler cache. The hard-deadline wrapper is recommended once the engine gate opens: a broken symlink traversal or cancellation implementation must not hang the reviewer. The catastrophic-regex case has its own five-second subprocess deadline. The crash case exits its child abruptly with `_exit(86)` immediately after the first completed-item callback.
+`--self-test` validates the gate's parsers on synthetic data; `--preflight` checks only tracked-file hygiene and review findings. Neither is release evidence. Default execution records bounded subprocess logs under `.build/local/check`. The app-model runner also uses the write jail. Do not directly execute an unjailed test binary. `run_bounded.py` refuses the team runner until Opus installs the proposed `scripts/test.sh` jail hook (see CHANGES.md). Compile outside an agent sandbox that denies Swift's cache; this does not authorize running test binaries without the write jail.
 
 ## Confirmed findings
 
 ### AS-001 — High: lexical dot-dot normalization changes symlink path meaning before protection checks
+
+**Status:** FIXED — independently reverified after 105f640 (rewritten history) on 2026-11-27.
+
 
 **Reproduced against:** `Sources/ArborCore/Paths.swift:65` and `Paths.swift:17`; affected guard entry points at `Sources/ArborCore/ProtectedPaths.swift:41` and `ProtectedPaths.swift:47`.
 
@@ -50,6 +47,9 @@ Run outside a sandbox that denies the Swift compiler cache. The hard-deadline wr
 
 ### AS-002 — Medium: package summaries count sparse holes as on-disk bytes and descend into packages
 
+**Status:** FIXED — independently reverified after 59fda3d under Friday's approved metadata-accounting contract.
+
+
 **Evidence:** `Sources/ArborCore/FileSystemScanner.swift:102` enters package directories without `FTS_SKIP`; `FileSystemScanner.swift:110` adds `st_size` for every enclosed regular file. Setting `packageDepth` suppresses item counts, but does not prevent traversal. This contradicts the no-descent contract (`API.swift:64`, contract invariant 6), and logical `st_size` is not allocated disk usage.
 
 **Failing test:** `ScannerPrimitiveSafetyTests.packageSizeUsesAllocatedSpaceForSparsePayload`. A fixture package contains a sparse file with logical size 16,777,216 bytes and confirmed allocation below that size. The summary reports exactly 16,777,216 bytes, counting holes as allocated storage. All four package-lookalike listing cases pass: they appear as one package and cannot be expanded through `children(of:)`. That UI behavior does not establish that summarization avoids interior traversal.
@@ -58,7 +58,7 @@ Run outside a sandbox that denies the Swift compiler cache. The hard-deadline wr
 
 **Suggested fix / decision for Friday and Opus:** Preserve the no-descent promise in the walker using an atomic package-size source and `FTS_SKIP`, or explicitly resolve the contract's aggregate-size/no-enumeration tension before changing that promise. If interior metadata aggregation is approved, use allocated-size semantics for package disk usage and keep symlink, placeholder, cancellation and error behavior explicit. Do not silently redefine on-disk size as logical file length.
 
-## Ranked review risks — not confirmed engine findings
+## Historical API review risks — proposals now approved
 
 ### P0 review priority: path-only previews and logs cannot identify replacement files by themselves
 
@@ -151,13 +151,23 @@ No release user-file rename/move/Trash/delete call bypassing the engine was foun
 
 ### AS-003 — High: Apply remains enabled for stale previews
 
+**Status:** FIXED — source-identity freshness regression now PASS in the jailed nine-test AppModel run; Sonnet working tree, AppModel SHA-256 prefix b9a543cf9d84b3d6.
+
+
 **Evidence:** `PlanSheet.swift:91` disables Apply only when the sheet is not on screen or the applicable count is zero. `AppModel.swift:294` checks visibility/phase/count, then passes the captured plan straight to `applier.apply:299`. `TreeController.swift:95` refreshes tree generations but does not invalidate `planSession`; no file-change observation or source-version comparison is connected to the preview. A stale selected `FileNode` is also used for manual planning.
 
 **Reproduction:** Preview a rename/Trash operation, then replace its source or occupy its destination using another process while the sheet remains open. The app still offers Apply with the original counts and no stale warning. Current mock prevents real-file changes; whether live apply refuses the new object depends on the outstanding P0 API proposals.
 
 **Fix for sonnet:** Bind the visible preview to engine-issued source revisions/grants. Mark it stale and disable Apply when known tree/grant/scope changes occur; offer a fresh preview rather than silently updating operations under an already approved sheet. Require authoritative engine revalidation at apply regardless of UI observation. Test source replacement, newly occupied destination, root removal and changed selected scope.
 
+**Latest retest (2026-11-28):** Sonnet's in-progress patch disables Apply while stale/revalidating and adds foreground revalidation, but `PlanSession.signature` compares only operation and issues, omitting `expectedSource`. New `AppModelSafetyTests.replacementAtSamePathMakesRevalidatedPreviewStale` returns a fresh plan with identical paths/issues and a different inode; the preview remains non-stale and Apply reaches the probe engine (two failed assertions). Compare source snapshots as well as the visible operation set. Engine source-identity rechecks remain a separate last line of defense; this finding concerns the requested UI freshness behavior.
+
+**Subsequent verification:** Sonnet added `expectedSource` to the signature. All nine probes now pass, including same-path replacement, apply/undo shutdown, request overlap and exact-run undo. The app blocks stale or pending previews; it revalidates on foreground activation and invalidates known scope changes. This is not continuous observation of every external write; authoritative engine checks still guard changes made between UI observations. Rendered AppKit behavior remains outside this harness.
+
 ### AS-004 — High: pending async UI requests can replace a working undo session or overlap sheets
+
+**Status:** FIXED — independent jailed AppModel regression PASS, 2026-11-28; Sonnet working tree (AppModel SHA-256 prefix c94cf3af9bba4bbb). S7 implementation committed in a763c8c.
+
 
 **Evidence:** `AppModel.isBusy:97` excludes `isPlanning` and pending last-run/manual requests. `requestUndoLastRun:330` checks busy **before** launching a Task; each task awaits `lastRun` then unconditionally assigns `undoSession:338`. `confirmUndo:351` only checks the current session phase. `present:285` checks only `planSession`, not undo/editor or a request generation. Manual entry points likewise do not reserve pending state before awaiting.
 
@@ -167,6 +177,9 @@ No release user-file rename/move/Trash/delete call bypassing the engine was foun
 
 ### AS-005 — High: quitting releases access and terminates without waiting for active mutation work
 
+**Status:** FIXED — independent jailed AppModel regression PASS, 2026-11-28; Sonnet working tree (AppModel SHA-256 prefix c94cf3af9bba4bbb). S7 implementation committed in a763c8c.
+
+
 **Evidence:** `AppModel.shutdown:114` calls `applyTask?.cancel()` then immediately `roots.stopAccessingAll()`, without awaiting `applyTask.value`. Undo tasks at :354 are not retained at all. `ArborApp.applicationShouldTerminate:43` approves termination as soon as that shutdown returns.
 
 **Impact:** Cancel is cooperative. A live copy, Trash move, journal checkpoint or undo can still be running when scoped access is revoked and the process exits. This converts an ordinary user Quit into an avoidable recovery/crash boundary, and makes the UI cancellation claim stronger than its actual coordination.
@@ -174,6 +187,9 @@ No release user-file rename/move/Trash/delete call bypassing the engine was foun
 **Fix for sonnet:** Retain both mutation tasks; request cancellation, await their safe completion/checkpoint, then stop scoped access and approve termination. Keep the app alive with a stopping state while the engine reaches a safe boundary; if forced quit is offered, disclose that recovery is required. Do not invent a timeout that implies cancellation finished.
 
 ### AS-006 — Medium: “Undo This Run” resolves a different run by recency
+
+**Status:** FIXED — independent jailed AppModel regression PASS, 2026-11-28; Sonnet working tree (AppModel SHA-256 prefix c94cf3af9bba4bbb). S7 implementation committed in a763c8c.
+
 
 **Evidence:** `PlanSheet.swift:196` displays Undo This Run for `run`, but passes no run identity. `AppModel.undoFromResult:346` closes that result and calls `requestUndoLastRun`, which reloads whichever run is now most recent.
 
@@ -183,8 +199,41 @@ No release user-file rename/move/Trash/delete call bypassing the engine was foun
 
 ### AS-007 — High before live integration: manual previews use a second, weaker path policy
 
+**Status:** FIXED — source verified in 00b3c97; ManualPlanBuilder removed and all three manual actions route through planner.plan(manual:roots:).
+
+
 **Evidence:** `ManualPlanBuilder.swift:64` checks grants with lexical `standardizedFileURL` and `hasPrefix`; :50 checks collisions/protection without canonical parent identity; rename never runs the destination grant check used by move. :32 skips placeholder checking for Trash. `AppModel.swift:258` creates this app builder instead of using `engine.planner`.
 
 **Impact:** A folder replaced by a symlink can produce an apparently safe manual move preview whose destination resolves outside the grant. Fixing core `ProtectedPaths` does not fix this separately compiled app `ProtectedPaths` helper in `Mocks/MockEngine.swift:339`. The visible preview exists, but its blockers can disagree with the rule planner and the eventual live applier. No current real-file mutation is claimed.
 
 **Fix for sonnet/Friday:** Accept the existing manual-planning API proposal; route rename/drop/Trash through it, preserve fresh identity evidence, and retire app-owned safety decisions. Until then keep real manual mutations disabled or require live apply to reject unissued plans. Explicitly decide the placeholder Trash policy instead of bypassing the common blocker implicitly.
+
+### AS-008 — High: apply keeps acting on a root revoked during the run
+
+**Status:** OPEN — reproduced in the jailed live suite, 2026-11-28, against PlanApplier from 19745c8.
+
+**Owner:** opus. **Where:** `Sources/ArborCore/PlanApplier.swift:36` constructs `SafetyGate(grantedRoots: await grantedRoots())` once, outside the operation loop; `:46` passes that stale gate to every step. `Sources/ArborCore/OperationUndoer.swift:35` uses the same once-per-run pattern (source observation; concurrent undo revocation not yet reproduced).
+
+**Regression:** `PlanAuthoritySafetyTests.removingRootDuringRunPreventsTheNextMutation`. An engine-issued preview renames two files inside its unique jailed fixture. The progress callback pauses after the first rename; the test awaits `roots.removeRoot` before releasing the second step. The second entry is **done**, the original second source is gone, and its destination exists. Three safety assertions fail. No real folder is used. The latch is bounded to avoid a hung engine stranding the suite.
+
+**Impact:** Explicit revocation does not take effect for subsequent changes in an already-running batch, contrary to the approved API requirement that current grants be checked immediately before each operation. The snapshot also survives the awaits for durable journal writes. This is an authorization failure; this reproduction establishes an unexpected rename, not permanent data loss.
+
+**Suggested fix:** Fetch current grants within each operation boundary and fail closed if the source or destination is no longer granted. Apply equivalent checks to every undo entry and created-folder cleanup. If a revoke can race between the final check and mutation, coordinate grant revocation with active mutation ownership or otherwise define a linearizable boundary. Do not rely on the UI to prevent callers from revoking a grant. Keep the regression red until the engine changes.
+
+## A4 jailed verification and A5 live evidence — 2026-11-28
+
+- `scripts/check.sh --self-test`: PASS. macOS write-jail canaries: PASS. Nested sandbox installation under the agent sandbox fails with EPERM and the wrapper refuses to execute tests; approved outside-agent execution installs the test jail successfully.
+- Release builds and debug/network binary tripwires PASS in the observed full runs. Concurrent edits make these mixed runs ineligible as final release evidence; the fingerprint gate catches that.
+- Live safety declarations: **78 total, 73 passed, 1 failed (AS-008), 4 skipped**. Two skips are subprocess entry points exercised by parent tests; two are real cross-volume tests with no second device configured. The latter remain a coverage blocker. All prior ordinary live scenarios pass after correcting fixture URL comparisons to compare canonical paths instead of trailing-slash-sensitive URL values.
+- Actual AppModel: **7 tests, 3 pass, 4 fail** (AS-004/005/006, five assertions), executed inside the jail.
+- Core and security suites were compiled and attempted inside the jail. Their temp helpers still selected Foundation's normal temp directory, which macOS correctly refused. Their owners must adopt `ARBOR_TEST_TEMP_ROOT`; the security live gate was still off in this snapshot. These failures are not engine defects and do not justify allowing the entire user temp folder.
+- Source review confirms Mythos's existing SEC-007 path-based Trash/tag window, SEC-020 missing fullfsync, SEC-021 recovery/liveness and SEC-025 undo-journal window; these are cross-referenced rather than duplicated. AS-008 is independently added above.
+- Work remains UNCOMMITTED for Friday. Mythos reviews the jail; Opus owns the proposed team-runner hook.
+
+### Subsequent A4/A5 observations
+
+The final full run picked up Mythos's newly enabled live suite and explicit temp helper. It reported 90 declarations and 24 issues, including a five-minute deep-tree limit and missing child-log artifacts; the overall suite returned after 396.8 seconds but wrapper cleanup then stalled. Only the verified check-owned process group was terminated. The owned leftover fixture is `/private/tmp/SquaredAway-write-jail-g01oi0yx`; do not remove arbitrary temp roots. Mythos received the log path. The wrapper now bounds cleanup at 15 seconds; check bounds each test process group at 900 seconds. Those changes passed the parser and kernel-canary self-tests; no broad rerun is claimed.
+
+A subsequent targeted jailed AppModel run has **9 declarations: 8 pass, 1 fails**. Both apply-shutdown and undo-shutdown now retain access until the controlled work completes; overlapping request and exact-result undo regressions pass. AS-004/005/006 are closed against the inspected working tree, and the new same-path source-replacement case keeps AS-003 open.
+
+Final targeted app retest: **9/9 PASS** after the snapshot-signature fix. AS-003 is now verified fixed against the working tree; AS-004/005/006 map to a763c8c. The full release gate remains blocked by AS-008 and the independently maintained security findings and coverage gaps.

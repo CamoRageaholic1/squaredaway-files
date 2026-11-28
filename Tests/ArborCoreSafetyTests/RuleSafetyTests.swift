@@ -82,7 +82,7 @@ struct RuleSafetyTests {
         let run = try await e.applier.apply(preview, progress: { _ in })
         let entry = try #require(run.entries.first { $0.outcome == .done })
         let dest = URL(fileURLWithPath: try #require(entry.toPath))
-        #expect(dest.deletingLastPathComponent().standardizedFileURL == f.root.standardizedFileURL)
+        #expect(dest.deletingLastPathComponent().resolvingSymlinksInPath().path == f.root.resolvingSymlinksInPath().path)
         #expect(try f.content(dest) == "unique bytes")
         let report = try await e.undoer.undo(run)
         #expect(report.restored == 1); #expect(try f.content(source) == "unique bytes")
@@ -177,7 +177,7 @@ struct RuleSafetyTests {
     @Test func everyBlockingIssueBlocksManualPlanItems() {
         let url = URL(fileURLWithPath: "/not-accessed")
         let blockers: [PlanItem.Issue] = [.destinationExists(url), .destinationInsideSource, .outsideGrantedRoot,
-                                        .protectedPath, .iCloudNotDownloaded, .sourceMissing]
+                                        .protectedPath, .iCloudNotDownloaded, .sourceMissing, .sourceChanged, .invalidPlan]
         for issue in blockers {
             #expect(PlanItem(ruleID: UUID(), ruleName: "test", op: .trash(url: url), issues: [issue]).isBlocked)
         }

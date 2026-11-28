@@ -81,6 +81,17 @@ import Testing
         #expect(Date().timeIntervalSince(cancelled) < 2)
     }
 
+    @Test(arguments: ["Backups.backupdb", ".Backups.backupdb", "MobileBackups", ".MobileBackups",
+                       "2026-11-27-231500.backup", "2026-11-27-231500.inprogress", "2026-11-27-231500.previous"])
+    func timeMachineBookkeepingIsNotScanned(name: String) async throws {
+        let f = try SafetyFixture(); let scanner = FileSystemScanner()
+        _ = try f.file(name + "/hidden-payload", "ignored")
+        _ = try f.file("ordinary", "x")
+        #expect(try await scanner.children(of: f.root).map(\.name) == ["ordinary"])
+        let summary = try await summarize(scanner, f.root)
+        #expect(summary.itemCount == 1); #expect(summary.totalSize == 1)
+    }
+
     private func summarize(_ scanner: FileSystemScanner, _ url: URL) async throws -> FolderSummary {
         var result: FolderSummary?
         for try await summary in scanner.summarize(url) { result = summary }

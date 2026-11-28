@@ -45,7 +45,8 @@ struct CrashSafetyTests {
             PlanItem(ruleID: UUID(), ruleName: "Crash probe",
                 op: .move(from: root.appendingPathComponent($0), to: root.appendingPathComponent($0 + "-moved")))
         }
-        _ = try await e.applier.apply(Plan(roots: [root], items: items)) { progress in
+        let preview = try await e.planner.plan(manual: items.map(\.op), roots: [root])
+        _ = try await e.applier.apply(preview) { progress in
             if progress.completed == 1 { _exit(86) } // No defers, shutdown, or final-log write.
         }
         Issue.record("Crash probe did not receive a completed-item progress callback")

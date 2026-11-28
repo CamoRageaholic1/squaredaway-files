@@ -86,8 +86,12 @@ struct MutationSafetyTests {
     @Test func explicitBlockingIssueIsHonored() async throws {
         let f = try SafetyFixture(); let e = try await f.live()
         let source = try f.file("a")
-        let target = f.root.appendingPathComponent("b")
-        let run = try await f.apply(e, [f.item(.move(from: source, to: target), issues: [.outsideGrantedRoot])])
+        let target = try f.file("b", "occupied")
+        let preview = try await e.planner.plan(manual: [.move(from: source, to: target)], roots: [f.root])
+        #expect(preview.items.first?.isBlocked == true)
+        // Even if the obstacle disappears, a preview the user saw as blocked cannot become executable.
+        try f.fm.moveItem(at: target, to: f.root.appendingPathComponent("occupant-moved-away"))
+        let run = try await e.applier.apply(preview, progress: { _ in })
         #expect(run.entries.count == 1)
         #expect(run.entries.first?.outcome == .skipped)
         #expect(f.exists(source)); #expect(!f.exists(target))

@@ -30,8 +30,11 @@ struct MetadataSafetyTests {
         let tagKey = "com.apple.metadata:_kMDItemUserTags"
         let tagData = try PropertyListSerialization.data(fromPropertyList: ["ArborSafety\n6"], format: .binary, options: 0)
         let custom = Data([0, 1, 2, 255, 100])
+        let commentKey = "com.apple.metadata:kMDItemFinderComment"
+        let comment = try PropertyListSerialization.data(fromPropertyList: "Arbor safety Finder comment", format: .binary, options: 0)
         try writeAttribute(source, tagKey, tagData)
         try writeAttribute(source, "com.arbor.safety-test", custom)
+        try writeAttribute(source, commentKey, comment)
         let nodes = try await e.scanner.children(of: f.root)
         let node = try #require(nodes.first { $0.name == "tagged" })
         #expect(node.tags.contains("ArborSafety"))
@@ -40,9 +43,11 @@ struct MetadataSafetyTests {
         let run = try await e.applier.apply(preview, progress: { _ in })
         #expect(try readAttribute(destination, tagKey) == tagData)
         #expect(try readAttribute(destination, "com.arbor.safety-test") == custom)
+        #expect(try readAttribute(destination, commentKey) == comment)
         _ = try await e.undoer.undo(run)
         #expect(try readAttribute(source, tagKey) == tagData)
         #expect(try readAttribute(source, "com.arbor.safety-test") == custom)
+        #expect(try readAttribute(source, commentKey) == comment)
     }
 
     @Test func undoAddingExistingTagMustNotRemoveIt() async throws {

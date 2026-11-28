@@ -11,6 +11,8 @@ import subprocess
 import sys
 
 repo = Path(__file__).resolve().parents[2]
+if "write_jail.py" not in (repo / "scripts/test.sh").read_text():
+    sys.exit("Refusing unjailed tests: use scripts/check.sh until the test.sh write-jail hook lands.")
 command = [str(repo / "scripts/test.sh"), str(repo / "Tests/ArborCoreSafetyTests")]
 if len(sys.argv) > 1:
     command += ["--", *sys.argv[1:]]

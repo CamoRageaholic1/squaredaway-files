@@ -1,0 +1,237 @@
+#if ARBOR_APP_SAFETY
+import AppKit
+import ArborCore
+import Foundation
+import Testing
+
+// Compiles the REAL AppModel.swift against a controllable engine and inert view collaborators.
+// It deliberately does not test AppKit rendering, responder routing, or the live filesystem engine.
+enum AppInfo { static let name = "Arbor model safety probe" }
+enum TreeSort: String { case name, size, date }
+@MainActor final class TreeController {
+    var autoSummarize = false
+    var onSelect: ((FileNode?) -> Void)?
+    var onRename: ((FileNode, String) -> Void)?
+    var onDropMove: ((FileNode, URL) -> Void)?
+    var onTrash: ((FileNode) -> Void)?
+    var onError: ((String) -> Void)?
+    var onSortChange: ((TreeSort, Bool) -> Void)?
+    var onLoadingChange: ((Bool) -> Void)?
+    init(scanner: any TreeScanning) {}
+    func setSort(_ sort: TreeSort, ascending: Bool) {}
+    func setRoot(_ root: URL?) {}
+    func setHighlights(_ plan: Plan?) {}
+    func refresh() {}
+}
+struct RuleDraft {
+    var rule: Rule
+    static func blank() -> RuleDraft { RuleDraft(rule: Rule(name: "probe", conditions: [.isKind(.file)], action: .moveToTrash)) }
+}
+@MainActor enum EngineFactory {
+    static var service = ModelProbeEngine()
+    struct Made {
+        let engine: ArborEngine
+        let exists: @Sendable (URL) async -> Bool
+        let isMock = true
+    }
+    static func make() -> Made {
+        Made(engine: ArborEngine(scanner: service, planner: service, applier: service,
+            undoer: service, roots: service, ruleSets: service), exists: { _ in true })
+    }
+}
+
+actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoing, RootAccessing, RuleSetStoring {
+    var planWaiters: [CheckedContinuation<Plan, Error>] = []
+    var lookupWaiters: [CheckedContinuation<OperationRun?, Error>] = []
+    var undoWaiters: [CheckedContinuation<UndoReport, Error>] = []
+    var applyWaiters: [CheckedContinuation<OperationRun, Error>] = []
+    var applyCalls = 0
+    var undoCalls = 0
+    var stopped = false
+    static let root = URL(fileURLWithPath: "/ArborModelProbe") // never accessed on disk
+    static func plan() -> Plan {
+        Plan(roots: [root], items: [PlanItem(ruleID: UUID(), ruleName: "probe",
+            op: .rename(from: root.appendingPathComponent("a"), to: root.appendingPathComponent("b")))])
+    }
+    static func run(_ name: String = "probe") -> OperationRun {
+        OperationRun(ruleSetName: name, entries: [OperationEntry(kind: "rename", fromPath: root.path + "/a",
+            toPath: root.path + "/b", outcome: .done)])
+    }
+    func children(of: URL) async throws -> [FileNode] { [] }
+    nonisolated func summarize(_ folder: URL) -> AsyncThrowingStream<FolderSummary, Error> { AsyncThrowingStream { $0.finish() } }
+    func plan(ruleSet: RuleSet, roots: [URL]) async throws -> Plan { try await withCheckedThrowingContinuation { planWaiters.append($0) } }
+    func plan(manual: [PlanItem.Op], roots: [URL]) async throws -> Plan { try await withCheckedThrowingContinuation { planWaiters.append($0) } }
+    func apply(_ plan: Plan, progress: @escaping @Sendable (ApplyProgress) -> Void) async throws -> OperationRun {
+        applyCalls += 1
+        return try await withCheckedThrowingContinuation { applyWaiters.append($0) }
+    }
+    func lastRun() async throws -> OperationRun? { try await withCheckedThrowingContinuation { lookupWaiters.append($0) } }
+    func recentRuns(limit: Int) async throws -> [OperationRun] { [] }
+    func undo(_ run: OperationRun) async throws -> UndoReport {
+        undoCalls += 1
+        return try await withCheckedThrowingContinuation { undoWaiters.append($0) }
+    }
+    func releaseLookup(_ run: OperationRun) { if !lookupWaiters.isEmpty { lookupWaiters.removeFirst().resume(returning: run) } }
+    func releasePlan(_ plan: Plan = ModelProbeEngine.plan()) { if !planWaiters.isEmpty { planWaiters.removeFirst().resume(returning: plan) } }
+    func drain() {
+        planWaiters.forEach { $0.resume(returning: Self.plan()) }; planWaiters = []
+        lookupWaiters.forEach { $0.resume(returning: nil) }; lookupWaiters = []
+        undoWaiters.forEach { $0.resume(returning: UndoReport(restored: 1, skipped: [])) }; undoWaiters = []
+        applyWaiters.forEach { $0.resume(returning: Self.run()) }; applyWaiters = []
+    }
+    func addRoot(_ url: URL) async throws {}
+    func removeRoot(_ url: URL) async throws {}
+    func restoreRoots() async throws -> [URL] { [] }
+    func stopAccessingAll() async { stopped = true }
+    func loadAll() async throws -> [RuleSet] { [] }
+    func save(_ ruleSet: RuleSet) async throws {}
+    func delete(_ ruleSet: RuleSet) async throws {}
+    func export(_ ruleSet: RuleSet, to: URL) async throws {}
+    func importRuleSet(from: URL) async throws -> RuleSet { RuleSet(name: "probe", rules: []) }
+}
+
+@MainActor @Suite(.serialized) struct AppModelSafetyTests {
+    private func fixture() -> (AppModel, ModelProbeEngine) {
+        let service = ModelProbeEngine()
+        EngineFactory.service = service
+        let model = AppModel()
+        model.roots = [ModelProbeEngine.root]
+        model.selectedRoot = ModelProbeEngine.root
+        return (model, service)
+    }
+    private func waitFor(_ predicate: () async -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(2)
+        while !(await predicate()) && Date() < deadline { try await Task.sleep(nanoseconds: 1_000_000) }
+        try #require(await predicate(), "model probe timed out waiting for a controlled suspension")
+    }
+    private func preview(_ model: AppModel) {
+        model.planSession = PlanSession(title: "Probe", scope: "fixture", plan: ModelProbeEngine.plan())
+    }
+
+    @Test func applyRequiresVisiblePreview() async throws {
+        let (model, service) = fixture(); preview(model)
+        model.apply()
+        try await Task.sleep(nanoseconds: 10_000_000)
+        #expect(await service.applyCalls == 0)
+    }
+
+    @Test func replacementAtSamePathMakesRevalidatedPreviewStale() async throws {
+        let (model, service) = fixture()
+        var original = ModelProbeEngine.plan()
+        original.items[0].expectedSource = FileSnapshot(device: 1, fileID: 11, size: 7,
+            modifiedNanoseconds: 1, changedNanoseconds: 1, kind: .file)
+        let op = original.items[0].op
+        model.planSession = PlanSession(title: "Probe", scope: "fixture", plan: original,
+            source: .manual(op, roots: [ModelProbeEngine.root]))
+        model.previewOnScreen = true
+        model.revalidatePreview()
+        try await waitFor { await service.planWaiters.count == 1 }
+        var replacement = original
+        replacement.items[0].expectedSource = FileSnapshot(device: 1, fileID: 22, size: 7,
+            modifiedNanoseconds: 1, changedNanoseconds: 2, kind: .file)
+        await service.releasePlan(replacement)
+        try await waitFor { model.pending == nil }
+        #expect(model.planSession?.isStale == true, "AS-003: different source identity at the same path is stale")
+        model.apply()
+        try await Task.sleep(nanoseconds: 10_000_000)
+        #expect(await service.applyCalls == 0)
+        await service.drain()
+    }
+
+    @Test func shutdownWaitsForUndoBeforeRevokingAccess() async throws {
+        let (model, service) = fixture()
+        model.undoSession = UndoSession(run: ModelProbeEngine.run())
+        model.confirmUndo()
+        try await waitFor { await service.undoCalls == 1 }
+        let shutdown = Task { await model.shutdown() }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        #expect(!(await service.stopped), "AS-005: access revoked while undo is suspended")
+        await service.drain()
+        await shutdown.value
+        #expect(await service.stopped)
+    }
+
+    @Test(arguments: ["rename", "move", "trash"])
+    func manualActionsAwaitEnginePreview(action: String) async throws {
+        let (model, service) = fixture()
+        let node = FileNode(id: ModelProbeEngine.root.appendingPathComponent("a"), name: "a", kind: .file)
+        switch action {
+        case "rename": model.requestRename(node, to: "b")
+        case "move": model.requestMove(node, into: ModelProbeEngine.root.appendingPathComponent("folder"))
+        default: model.requestTrash(node)
+        }
+        try await waitFor { await service.planWaiters.count == 1 }
+        #expect(model.planSession == nil)
+        #expect(await service.applyCalls == 0)
+        await service.releasePlan()
+        try await waitFor { model.planSession != nil }
+        #expect(model.planSession?.isPreview == true)
+        #expect(await service.applyCalls == 0)
+        await service.drain()
+    }
+
+    @Test func repeatedApplyStartsOnlyOneMutation() async throws {
+        let (model, service) = fixture(); preview(model); model.previewOnScreen = true
+        model.apply(); model.apply()
+        try await waitFor { await service.applyCalls > 0 }
+        #expect(await service.applyCalls == 1)
+        await service.drain()
+    }
+
+    @Test func delayedUndoLookupCannotResetWorkingSession() async throws {
+        let (model, service) = fixture()
+        model.requestUndoLastRun(); model.requestUndoLastRun()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let pending = await service.lookupWaiters.count
+        #expect(pending <= 1, "AS-004: repeated commands started multiple lastRun lookups")
+        await service.releaseLookup(ModelProbeEngine.run())
+        try await waitFor { model.undoSession != nil }
+        model.confirmUndo()
+        try await waitFor { await service.undoCalls == 1 }
+        if pending > 1 {
+            await service.releaseLookup(ModelProbeEngine.run())
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        if case .working = model.undoSession?.phase {} else { Issue.record("AS-004: late lookup replaced an in-flight undo confirmation") }
+        await service.drain()
+    }
+
+    @Test func pendingRulePreviewCannotOverlapUndoConfirmation() async throws {
+        let (model, service) = fixture()
+        let set = RuleSet(name: "Rules", rules: [RuleDraft.blank().rule])
+        model.ruleSets = [set]; model.activeRuleSetID = set.id
+        model.previewActiveRuleSet()
+        try await waitFor { await service.planWaiters.count == 1 }
+        model.requestUndoLastRun()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        await service.releaseLookup(ModelProbeEngine.run())
+        await service.releasePlan()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        #expect(!(model.planSession != nil && model.undoSession != nil), "AS-004: two conflicting sheets have active sessions")
+        await service.drain()
+    }
+
+    @Test func shutdownWaitsForMutationBeforeRevokingAccess() async throws {
+        let (model, service) = fixture(); preview(model); model.previewOnScreen = true
+        model.apply(); try await waitFor { await service.applyCalls == 1 }
+        let shutdown = Task { await model.shutdown() }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        #expect(!(await service.stopped), "AS-005: access revoked while apply is still suspended")
+        await service.drain()
+        await shutdown.value
+        #expect(await service.stopped)
+    }
+
+    @Test func resultUndoKeepsDisplayedRunIdentity() async throws {
+        let (model, service) = fixture(); preview(model)
+        let displayed = ModelProbeEngine.run("Displayed")
+        model.planSession?.phase = .finished(displayed)
+        model.undoFromResult()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        await service.releaseLookup(ModelProbeEngine.run("Unrelated newer run"))
+        try await waitFor { model.undoSession != nil }
+        #expect(model.undoSession?.run.id == displayed.id, "AS-006: result action selected a different run")
+        await service.drain()
+    }
+}
+#endif

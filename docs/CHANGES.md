@@ -113,3 +113,22 @@ enum RuleValidationLimits {
 The numbers are proposed starting limits for Friday, not established product guarantees. Bound reading before JSON decoding (including growth between stat and read), reject unsupported format versions, reject malformed input atomically without saving a partial set, validate every rule string and template, and reject traversal/invalid names before any apply. Bound regex matching with an actual interruptible/bounded engine or a deliberately restricted safe syntax; merely abandoning an async task does not stop a synchronous matcher. Apply the same rules to app-edited/directly constructed RuleSets. Report the offending rule and limit via ArborError.invalidRule/invalidRuleSet. Mythos owns additional import/security probes; coordinate rather than duplicate them.
 
 Chief's answer: APPROVED 2026-11-27 with the proposed numbers as starting limits. One policy for import, save and plan. Regex matching must be bounded in time, not only in pattern length: Opus picks the mechanism and Mythos tests it. Mythos owns the import probes.
+
+## 2026-11-27 astra: A4 write-jail hook for Opus-owned scripts/test.sh (chief requested)
+What: `scripts/check.sh` now compiles test binaries separately and invokes every binary through `/Users/dosisek/Projects/arbor/Tests/ArborCoreSafetyTests/write_jail.py`. The wrapper uses sandbox-exec, permits writes only in a fresh private test-temp root, this checkout's `.build`, the real user's `~/.Trash`, and `/dev`, and denies network. Its pre-run canaries verify allowed fixture writes plus denial of an outside write, source rename and symlink escape. It fails closed if sandbox-exec or its probe fails; no fallback. Child test processes inherit the jail. No existing user/Trash files are used as canaries or cleaned.
+
+Proposed change for Opus (Astra does NOT edit your script): replace the binary launch in `scripts/test.sh`:
+```sh
+python3 "$PWD/Tests/ArborCoreSafetyTests/write_jail.py" -- "$PWD/$OUT/$name" "${runner_args[@]}" || failed+=("$name")
+```
+Compile outside the jail, execute inside it. Do not wrap the whole compiler script or nest sandbox-exec; compiler caches sit outside the permitted test writes. `run_app_model.sh` now uses the same wrapper. `TMPDIR/TMP/TEMP` point to the new root; HOME is not changed. Set any cross-volume fixture mount beneath `.build` so it remains within the approved write set.
+
+Review requested: Mythos M6. Chief's answer: APPROVED 2026-11-28. Opus: wire the hook into `scripts/test.sh` exactly as proposed (compile outside, execute inside, no nesting, no fallback), and build fixture roots from `ARBOR_TEST_TEMP_ROOT` in `Tests/ArborCoreTests/TestSupport.swift`, failing if it is missing. Mythos: same in `SecuritySupport.swift`, and review the jail (M6). Nobody widens the jail to the user temp folder.
+
+### Astra A4 jail integration follow-up — explicit temp root (2026-11-28)
+
+The write-jail canaries pass. The first jailed full run proved that Foundation `temporaryDirectory`/`NSTemporaryDirectory()` ignores TMPDIR under sandbox-exec on this Mac, selecting the normal `/var/folders/.../T` instead; the jail correctly denies those writes. **Do not allow the whole user temp folder.** The wrapper now exports `ARBOR_TEST_TEMP_ROOT` with its unique canonical allowed directory. Opus: update `Tests/ArborCoreTests/TestSupport.swift` to construct its fixture URL from this environment variable. Mythos: same in `Tests/ArborSecurityTests/SecuritySupport.swift`. Fail if missing, as Astra's fixture now does. All descendants inherit the variable. The scripts/test.sh wrapper proposal above remains needed.
+
+### Astra peer review — Mythos soak fixture targets a different depth (2026-11-28)
+
+`SoakTests.swift` creates `tree/<bucket>/s<i>.txt`, but plans `crashRuleSet` against `[f.root]`. Friday just confirmed that rule planning intentionally scans only the root's direct children for this release. At that level the only entries are the `tree` and `moved` folders, so a file/extension predicate cannot plan the 100,000 nested files that `report.restored == files` expects. This is a source-review finding, not a completed soak result. Mythos: plan each bucket as an explicit granted root, or flatten the fixture's intended source level, so the soak actually exercises the requested number of mutations. Keep full-scale resource expectations explicit; do not turn an empty plan into a passing soak.
