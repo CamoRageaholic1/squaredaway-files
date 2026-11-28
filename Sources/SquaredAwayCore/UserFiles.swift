@@ -35,6 +35,10 @@ enum UserFiles {
     /// test can occupy both names and drive the Stranded branch (chief 10:55).
     nonisolated(unsafe) static var betweenCaseSteps: (() -> Void)?
 
+    /// TEST SEAM, never set by the app: called synchronously between creating a copy's file and reading its
+    /// identity, so a test can replace the name there (AC7).
+    nonisolated(unsafe) static var betweenFileCreateAndIdentity: (() -> Void)?
+
     /// What a folder may hold when it goes to the Trash, checked after the grants read, right before the call.
     enum Contents: Sendable {
         case anything
@@ -169,9 +173,14 @@ enum UserFiles {
         try proveTarget(folder, name, gate: gate)
         let fd = openat(folder.fd, name, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw Refused("The file for the copy could not be made in \(folder.realPath): \(FileOps.errnoText()).") }
-        close(fd)
-        guard let made = FileOps.identity(in: folder, name) else { throw Refused("The file for the copy disappeared.") }
-        return made
+        defer { close(fd) }
+        betweenFileCreateAndIdentity?()
+        // AC7: the identity of the file THIS call created, read from its own descriptor, never by name: whatever
+        // the name points at by now, what is journaled as the copy target is the engine's own file. The copy then
+        // reopens it by name and must find exactly this identity, or refuses.
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { throw Refused("The file for the copy could not be read.") }
+        return FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino), isDirectory: false, isSymlink: false)
     }
 
     /// Creates the folder `name` inside `folder` and returns it opened, with its identity.
