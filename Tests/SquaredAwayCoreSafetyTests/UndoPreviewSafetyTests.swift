@@ -218,14 +218,10 @@ struct UndoPreviewSafetyTests {
             #expect(contents == ["A"])
             await e.roots.stopAccessingAll(); return
         }
-        // AS-025 (Low, open): the preview blocks the tag step, undo restores it. Recorded as a known
-        // issue so the finding stays visible without failing the suite; when the engine is fixed this
-        // wrapper fails on purpose until it is removed.
-        var restored = -1
-        await withKnownIssue("AS-025: the preview does not follow undo's order for dependent steps") {
-            restored = try await previewThenUndo(f, e, run).1.restored
-        }
-        #expect(restored == 2)
+        // AS-025: before de02c94 the preview blocked the tag step and undo restored it.
+        let (preview, report) = try await previewThenUndo(f, e, run)
+        #expect(preview.blocked.isEmpty, "blocked: \(preview.blocked.values.sorted())")
+        #expect(report.restored == 2)
         #expect(try f.content(a) == "A")
         await e.roots.stopAccessingAll()
     }
@@ -251,11 +247,9 @@ struct UndoPreviewSafetyTests {
         let done = run.entries.filter { $0.outcome == .done }
         print("UNDO-PREVIEW-NOTE nested: \(done.count) of \(run.entries.count) steps done: \(run.entries.map { "\($0.kind) \($0.outcome)" }); blocked at plan: \(plan.items.map(\.isBlocked))")
         guard done.count == 2 else { await e.roots.stopAccessingAll(); return }
-        var restored = -1   // AS-025, known issue: see the test above
-        await withKnownIssue("AS-025: the preview does not follow undo's order for dependent steps") {
-            restored = try await previewThenUndo(f, e, run).1.restored
-        }
-        #expect(restored == 2)
+        let (preview, report) = try await previewThenUndo(f, e, run)   // AS-025, as in the test above
+        #expect(preview.blocked.isEmpty, "blocked: \(preview.blocked.values.sorted())")
+        #expect(report.restored == 2)
         #expect(try f.content(note) == "N")
         await e.roots.stopAccessingAll()
     }

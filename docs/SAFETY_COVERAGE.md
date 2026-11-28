@@ -7,7 +7,14 @@ Paths used below:
 - **M** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwaySecurityTests/` (Mythos owns these; read-only for Astra)
 - **C** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwayCoreTests/` (Opus/Sonnet)
 
-Fable, 2026-11-28 07:02 (newest; supersedes everything below where it differs):
+Fable, 2026-11-28 08:00 (newest; supersedes everything below where it differs):
+- **Undo preview (new engine call `undoPreview(for:)`, opus bfe4f63, 76c2a8d, de02c94; app side sonnet 1755c2b): covered by `S/UndoPreviewSafetyTests.swift`, 14 tests, all PASS.** Each takes a preview and then runs the real undo. Held: the blocked set equals what undo skips (clean run, original place re-occupied, item moved on by the user, replacement at the destination, folder removed, after a full undo, a needs-recovery step); the unblocked entries equal what undo restores; the preview answers from the stored run, not the caller's copy; asking for a preview changes neither the fixture tree nor the journal files (SQLite's `-shm` file excluded, a pure read may touch it); steps skipped at apply are not listed.
+- Steps that depend on each other (AS-025, Low, fixed de02c94): a tag plus a rename of the same file, and a tagged file inside a renamed folder, preview as undo acts (2 of 2); when the reversal a step depends on is blocked, the step stays blocked (2 guard tests). A rename chain is refused at planning, so it cannot arise.
+- **NOT covered here:** the undo confirmation as rendered in the app's windows (the app-model probes cover the model, not pixels); cross-volume and Trash runs in the preview (Opus's core test covers a trashed item; Mythos's fuzz test covers random dependent runs; neither is mine); a preview racing a concurrent change (the preview is advice for one moment, undo re-checks).
+- **No full `scripts/check.sh` run has covered the undo preview yet.** Both green runs predate it. The third run is ordered for after SEC-050 and AS-025 are verified.
+- Safety suite is 128 tests after these additions.
+
+Fable, 2026-11-28 07:02 (superseded where the paragraph above differs):
 - **Second full green of the release gate (confirming run):** `scripts/check.sh` with the soak, started at 372c851 on a quiet tree (only docs changed during it), 07:02: all 21 checks PASS. Core 118/118, safety 110/110, security 126/126, app-model 14/14, smoke passed. It is the first full check covering opus 19e9e17 (autorelease) and b216644 (cancel tail in one transaction), sonnet 5dd7ec7 (AS-024) and 19b4181, and my harness changes bf25b08.
 - Soak in that run: every cycle restored 100,000; file descriptors 8/8/8; judged live heap 1.76 / 1.79 / 1.78 MB after the three cycles, flat (it grew 9.1 MB per cycle in the first green run, before 19e9e17). Peak footprint during a cycle was 390 to 433 MB and is reported, not judged.
 - Limits unchanged: not a release clearance; rendered windows, real privacy prompts, real iCloud placeholders and power loss are not covered by any automated check.
