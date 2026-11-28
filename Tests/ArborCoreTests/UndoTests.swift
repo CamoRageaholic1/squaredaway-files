@@ -1,0 +1,106 @@
+import Foundation
+import Testing
+@testable import ArborCore
+
+@Suite(.serialized) struct UndoTests {
+    @Test func undoRestoresEverythingInReverseOrder() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        try d.file("a", "A"); try d.file("b", "B"); try d.folder("Sub"); try d.file("c", "C", tags: ["Keep"])
+        let tagsBefore = TagStore.rawEntries(d.p("c"))
+        let run = try await r.run([
+            .rename(from: d.at("a"), to: d.at("a2")),
+            .move(from: d.at("b"), to: d.at("Sub/b")),
+            .addTag(url: d.at("c"), tag: "Added"),
+        ])
+        let raw = TagStore.rawEntries(d.p("c"))
+        #expect(raw?.count == 2)
+        let report = try await r.undoer.undo(run)
+        #expect(report.restored == 3 && report.skipped.isEmpty)
+        #expect(d.read("a") == "A" && d.read("b") == "B" && !d.exists("a2") && !d.exists("Sub/b"))
+        #expect(TagStore.rawEntries(d.p("c")) == tagsBefore)   // the existing entry is byte-identical
+        let stored = try #require(try await r.undoer.lastRun())
+        #expect(stored.isUndone && stored.entries.allSatisfy { $0.outcome == .undone })
+    }
+
+    @Test func undoNeverMovesReplacementsOrOverwrites() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        for n in ["p", "q", "s"] { try d.file(n, n.uppercased()) }
+        let run = try await r.run([
+            .rename(from: d.at("p"), to: d.at("p2")),     // original spot gets reoccupied
+            .rename(from: d.at("q"), to: d.at("q2")),     // user moves it again
+            .rename(from: d.at("s"), to: d.at("s2")),     // user replaces it at the destination
+        ])
+        try d.file("p", "new p")
+        try FileManager.default.moveItem(atPath: d.p("q2"), toPath: d.p("q-user"))
+        try FileManager.default.moveItem(atPath: d.p("s2"), toPath: d.p("s-user")); try d.file("s2", "unrelated")
+        let report = try await r.undoer.undo(run)
+        #expect(report.restored == 0 && report.skipped.count == 3)
+        #expect(report.skipped.allSatisfy { $0.message?.isEmpty == false })
+        #expect(d.read("p") == "new p" && d.read("p2") == "P")
+        #expect(d.read("q-user") == "Q" && !d.exists("q"))
+        #expect(d.read("s2") == "unrelated" && d.read("s-user") == "S" && !d.exists("s"))
+    }
+
+    @Test func undoTwiceAndStaleRunValuesDoNothing() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        try d.file("a", "A")
+        var run = try await r.run([.rename(from: d.at("a"), to: d.at("b"))])
+        #expect(try await r.undoer.undo(run).restored == 1)
+        try d.file("b", "new b")
+        run.entries = run.entries.map { var e = $0; e.outcome = .done; return e }   // a tampered copy is ignored
+        #expect(try await r.undoer.undo(run).restored == 0)
+        #expect(d.read("a") == "A" && d.read("b") == "new b")
+        await #expect(throws: ArborError.self) {
+            _ = try await r.undoer.undo(OperationRun(ruleSetName: "nope", entries: []))
+        }
+    }
+
+    @Test func undoAfterRelaunch() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        try d.file("a", "A")
+        let run = try await r.run([.move(from: d.at("a"), to: d.at("Sub/a"))])
+        let relaunched = try Rig(d, support: r.support)
+        let loaded = try #require(try await relaunched.undoer.recentRuns(limit: 5).first)
+        #expect(loaded.id == run.id && loaded.ruleSetName == "Move")
+        #expect(try await relaunched.undoer.undo(loaded).restored == 1)
+        #expect(d.read("a") == "A")
+    }
+
+    @Test func existingTagIsNeverRemoved() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        try d.file("c", tags: ["Work"])
+        let run = try await r.run([.addTag(url: d.at("c"), tag: "work")])
+        #expect(run.entries.first?.outcome == .skipped)
+        _ = try await r.undoer.undo(run)
+        #expect(d.tags("c") == ["Work"])
+    }
+
+    @Test func undoIsBusyWhileAnotherRunHoldsTheLease() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        try d.file("a")
+        let run = try await r.run([.rename(from: d.at("a"), to: d.at("b"))])
+        let lease = try MutationLease.acquire(in: r.log.folder)
+        await #expect(throws: ArborError.busy) { _ = try await r.undoer.undo(run) }
+        lease.release()
+        #expect(try await r.undoer.undo(run).restored == 1)
+    }
+
+    @Test func trashAndUndoThroughTheRealTrash() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        let name = "ArborCoreTests-trash-\(UUID().uuidString)"
+        try d.file(name, "recoverable")
+        let run = try await r.run([.trash(url: d.at(name))])
+        let entry = try #require(run.entries.first)
+        let trashed = try #require(entry.toPath)
+        #expect(entry.outcome == .done && !d.exists(name) && FileIdentity.exists(trashed))
+        let report = try await r.undoer.undo(run)
+        #expect(report.restored == 1 && d.read(name) == "recoverable" && !FileIdentity.exists(trashed))
+    }
+}

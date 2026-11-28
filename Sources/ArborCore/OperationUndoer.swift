@@ -1,0 +1,151 @@
+import Foundation
+
+/// OperationUndoing. Works only from the engine's own stored run (entries passed in are never executed),
+/// in reverse order, under the same one-run-at-a-time lease as apply. Each entry is re-checked against
+/// the identity recorded when it ran, so a later replacement is never moved; nothing is overwritten;
+/// each restored entry is marked undone, so a run cannot be undone twice.
+public struct OperationUndoer: OperationUndoing {
+    let log: OperationLog
+    let grantedRoots: @Sendable () async -> [URL]
+
+    init(log: OperationLog, grantedRoots: @escaping @Sendable () async -> [URL]) {
+        self.log = log; self.grantedRoots = grantedRoots
+    }
+
+    public func lastRun() async throws -> OperationRun? {
+        try await log.recentRuns(limit: 1).first?.publicRun
+    }
+
+    public func recentRuns(limit: Int) async throws -> [OperationRun] {
+        try await log.recentRuns(limit: limit).map(\.publicRun)
+    }
+
+    struct Skip: Error, LocalizedError {
+        let reason: String
+        init(_ reason: String) { self.reason = reason }
+        var errorDescription: String? { reason }
+    }
+
+    public func undo(_ run: OperationRun) async throws -> UndoReport {
+        let lease = try MutationLease.acquire(in: log.folder)
+        defer { lease.release() }
+        guard let stored = try await log.run(id: run.id) else { throw ArborError.runNotFound(run.id) }
+        guard stored.isFinished else { throw ArborError.busy }
+
+        let gate = SafetyGate(grantedRoots: await grantedRoots())
+        var restored = 0
+        var skipped: [OperationEntry] = []
+        for entry in stored.entries.reversed() {
+            switch entry.state {
+            case .done:
+                do {
+                    try await reverse(entry, gate: gate)
+                    try await log.markUndone(entry.id)
+                    restored += 1
+                } catch let error as ArborError {
+                    if case .operationLog = error { throw error }
+                    skipped.append(Self.skipped(entry, error.localizedDescription))
+                } catch {
+                    skipped.append(Self.skipped(entry, error.localizedDescription))
+                }
+            case .needsRecovery:
+                skipped.append(Self.skipped(entry, entry.message ?? "Arbor cannot prove where this item is, so it was left alone."))
+            default:
+                continue
+            }
+        }
+        await trashEmptyCreatedFolders(run: stored.id, gate: gate)
+        try await log.markRunUndone(stored.id)
+        return UndoReport(restored: restored, skipped: skipped)
+    }
+
+    private static func skipped(_ entry: OperationLog.Entry, _ reason: String) -> OperationEntry {
+        var e = entry.publicEntry
+        e.message = reason
+        return e
+    }
+
+    private func reverse(_ entry: OperationLog.Entry, gate: SafetyGate) async throws {
+        let mover = Mover(gate: gate)
+        switch entry.kind {
+        case "move", "rename":
+            if entry.crossVolume { return try await reverseCrossVolume(entry, mover: mover) }
+            guard let toPath = entry.toPath else { throw Skip("The record has no destination.") }
+            let current = try located(toPath, as: entry.resultIdentity, or: entry.original, what: "moved there")
+            try await mover.move(from: toPath, to: entry.fromPath, expected: current, checkSource: false)
+
+        case "trash":
+            guard let original = entry.original else { throw Skip("The record has no identity for this item.") }
+            let location = entry.toPath.flatMap { FileIdentity.of(Paths.standardized($0))?.isSameItem(original) == true ? $0 : nil }
+                ?? Recovery.findInTrash(original, near: entry.fromPath)
+            guard let location, let current = FileIdentity.of(Paths.standardized(location)), current.isSameItem(original) else {
+                throw Skip("It is no longer in the Trash.")
+            }
+            try await mover.move(from: location, to: entry.fromPath, expected: current, checkSource: false)
+
+        case "addTag":
+            guard entry.tagWasPresent == false, let tag = entry.tag else {
+                throw Skip("The tag was there before the run (or the record cannot show it was not), so it stays.")
+            }
+            let path = Paths.standardized(entry.fromPath)
+            _ = try located(path, as: entry.resultIdentity, or: entry.original, what: "tagged")
+            let real = Paths.canonicalItem(path)
+            guard gate.isGranted(canonical: real), !ProtectedPaths.isProtectedItem(real) else {
+                throw Skip("It is outside the folders you added.")
+            }
+            _ = try TagStore.remove(tag, from: path)
+
+        default:
+            throw Skip("Arbor does not know how to undo a \"\(entry.kind)\" record.")
+        }
+    }
+
+    /// Cross-volume: the verified copy is at `toPath`, the original was sent to the Trash on its own volume.
+    private func reverseCrossVolume(_ entry: OperationLog.Entry, mover: Mover) async throws {
+        guard let original = entry.original else { throw Skip("The record has no identity for the original.") }
+        if let trashed = entry.sourceTrashPath, let t = FileIdentity.of(Paths.standardized(trashed)), t.isSameItem(original) {
+            try await mover.move(from: trashed, to: entry.fromPath, expected: t, checkSource: false)
+            trashCopyIfOurs(entry)
+            return
+        }
+        if let here = FileIdentity.of(Paths.standardized(entry.fromPath)), here.isSameItem(original) {
+            trashCopyIfOurs(entry)   // the original never left; only the copy goes
+            return
+        }
+        guard let toPath = entry.toPath else { throw Skip("The record has no destination.") }
+        let copy = try located(toPath, as: entry.resultIdentity, or: nil, what: "copied there")
+        try await mover.move(from: toPath, to: entry.fromPath, expected: copy, checkSource: false)
+    }
+
+    private func trashCopyIfOurs(_ entry: OperationLog.Entry) {
+        guard let toPath = entry.toPath, let copy = entry.resultIdentity,
+              let now = FileSnapshot.of(Paths.standardized(toPath)), now.device == copy.device, now.fileID == copy.fileID
+        else { return }
+        _ = try? FileOps.trash(Paths.standardized(toPath))
+    }
+
+    /// The object at `path` must be the one the run left there.
+    private func located(_ path: String, as result: FileSnapshot?, or original: FileIdentity?, what: String) throws -> FileIdentity {
+        let spelled = Paths.standardized(path)
+        guard let now = FileIdentity.of(spelled) else { throw Skip("It is no longer at \(path).") }
+        let matches: Bool
+        if let result { matches = now.device == result.device && now.inode == result.fileID }
+        else if let original { matches = now.isSameItem(original) }
+        else { throw Skip("The record cannot prove which item Arbor \(what).") }
+        guard matches else { throw Skip("The item at \(path) is not the one Arbor \(what); it was left alone.") }
+        return now
+    }
+
+    /// Folders this run created are sent to the Trash again if they are still empty and still the same folders.
+    private func trashEmptyCreatedFolders(run: UUID, gate: SafetyGate) async {
+        guard let folders = try? await log.createdFolders(run: run) else { return }
+        for folder in folders.reversed() {
+            guard let id = FileIdentity.of(folder.path), id.isDirectory, id.device == folder.device, id.inode == folder.inode,
+                  gate.isGranted(canonical: Paths.canonicalItem(folder.path)), !ProtectedPaths.isProtectedItem(folder.path),
+                  let contents = try? FileManager.default.contentsOfDirectory(atPath: folder.path),
+                  contents.allSatisfy({ $0 == ".DS_Store" })
+            else { continue }
+            _ = try? FileOps.trash(folder.path)
+        }
+    }
+}
