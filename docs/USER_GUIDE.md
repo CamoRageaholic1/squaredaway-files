@@ -133,7 +133,7 @@ Rename (Return), Move to Trash… (Command-Delete), and a drag use the same shee
 
 ## Applying
 
-Click Apply. The sheet says "Applying…" and shows how far the run has got. Cancel stops before the next item. Items already changed stay changed. The sheet then says "Cancelled" and "The run stopped early. Completed changes stay in place; Undo Last Run reverses them."
+Click Apply. The sheet says "Applying…" and shows how far the run has got. Cancel stops before the next item. While it waits, the sheet says "Stopping: finishing the current item and recording what was not done…". Items already changed stay changed. Sonnet's S16 note (`be12ea2`) records that a cancelled run of 50,000 items came back after 10.5 seconds, and one of 100,000 after 31.6 seconds, because each unfinished entry is written in its own journal transaction. This guide did not repeat that measurement. The sheet then says "Cancelled" and "The run stopped early. Completed changes stay in place; Undo Last Run reverses them."
 
 When the run finishes normally, the title is "Applied". The counts are "done", "skipped", and "failed". A line can also say "unresolved" when an entry is unfinished or needs recovery.
 

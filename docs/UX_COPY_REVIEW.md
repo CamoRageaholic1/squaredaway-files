@@ -106,7 +106,7 @@ These labels are clear and can stay:
 - "Rule enabled" on the editor switch. The list toggle is the separate label "Enable" plus the rule name.
 - "Add rule" (Command-N, rule editor only), "Delete rule", "Move rule up", "Move rule down".
 - "Open Quick Look Panel" on the tree's context menu, next to the inspector button "Show Preview". They are different actions. The help on Show Preview already says Space opens the panel.
-- "Stopping after the current item…" while Cancel is in progress.
+- "Stopping: finishing the current item and recording what was not done…" while Cancel is in progress (`PlanSheet.swift`, `be12ea2`). The earlier "Stopping after the current item…" is gone from the app.
 - "Demo data", with help that the mock changes nothing on disk.
 - "Building preview" and "Loading" on the small spinner.
 - The system sidebar button comes from `NavigationSplitView`. There is no custom "Hide Sidebar" string in this target.
