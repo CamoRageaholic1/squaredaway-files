@@ -2,7 +2,7 @@
 
 ## Current verdict
 
-**FOUR OPEN FINDINGS, none above Medium (Fable, 2026-11-28 09:05): AS-026 (Low), AS-027 (Low), AS-028 (Medium), AS-029 (Low), all in undo and its preview, all from Astra's independent read and reproduced by test. No user file is lost in any of them. AS-028 is the one to read first: undo sends a run's verified copy to the Trash from a folder that is no longer added.**
+**TEN OPEN FINDINGS IN THIS FILE, none above Medium (Fable, 2026-11-28 09:35), all from Astra's independent read; nine reproduced by test, one suspected. Medium: AS-028 (undo sends a run's verified copy to the Trash from a folder that is no longer added) and AS-030 (a temporary copy replaced after verification is published and the original goes to the Trash). Low: AS-026, AS-027, AS-029, AS-031, AS-032, AS-033, AS-034, and AS-035 (suspected). Nothing is destroyed in any of them. A High is open in the security review (Mythos's SEC-053, recovery); see `docs/SECURITY_REVIEW.md`.**
 
 **The third full check was GREEN at fe033d5 (2026-11-28 08:55, every check passed: core 126/126, safety 132/132, security 134/134, app-model probes 16/16, soak live heap flat at 1.8 MB) and is the first green that covers the undo preview. It was run BEFORE these four were found and does not cover them. Not a clearance to distribute.**
 
@@ -532,6 +532,64 @@ Astra, back and read-only, posted four review cases against the undo changes. Al
 **Failing test:** `aDanglingLinkIsCopiedBackAcrossVolumes`: preview blocks 1 and undo skips 1 with "Whether link-… may be changed cannot be checked right now". The same test then shows the refusal is the check's and not the system's: the mover, called without that check as apply uses it, copies the same link back.
 
 **Fix:** ask read access without following the link (`AT_SYMLINK_NOFOLLOW`), or do not ask it for a link.
+
+### Astra's class review R6 to R10 (2026-11-28 09:24), tested by Fable 09:35: AS-030 to AS-035
+
+The question for the whole class: after its last pause and before it acts, does the engine still have authority over the exact object it is about to act on? Tests are in `Tests/SquaredAwayCoreSafetyTests/MoverAuthorityTests.swift`. Each drives the real `Mover` through its own hooks (the points where apply writes the journal), so the outside change happens at a known point; no timing is involved. All are carried as known issues. In live use each needs someone or something else to change the disk or the added folders while one journal write is in progress; a journal write can take long when another connection holds the lock (as AS-016 showed). R5 is Mythos's SEC-053 (recovery), not repeated here.
+
+### AS-030 — Medium: a temporary copy replaced after verification is published, and the original goes to the Trash (R7)
+
+**Severity reason:** the destination name ends up on a file that was never verified and the original is sent to the Trash, while the run reports the step as done. The original is recoverable from the Trash and the verified copy was only moved aside, so nothing is destroyed; it needs another actor in the window. Same class and rating as AS-016.
+
+**Status:** OPEN. **Owner:** opus. **Where:** `Sources/SquaredAwayCore/FileOps.swift:479-482`: the copy's identity is read at :479, `onCopied` is awaited at :480, and :481 renames whatever is at the temporary name by then; :488 trashes the original.
+
+**Failing test:** `aTempReplacedAfterVerificationIsNotPublished` (two test images): inside `onCopied` the verified copy is parked and other bytes are written at the temporary name. Result: the destination name holds "REPLACEMENT", the original is gone from its place, no error.
+
+**Fix:** after the last await, check that the object at the temporary name is still the verified copy (same inode) before the rename; otherwise stop, leave both alone and report.
+
+### AS-031 — Low: a file that already had the temporary name is sent to the Trash when the copy fails (R7, second branch)
+
+**Severity reason:** a file the mover did not make is moved to the Trash. It must carry the exact hidden temporary name of this run and entry, so in practice it is a leftover of the engine's own earlier attempt or a deliberate plant; recoverable.
+
+**Status:** OPEN. **Owner:** opus. **Where:** `FileOps.swift:474-478`: on any copy error, whatever exists at the temporary name is trashed.
+
+**Failing test:** `aTempThatWasThereBeforeIsNotTrashedWhenTheCopyFails`: a file is placed at `.squaredaway-partial-<tag>` first; the copy refuses with "File exists" and the file is then gone from its place.
+
+**Fix:** trash the temporary file only if this attempt created it (remember that the exclusive create succeeded, or compare the inode).
+
+### AS-032 — Low: after the copy is journaled, the mover publishes it and trashes the original without asking the grants again (R6)
+
+**Severity reason:** a folder removed during that one journal write is still acted on for the rest of that one step; the same shape and rating as AS-017.
+
+**Status:** OPEN. **Owner:** opus. **Where:** `FileOps.swift:480-488`: the last grant read is `requireStillAllowed` at :473, before the copy.
+
+**Failing test:** `foldersRemovedWhileTheCopyIsJournaledStopTheMove`: both folders are removed from the grants inside `onCopied`; the copy is still given its name and the original still goes to the Trash.
+
+**Fix:** call the same re-check after `onCopied`, before the rename and before the Trash step.
+
+### AS-033 — Low: destination folders are created before the current grants are asked (R8)
+
+**Severity reason:** empty folders appear in a folder that is no longer added; no file is touched, and the folders are journaled as created by the run.
+
+**Status:** OPEN. **Owner:** opus. **Where:** `FileOps.swift:442` `openOrCreateFolder(…, gate: gate)` uses the gate the mover was built with; the first fresh grant read is after `onStart`.
+
+**Failing test:** `noFolderIsCreatedOnceTheGrantIsGone`: a mover whose current grants are empty refuses the move, and `new/sub` has been created.
+
+**Fix:** ask the current grants before creating any folder, and create only under a grant that is current then.
+
+### AS-034 — Low: a folder relocated outside the added folder during the journal write is still acted on (R10)
+
+**Severity reason:** the file moved is the identity-checked one and ends up in the folder the plan named, but that folder (or the one it came from) is by then outside the added folders, and the journal records a place that is no longer true, so undo cannot find it. Nothing is lost; it needs someone moving a folder during one journal write.
+
+**Status:** OPEN. **Owner:** opus. **Where:** `FileOps.swift:423-436` `requireStillAllowed` compares the paths recorded when the folders were opened; the rename at :465 goes through the open folder handles, wherever those folders are now.
+
+**Failing tests:** `aSourceFolderMovedOutOfTheAddedFolderIsNotActedOn` (the file is taken out of the relocated folder into the added folder) and `aDestinationFolderMovedOutOfTheAddedFolderGetsNothing` (the file follows the relocated folder out of the added folder). In both the bytes exist exactly once.
+
+**Fix:** after the last await, ask each open folder handle where it is now (`F_GETPATH`) and require that place to be granted, not the recorded path.
+
+### AS-035 — Low, SUSPECTED, not reproduced: undo removes a run's empty created folders with grants read before a journal read (R9)
+
+**Status:** OPEN, by reading only. **Owner:** opus. **Where:** `Sources/SquaredAwayCore/OperationUndoer.swift:73` builds the gate from `await grantedRoots()`; `trashEmptyCreatedFolders` then awaits `log.createdFolders` (:284) and uses that gate for every folder (:288). Each folder is still identity-checked and must be empty. I have no test: there is no hook between the two awaits, and I will not claim a failure from timing. **Fix:** read the grants after the journal read, per folder.
 
 ### Review of opus 64e523c (SEC-051: lock and write-access checks in the shared undo check), 2026-11-28 08:20
 

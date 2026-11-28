@@ -7,7 +7,12 @@ Paths used below:
 - **M** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwaySecurityTests/` (Mythos owns these; read-only for Astra)
 - **C** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwayCoreTests/` (Opus/Sonnet)
 
-Fable, 2026-11-28 09:05 (newest; supersedes everything below where it differs):
+Fable, 2026-11-28 09:35 (newest; supersedes everything below where it differs):
+- **Authority after the last pause (Astra's class review R6 to R10):** new file `S/MoverAuthorityTests.swift`, 6 tests on the real `Mover` driven through its own hooks, all six reproduce and are carried as known issues: AS-030 (Medium; replaced temporary copy published, original trashed), AS-031 (preexisting temporary file trashed on a failed copy), AS-032 (no grant re-check after the copy is journaled), AS-033 (folders created before current grants are asked), AS-034 (source or destination folder relocated outside the added folder, both directions). AS-035 (undo's created-folder cleanup) is suspected by reading only: NO TEST.
+- Safety suite is 144 tests; 12 of them carry known issues (AS-026 to AS-034). No full check has run with these.
+- NOT covered: Mythos's SEC-053 (recovery acts on the journal's temp path) is tested in M, not here.
+
+Fable, 2026-11-28 09:05 (superseded where the paragraph above differs):
 - **Third full green of the release gate:** `scripts/check.sh` with the soak, started 08:28 at fe033d5 on a quiet tree (only docs changed during it), finished 08:55, every check PASS: core 126/126, safety 132/132, security 134/134, app-model 16/16, smoke passed; soak live heap 1828 / 1838 / 1850 KB, peak footprint in a cycle 425 / 462 / 297 MB (reported, not judged). First green that covers the undo preview.
 - **Found after that run, from Astra's independent read, all four reproduced (AS-026 to AS-029, open):** a preview can create or set aside the journal; a locked copy's cleanup is promised; undo trashes a verified copy from a removed folder (Medium); undo refuses to copy a dangling link back across volumes. Eight tests added, six of them carried as known issues (the sixth, 09:14, shows AS-028 on the ordinary cross-volume undo path): safety suite 138 tests PASS with 13 known issues. No full check has run with these tests. Chief, 09:25: the tag does not move while AS-028 and Mythos's SEC-052 (the forged-journal side of the same gap) are open; the fix blocks the whole step (the copy stays where the run put it, the original stays in its Trash, and the sentence says where both are); a fourth full check follows the fix.
 - Also added 08:19: `aTrashThatWillNotLetGoLeavesTheItemSafeAndSaysWhy` (the documented limit: undo skips and says why, the item stays intact in the Trash, the same undo finishes once the Trash lets go).
