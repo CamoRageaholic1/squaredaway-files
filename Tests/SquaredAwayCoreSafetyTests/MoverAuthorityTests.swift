@@ -8,6 +8,9 @@ import Testing
 /// the real `Mover` through its own hooks (the places where apply writes the journal), so the change
 /// that "someone else" makes happens at a known point and no timing is involved. Everything is in the
 /// fixture or on test-owned disk images; nothing reaches the owner's Trash.
+// T2: this suite sets engine test seams (`UserFiles.betweenFileCreateAndIdentity`, `betweenFolderCreateAndOpen`,
+// `betweenLinkCopyAndIdentity`), so it is nested in the one serialized parent that holds every seam-setting suite.
+extension ChokePointSeamSuites {
 @Suite(.enabled(if: SafetyRuntime.engineAvailable), .serialized)
 struct MoverAuthorityTests {
     private func secondVolume() throws -> (SafetyDiskImage, URL) {
@@ -383,6 +386,119 @@ struct MoverAuthorityTests {
         #expect(!f.fm.fileExists(atPath: destination.path))
     }
 
+    // MARK: T1 (fable-review, 2026-11-28 12:19): the copy's own grant read and proofs
+
+    /// T1: the folders are removed in the ONLY pause between making the copy's target and copying into it
+    /// (`onCopyTarget`). Every step before it has passed with the folders still added, so what must stop
+    /// the move here is the copy's own grant read. The target stays as it was made (empty), the original
+    /// stays, nothing gets the destination name. For a file and for a folder.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil), arguments: CopiedKind.allCases)
+    func nothingIsCopiedIntoTheTargetOnceTheFoldersAreRemoved(_ kind: CopiedKind) async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let (image, destinationRoot) = try secondVolume(); defer { image.detach() }
+        let source: URL
+        switch kind {
+        case .file: source = try f.file("t1-\(UUID().uuidString).txt", "original")
+        case .folder:
+            source = f.root.appendingPathComponent("t1-folder-\(UUID().uuidString)", isDirectory: true)
+            try f.fm.createDirectory(at: source, withIntermediateDirectories: false)
+            try Data("inside".utf8).write(to: source.appendingPathComponent("inner.txt"))
+        }
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        var mover = Mover(gate: SafetyGate(grantedRoots: [f.root, destinationRoot]))
+        let grants = Mutex<[URL]>([f.root, destinationRoot])
+        let temp = Mutex<String?>(nil), reached = Mutex<Bool>(false)
+        mover.currentGrants = { grants.get() }
+        mover.onStart = { path, _ in temp.set(path) }
+        mover.onCopyTarget = { _ in reached.set(true); grants.set([]) }
+        var thrown: Error?
+        do { _ = try await moveAsApply(mover, from: source, to: destination, expected: try #require(FileIdentity.of(source.path))) }
+        catch { thrown = error }
+        try #require(reached.get(), "precondition: the target was made and the pause after it was reached")
+        let target = try #require(temp.get()) + "/" + destination.lastPathComponent
+        var st = stat()
+        let exists = lstat(target, &st) == 0
+        let holds: String
+        switch kind {
+        case .file: holds = exists ? "\(st.st_size) bytes" : "missing"
+        case .folder: holds = (try? f.fm.contentsOfDirectory(atPath: target)).map { "\($0)" } ?? "missing"
+        }
+        let originalThere = kind == .file ? text(source) == "original" : text(source.appendingPathComponent("inner.txt")) == "inside"
+        print("AUTHORITY-NOTE T1 \(kind) (grants removed after the target was made): the target holds \(holds); original intact: \(originalThere); something at the destination: \(f.fm.fileExists(atPath: destination.path)); error: \(thrown.map { "\($0)" } ?? "none")")
+        #expect(thrown != nil, "the move must stop")
+        #expect(holds == (kind == .file ? "0 bytes" : "[]"), "something was copied into a folder that is no longer added")
+        #expect(originalThere, "the original must stay as it is")
+        #expect(!f.fm.fileExists(atPath: destination.path), "nothing may get the destination name")
+    }
+
+    /// T1 for a link: no target is made for a link, so the pause before its copy is the journal write of
+    /// the copy folder (`onTempCreated`). With the folders removed there, the copy folder must stay empty.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aLinkIsNotCopiedOnceTheFoldersAreRemoved() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let (image, destinationRoot) = try secondVolume(); defer { image.detach() }
+        let source = f.root.appendingPathComponent("t1-link-\(UUID().uuidString)")
+        try #require(symlink("no-such-target-in-this-fixture", source.path) == 0)
+        let sourceID = try #require(FileIdentity.of(source.path))
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        var mover = Mover(gate: SafetyGate(grantedRoots: [f.root, destinationRoot]))
+        let grants = Mutex<[URL]>([f.root, destinationRoot])
+        let temp = Mutex<String?>(nil), reached = Mutex<Bool>(false)
+        mover.currentGrants = { grants.get() }
+        mover.onStart = { path, _ in temp.set(path) }
+        mover.onTempCreated = { _ in reached.set(true); grants.set([]) }
+        var thrown: Error?
+        do { _ = try await moveAsApply(mover, from: source, to: destination, expected: sourceID) }
+        catch { thrown = error }
+        try #require(reached.get(), "precondition: the copy folder was made and the pause after it was reached")
+        let inside = try? f.fm.contentsOfDirectory(atPath: try #require(temp.get()))
+        let originalText = try? f.fm.destinationOfSymbolicLink(atPath: source.path)
+        print("AUTHORITY-NOTE T1 link: the copy folder holds \(inside.map { "\($0)" } ?? "missing"); original link points to: \(originalText ?? "GONE"); something at the destination: \(FileIdentity.of(destination.path) != nil); error: \(thrown.map { "\($0)" } ?? "none")")
+        #expect(thrown != nil, "the move must stop")
+        #expect(inside == [], "a link was copied into a folder that is no longer added")
+        #expect(originalText == "no-such-target-in-this-fixture", "the original link must stay")
+        #expect(FileIdentity.of(destination.path) == nil, "nothing may get the destination name")
+    }
+
+    /// T1, the source side: the folder the original is in is moved aside in the same pause. The copy must
+    /// prove its source again: the move stops saying the folder was moved, and the target stays empty.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func nothingIsCopiedOnceTheSourceFolderWasMovedAside() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let (image, destinationRoot) = try secondVolume(); defer { image.detach() }
+        let from = f.root.appendingPathComponent("t1-from-\(UUID().uuidString)", isDirectory: true)
+        try f.fm.createDirectory(at: from, withIntermediateDirectories: false)
+        let source = from.appendingPathComponent("t1.txt")
+        try Data("original".utf8).write(to: source)
+        let destination = destinationRoot.appendingPathComponent("t1.txt")
+        let held = f.outside.appendingPathComponent("t1-held-\(UUID().uuidString)")
+        let roots = [f.root, destinationRoot]
+        var mover = Mover(gate: SafetyGate(grantedRoots: roots))
+        let temp = Mutex<String?>(nil), reached = Mutex<Bool>(false)
+        mover.currentGrants = { roots }
+        mover.onStart = { path, _ in temp.set(path) }
+        mover.onCopyTarget = { _ in reached.set(rename(from.path, held.path) == 0) }
+        var thrown: Error?
+        do { _ = try await moveAsApply(mover, from: source, to: destination, expected: try #require(FileIdentity.of(source.path))) }
+        catch { thrown = error }
+        try #require(reached.get(), "precondition: the source's folder was moved aside after the target was made")
+        let target = try #require(temp.get()) + "/t1.txt"
+        var st = stat()
+        // The folders are still added here, so after the refusal the engine may clean up its own copy folder
+        // with the empty target in it (seen on fa75120). Either way no byte may have been copied: the target
+        // is empty, or it is gone together with the copy folder.
+        let size = lstat(target, &st) == 0 ? Int(st.st_size) : -1
+        let stillThere = text(held.appendingPathComponent("t1.txt"))
+        print("AUTHORITY-NOTE T1 source moved aside: the target holds \(size) bytes (-1: removed with the copy folder); the file in the moved folder: \(stillThere ?? "gone"); something at the destination: \(f.fm.fileExists(atPath: destination.path)); error: \(thrown.map { "\($0)" } ?? "none")")
+        #expect(thrown.map { "\($0)" }?.contains("was moved") == true, "the move must stop and say the folder was moved")
+        #expect(size <= 0, "bytes were copied from a folder that is not where it was checked")
+        #expect(stillThere == "original", "the file must stay in the folder it is in")
+        #expect(!f.fm.fileExists(atPath: destination.path), "nothing may get the destination name")
+    }
+
     // MARK: Astra's acceptance cases on the choke point (e90f3e5, 2026-11-28 10:07)
 
     /// AC1: both folders are removed from the added folders while the copy folder's creation is journaled.
@@ -547,6 +663,10 @@ struct MoverAuthorityTests {
         #expect([pushedOut, stayed].compactMap { $0 } == ["payload"], "the bytes must exist exactly once")
     }
 }
+}   // extension ChokePointSeamSuites
+
+/// T1: what is moved.
+enum CopiedKind: String, CaseIterable, Sendable { case file, folder }
 
 /// AC8: what stands at the new folder's name when the engine opens it.
 enum PlantedFolder: String, CaseIterable, Sendable {

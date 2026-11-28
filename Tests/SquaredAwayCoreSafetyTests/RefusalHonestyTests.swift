@@ -10,6 +10,9 @@ import Testing
 /// The engine's real planner, applier and undoer are wired to a grants provider the test scripts, the way
 /// `SquaredAwayEngine.live` wires them to the added folders. "The folder is removed" happens at a point
 /// the test can name (the moment a hidden temporary name exists), so no timing is involved.
+// T2: this suite sets an engine test seam (`UserFiles.betweenCaseSteps`), so it is nested in the one
+// serialized parent that holds every seam-setting suite (see `ChokePointSeamSuites` in TestSupport.swift).
+extension ChokePointSeamSuites {
 @Suite(.enabled(if: SafetyRuntime.engineAvailable), .serialized)
 struct RefusalHonestyTests {
     private struct Parts { let log: OperationLog; let planner: RulePlanner; let applier: PlanApplier; let undoer: OperationUndoer }
@@ -651,3 +654,4 @@ struct RefusalHonestyTests {
         #expect(try f.content(source) == "original")
     }
 }
+}   // extension ChokePointSeamSuites

@@ -108,6 +108,14 @@ final class SafetyFixture: @unchecked Sendable {
     }
 }
 
+/// T2 (fable-review, 2026-11-28 12:19): the engine's test seams (`UserFiles.between…`) are process-wide
+/// variables and the test binary runs suites in parallel. Every suite that SETS a seam is nested in this
+/// serialized suite, so no two tests that set a seam ever run at the same time, and `SeamFenceTests` fails
+/// if a seam is set anywhere else. What this does NOT do: tests in other suites still call the engine while
+/// a seam is set, so each seam closure must act only on its own fixture's paths (they all do), and the
+/// variable itself is still read by those calls without a lock.
+@Suite(.serialized) enum ChokePointSeamSuites {}
+
 /// The one place the safety tests call the engine-internal Mover the way apply does (source must be
 /// inside a granted root), so an internal signature change is a one-line fix here.
 func moveAsApply(_ mover: Mover, from: URL, to: URL, expected: FileIdentity) async throws -> String? {
@@ -199,15 +207,17 @@ final class SafetyDiskImage: @unchecked Sendable {
     private var attached = false
 
     /// `caseSensitive`: format as "Case-sensitive APFS", where `Report.txt` and `report.txt` are two files.
-    init(megabytes: Int, caseSensitive: Bool = false) throws {
-        (image, mount) = try Self.makeAttachedImage(megabytes: megabytes, caseSensitive: caseSensitive)
+    /// `fileSystem`: any name `hdiutil create -fs` takes, e.g. "ExFAT" or "HFS+", for a volume that is not APFS.
+    init(megabytes: Int, caseSensitive: Bool = false, fileSystem: String? = nil) throws {
+        (image, mount) = try Self.makeAttachedImage(megabytes: megabytes,
+                                                    fileSystem: fileSystem ?? (caseSensitive ? "Case-sensitive APFS" : "APFS"))
         attached = true
     }
 
     /// Creates and mounts one image, trying up to three times with a fresh folder each time. On this
     /// Mac `hdiutil create` has hung for good inside newfs_apfs (seen 2026-11-28, twice), so every call
     /// has a time limit and a stuck one is stopped with everything it started.
-    private static func makeAttachedImage(megabytes: Int, caseSensitive: Bool) throws -> (URL, URL) {
+    private static func makeAttachedImage(megabytes: Int, fileSystem: String) throws -> (URL, URL) {
         guard let temp = ProcessInfo.processInfo.environment["SQUAREDAWAY_TEST_TEMP_ROOT"] else {
             throw FixtureError.missingWriteJail
         }
@@ -219,9 +229,12 @@ final class SafetyDiskImage: @unchecked Sendable {
             let mount = home.appendingPathComponent("mnt")
             do {
                 try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
-                try hdiutil(["create", "-quiet", "-size", "\(megabytes)m", "-fs", caseSensitive ? "Case-sensitive APFS" : "APFS",
-                             "-volname", "SquaredAwaySafety",
-                             "-type", "SPARSE", image.path])
+                // exFAT and FAT need a partition map hdiutil does not pick by itself for a sparse image, and a
+                // short volume name (seen 2026-11-28: "create failed - Operation not permitted" without them).
+                let isFAT = fileSystem.lowercased().contains("fat")
+                try hdiutil(["create", "-quiet", "-size", "\(megabytes)m", "-fs", fileSystem]
+                            + (isFAT ? ["-layout", "MBRSPUD"] : [])
+                            + ["-volname", isFAT ? "SQAWAY" : "SquaredAwaySafety", "-type", "SPARSE", image.path])
                 try hdiutil(["attach", "-quiet", "-nobrowse", "-noverify", "-noautoopen", "-mountpoint", mount.path, image.path])
                 return (image, mount)
             } catch {

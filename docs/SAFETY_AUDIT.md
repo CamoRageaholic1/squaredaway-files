@@ -2,6 +2,8 @@
 
 ## Current verdict
 
+**ONE OPEN FINDING (Fable, 2026-11-28 15:22): AS-048, Medium, reproduced on the committed engine fa75120: nothing can be moved onto an exFAT or FAT32 volume and each attempt leaves a hidden copy folder there; originals stay. Carried as a known issue. Also at 15:22: fable-review's T1 is closed with four tests that fail when the copy's own proofs are taken out (scratch control), and T2 by nesting the two seam-setting suites in one serialized parent with a fence test. Safety suite: 181 tests in 32 suites, PASS, with 14 known issues, all in the AS-048 test. The paragraph below still holds for what it names.**
+
 **STATE AT fa75120 (Fable, 2026-11-28 15:07): AS-043, AS-045, AS-046 (AC8) and AS-047 (AC9) VERIFIED FIXED on the committed tree; AC8 and AC9 guards also seen failing on a scratch copy with the proofs taken out. Safety suite: 176 tests in 29 suites, PASS, no known issue. NOT SETTLED: the AC8 fix is being changed (its mode and creation-date tests refuse the engine's own folders on exFAT; chief 15:07), so AS-046 must be verified again on Opus's next commit, together with real moves onto exFAT and HFS+ images. No full check has run on fa75120. The paragraph below is superseded.**
 
 **SUPERSEDED (14:42): AS-045, Low (fable-review's R1), reproduced on the committed engine 66266e2 and carried as a known issue: recovery records an unfinished copy as "Copied and verified" and the step as done. With it the safety suite has 172 tests. AS-043 (Low, observation; fable-review's R2) is routed to the same commit by the chief at 14:40. Not mine to test and not in this file: SEC-056 / AC8 and AC9 (source findings by Mythos and fable-review at 14:39).**
@@ -648,6 +650,20 @@ All three reproduce on the committed engine 0d432c9 (the commit of the fifth gre
 **Failing test:** `CheckAgainSafetyTests.checkAgainDoesNotSettleAnItemWhoseFolderWasRemovedMeanwhile`: two unproven steps in two added folders; a second connection holds the journal's write lock while Check Again runs; the second folder is removed from the grants during the wait. The call waited 0.68 s, and the second step was recorded done.
 
 **Fix:** read the added folders again and recompute each item after the previous awaited write.
+
+### AS-048 — Medium: nothing can be moved onto an exFAT or FAT32 volume, and each attempt leaves a hidden copy folder there
+
+**Severity reason:** no loss: the original stays in place and whole, and nothing is doubled under the user's names. But a common kind of destination (USB sticks, camera cards) does not work at all, and every attempt leaves a hidden folder `.squaredaway-partial-…` holding a copy on that volume.
+
+**Status:** OPEN, reproduced by Fable 2026-11-28 15:21 on the committed engine fa75120 (scratch copy of the committed tree). **Owner:** chief to decide, then opus. **Since when:** unknown. No test used such a volume before, and all five green full checks were APFS only.
+
+**Failing test:** `ForeignVolumeTests.aFileAndAFolderMoveOntoAVolumeThatIsNotAPFS` (ExFAT, MS-DOS FAT32, HFS+; real Mover; destination a test-owned image inside the write-jail; the two FAT kinds are a known issue, HFS+ must pass and does). On exFAT and FAT32: the file move stops with "The copy at … is not the one this step made."; the folder move stops with "Moving … failed: Operation not supported."; two hidden copy folders are left; both originals are in place.
+
+**Causes, each read on the same volume by the same test:** (1) an empty file's inode number changes once bytes are written (seen 18446744073709551611 -> 11), so the target the engine made and journaled can never equal the finished copy; (2) a rename that refuses to replace (`RENAME_EXCL`) is not supported there, and the publish uses it. On HFS+ the inode stays and that rename works.
+
+**What did not refuse:** the AC8 proof. On these images a folder made with mode 0700 reads back mode 700, this user, born 0 s after the call (once -1 s on FAT32, at the edge of the one-second allowance). A stick mounted another way may differ; not tested.
+
+**For the decision:** (a) make it work (identify the copy by something that survives writing, publish without `RENAME_EXCL` under another proof), or (b) refuse such a destination before anything is made there, with a plain sentence, so nothing is left behind. I lean to (b) now and (a) later. Either way the leftover folders of a refused move need the same later cleanup that AS-038 gave to failed steps; I have not tested whether recovery removes these.
 
 ### AS-046 — Medium by effect, very narrow window: a folder that takes the name of a folder the engine just made is used as the engine's own (fable-review's AC8, Mythos's SEC-056)
 
