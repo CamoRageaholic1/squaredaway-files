@@ -95,6 +95,18 @@ enum TagStore {
         return true
     }
 
+    /// Convenience for callers without a recorded identity (tests, tools): takes the item's identity
+    /// now. The engine itself always passes the identity it checked at the step.
+    static func add(_ tag: String, to path: String) throws -> Bool {
+        guard let id = FileIdentity.of(Paths.canonicalItem(path)) else { throw TagError("\(path) is gone") }
+        return try add(tag, to: path, expected: id)
+    }
+
+    static func remove(_ tag: String, from path: String) throws -> Bool {
+        guard let id = FileIdentity.of(Paths.canonicalItem(path)) else { throw TagError("\(path) is gone") }
+        return try remove(tag, from: path, expected: id)
+    }
+
     struct TagError: Error, LocalizedError {
         let reason: String
         init(_ reason: String) { self.reason = reason }

@@ -77,6 +77,17 @@ enum Recovery {
             let present = TagStore.names(Paths.standardized(e.fromPath)).contains { $0.caseInsensitiveCompare(tag) == .orderedSame }
             return present ? .done : .undone
         }
+        if e.crossVolume {
+            // Undo of a cross-volume move has two parts: the original comes back, then the copy goes to
+            // the Trash. While the verified copy is still there, the undo is not finished (retry does it).
+            let copyRemains: Bool = {
+                guard let r = e.resultIdentity, let path = e.toPath, let now = FileIdentity.of(Paths.standardized(path)) else { return false }
+                return now.device == r.device && now.inode == r.fileID
+            }()
+            if isOurs(e.fromPath) { return copyRemains ? .done : .undone }
+            if copyRemains || isOurs(e.sourceTrashPath) { return .done }
+            return .needsRecovery
+        }
         if isOurs(e.fromPath) { return .undone }
         if isOurs(e.toPath) || isOurs(e.sourceTrashPath) { return .done }
         return .needsRecovery

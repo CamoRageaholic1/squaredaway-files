@@ -61,7 +61,7 @@ public struct OperationUndoer: OperationUndoing {
             }
         }
         await trashEmptyCreatedFolders(run: stored.id, gate: SafetyGate(grantedRoots: await grantedRoots()))
-        try await log.markRunUndone(stored.id)
+        try await log.markRunUndoneIfComplete(stored.id)
         return UndoReport(restored: restored, skipped: skipped)
     }
 

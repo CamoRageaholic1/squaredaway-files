@@ -272,8 +272,14 @@ actor OperationLog {
         try write { db in try db.run("UPDATE entries SET state='done' WHERE id=? AND state='undoing'", [.text(id.uuidString)]) }
     }
 
-    func markRunUndone(_ id: UUID) throws {
-        try write { db in try db.run("UPDATE runs SET is_undone=1 WHERE id=?", [.text(id.uuidString)]) }
+    /// The run counts as undone only when nothing in it is left to undo; a partial undo stays retryable.
+    func markRunUndoneIfComplete(_ id: UUID) throws {
+        try write { db in
+            try db.run("""
+                UPDATE runs SET is_undone = NOT EXISTS (
+                  SELECT 1 FROM entries WHERE run_id=? AND state IN ('done','undoing')) WHERE id=?
+                """, [.text(id.uuidString), .text(id.uuidString)])
+        }
     }
 
     func createdFolders(run: UUID) throws -> [CreatedFolder] {
@@ -346,9 +352,15 @@ actor OperationLog {
     /// or needsRecovery when a step's state cannot be proven.
     func recoverInterrupted() throws {
         let db = try database()
-        for row in try db.rows("SELECT id FROM runs WHERE state='running'") {
+        // Unfinished steps in ANY run, including one already closed as needsRecovery when its last
+        // bookkeeping write failed: under the lease nobody is mid-step, so each is settled from the disk.
+        let open = try db.rows("""
+            SELECT DISTINCT r.id FROM runs r JOIN entries e ON e.run_id = r.id
+            WHERE r.state='running' OR e.state IN ('pending','started')
+            """)
+        for row in open {
             guard let id = row[0].text.flatMap(UUID.init(uuidString:)), !Self.isActive(id), let run = try loadRun(id: id) else { continue }
-            var unproven = false
+            var unproven = run.isFinished && run.completion == .needsRecovery
             for entry in run.entries where entry.state == .pending || entry.state == .started {
                 let settled = entry.state == .pending
                     ? Recovery.Settled(state: .skipped, message: "Not run: Arbor stopped before this step.")
@@ -357,7 +369,7 @@ actor OperationLog {
                 if let trash = settled.sourceTrashPath { try recordSourceTrash(entry.id, path: trash) }
                 try finish(entry.id, settled.state, toPath: settled.toPath, message: settled.message, result: settled.result)
             }
-            try finishRun(id, completion: unproven ? .needsRecovery : .cancelled)
+            if !run.isFinished || unproven { try finishRun(id, completion: unproven ? .needsRecovery : .cancelled) }
         }
         for row in try db.rows("SELECT run_id, id FROM entries WHERE state='undoing'") {
             guard let runID = row[0].text.flatMap(UUID.init(uuidString:)), let entryID = row[1].text,
