@@ -6,8 +6,8 @@ against engine `086c402` (tests `7d008cf`). Pass 1 (00:02) was written before th
 run it. Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/ArborSecurityTests/` (run with `./scripts/test.sh Tests/ArborSecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, and it is close.** No Critical, High or Medium finding is open, and every engine
-finding in this review is fixed and retested. The last full run inside the jail (engine `086c402`, ThreadSanitizer
+**Would I ship today? Not yet, and it is close.** No Critical or High finding is open; one Medium is (SEC-048,
+found after the runs below). Every other engine finding in this review is fixed and retested. The last full run inside the jail (engine `086c402`, ThreadSanitizer
 build, 114 tests in 24 suites) passed all 114 with no race reports; the AddressSanitizer run just before it reported
 nothing either.
 
@@ -22,7 +22,8 @@ an apply-side fuzzer that catches it on the old engine and not on the new one; t
 any name that is not a single component (SEC-046). Take that finding as a warning about how young this code is:
 one night of fuzzing found a boundary break that review and 100 tests had missed.
 
-What stops me: one Low is open in test tooling (SEC-047, the sandbox test script), two residual risks wait for the
+What stops me: a Medium found at 02:00 is open (SEC-048: Undo trusts a forged journal entry and moves a file
+from outside the granted folders), one Low is open in test tooling (SEC-047, the sandbox test script), two residual risks wait for the
 owner's written acceptance (SEC-042, SEC-043), the sandboxed build has been launched once by a script I have read
 but not run, the app's own rename check still looks for a slash the old way (harmless now, should be fixed), and
 nobody has used the app on real folders, which the release gate requires anyway. More fuzzing time before the
@@ -57,6 +58,7 @@ owner's trial would be well spent.
 | SEC-032 | Inspector Quick Looks hostile files on selection | Low | sonnet | **fixed** 4808f9a (preview on request by default) |
 | SEC-037 | `bundle.sh` splices environment into Info.plist | Low | sonnet | **fixed** 4808f9a, verified |
 | SEC-038 | Release binary carried the mock engine | Info | sonnet | **fixed** 4808f9a: 0 `MockEngine` strings in a release build |
+| SEC-048 | Undo trusts the journal for its sources: a forged entry pulls a never-granted file into a root | Medium | opus | **open**, confirmed at 5cac8ca (new) |
 | SEC-047 | `scripts/sandbox-test.sh` runs against the real app's container and kills any running instance | Low | sonnet | open (test tooling, by reading) |
 | SEC-026 | A busy rejection consumes the plan | Info | opus | **fixed** 3463ee1 (lease taken before the plan is consumed; busy leaves the preview valid) |
 | C-001 | Debug driver / mock env switches in release | (High) | sonnet | **verified fixed** 9134303 |
@@ -189,6 +191,28 @@ linear and never reclaimed. It does not slow the engine down at this size: in th
 **Fix:** keep the last N runs or N days (undo only ever needs recent ones), delete older runs in one
 transaction at engine start, set `PRAGMA journal_size_limit`, and run `PRAGMA wal_checkpoint(TRUNCATE)` after each
 finished run. **Check:** `SoakTests.repeatedCyclesStayFlat` (prints sizes and timings), `logGrowthIsMeasured`.
+
+### SEC-048 Undo trusts the journal for where its files come from — Medium (confirmed)
+Medium: it needs someone who can write the app's support folder (another process of the same user) and the user to
+click Undo, but then the app moves a file it was never allowed to touch, including from a protected location,
+which invariant 8 forbids. With the broad access this kind of app is usually given (Full Disk Access, or a folder
+permission), that makes it a confused deputy for a process that has no such access itself. Nothing is overwritten
+or deleted, and the move is journaled. CWE-441 / CWE-345.
+- **Where:** `Sources/ArborCore/OperationUndoer.swift:90, 99, 122, 132`: every undo move calls
+  `mover.move(from:to:expected:checkSource: false)`. With `checkSource` false the source is checked only against the
+  identity stored in the journal, never against the granted roots or the protected paths; only the destination is.
+- **Proof** (`TamperedJournalTests.forgedEntryCannotPullAnOutsideFileIntoARoot`, red at 5cac8ca, all inside the
+  fixture): after one honest run, the test rewrites that run's entry in the fixture's own journal so that its
+  destination is a file in a folder that was never granted, with that file's true device and inode, and its origin
+  is a new name inside the root. A fresh engine's `undo` reports `restored 1` and the never-granted file is now
+  inside the root.
+- **Not shown:** that an attacker without access to a file can learn its inode (the forged record needs it); and no
+  real protected path was used.
+- **Fix:** in undo, the place a file is taken FROM must pass the same checks as in apply: inside a currently granted
+  root and not protected, with one exception, the Trash folder of the item's own volume, and only for entries whose
+  kind says the engine put the item there (`trash`, or the original of a cross-volume move). Everything else is
+  skipped with a reason. Optional later: authenticate journal rows (a key in the Keychain) so tampering is detected
+  rather than contained.
 
 ### SEC-047 The sandbox test shares the real app's data — Low (test tooling, by reading)
 `scripts/sandbox-test.sh` (4c08bef) builds a sandboxed DEBUG bundle with the real bundle id, so it runs in the real
