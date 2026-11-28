@@ -151,7 +151,7 @@ Still unclear:
 2. The banner button is "Where Are My Files?" and the sheet title is "Where are my files?" One action, two capitalizations.
 3. The sheet says "Nothing is deleted, and nothing was changed by looking." Check Again is a separate button. Its help text says items that can now be proven become undoable. The button does not say Check Again writes only the journal and does not move a file. Suggest saying that on the button or under it.
 4. An empty sheet says "Nothing Is Uncertain" and "Every change in this run is accounted for." A banner that said some changes were not made can lead here. "Accounted for" does not say those changes never started.
-5. A row says "Can be undone once checked." "Checked" means the Check Again button. Suggest "Can be undone after Check Again".
+5. A row says "Can be undone once checked." "Checked" means the Check Again button. Opus's 11:27 note says `canUndoAfterCheck` means Check Again can settle the entry, not that Undo will put the file back. For a file still at its original place, Check Again records it as skipped, so there is nothing to undo. Suggest "Nothing happened to it; Check Again clears this" in that case, and "Can be undone after Check Again" only when Undo can reverse it.
 6. A recovery row uses `entry.summary`, so a move that did not finish can still read "Moved [name] to [folder]". Same as item 4 above.
 7. Dismiss on the interrupted banner stores the run id and does not show that banner again (`AppModel.acknowledge`, the last 200 ids). The hint is only "Hides this message". It does not say the warning stays dismissed.
 8. The undo sheet still says "Also moved one empty folder to the Trash:" and does not say the run created that folder (`UndoSheet.swift`). Same as S13 item 1.
