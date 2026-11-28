@@ -1,0 +1,245 @@
+import Foundation
+import Darwin
+
+/// The only code that changes the disk. Moves happen between open directory handles whose real
+/// locations were checked, so swapping a folder for a symlink after the check cannot redirect them,
+/// and every rename is RENAME_EXCL, so nothing is ever overwritten. Removal means the Trash.
+enum FileOps {
+    struct Failure: Error, LocalizedError {
+        let message: String
+        let code: Int32
+        init(_ message: String, code: Int32 = 0) { self.message = message; self.code = code }
+        var errorDescription: String? { message }
+    }
+
+    /// An open directory and where it really is.
+    final class Folder {
+        let fd: Int32
+        let realPath: String
+        let device: Int64
+        init(fd: Int32) throws {
+            self.fd = fd
+            var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            var st = stat()
+            guard fcntl(fd, F_GETPATH, &buffer) == 0, fstat(fd, &st) == 0 else {
+                close(fd)
+                throw Failure("A folder's location could not be read.")
+            }
+            realPath = String(cString: buffer)
+            device = Int64(st.st_dev)
+        }
+        deinit { close(fd) }
+    }
+
+    static func errnoText() -> String { String(cString: strerror(errno)) }
+
+    static func openFolder(_ path: String) throws -> Folder {
+        let fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { throw Failure("The folder \(path) cannot be opened: \(errnoText()).", code: errno) }
+        return try Folder(fd: fd)
+    }
+
+    /// Opens `path`, creating missing folders one at a time. Each new folder is checked where it really
+    /// lands before it is made, and opened without following links right after.
+    static func openOrCreateFolder(_ path: String, gate: SafetyGate) throws -> (Folder, created: [(String, FileIdentity)]) {
+        var existing = Paths.standardized(path)
+        var missing: [String] = []
+        var fd: Int32
+        while true {
+            fd = open(existing, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            if fd >= 0 { break }
+            guard errno == ENOENT, existing != "/" else {
+                throw Failure("The folder \(existing) cannot be opened: \(errnoText()).")
+            }
+            missing.insert(Paths.lastComponent(existing), at: 0)
+            existing = Paths.parent(existing)
+        }
+        var folder = try Folder(fd: fd)
+        var created: [(String, FileIdentity)] = []
+        for name in missing {
+            let target = Paths.join(folder.realPath, name)
+            guard gate.isGranted(canonical: target), !ProtectedPaths.isProtectedDestination(target) else {
+                throw Failure("\(target) is outside the added folders or protected.")
+            }
+            guard mkdirat(folder.fd, name, 0o777) == 0 else {
+                throw Failure("The folder \(target) could not be created: \(errnoText()).")
+            }
+            let next = openat(folder.fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard next >= 0 else { throw Failure("The new folder \(target) could not be opened: \(errnoText()).") }
+            folder = try Folder(fd: next)
+            if let id = identity(in: folder) { created.append((folder.realPath, id)) }
+        }
+        return (folder, created)
+    }
+
+    static func identity(in folder: Folder, _ name: String) -> FileIdentity? {
+        var st = stat()
+        guard fstatat(folder.fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
+        let type = st.st_mode & S_IFMT
+        return FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino),
+                            isDirectory: type == S_IFDIR, isSymlink: type == S_IFLNK)
+    }
+
+    static func identity(in folder: Folder) -> FileIdentity? {
+        var st = stat()
+        guard fstat(folder.fd, &st) == 0 else { return nil }
+        return FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino), isDirectory: true, isSymlink: false)
+    }
+
+    /// Same-volume move. The kernel refuses atomically if anything exists at the destination.
+    static func renameExclusive(_ from: Folder, _ fromName: String, _ to: Folder, _ toName: String) throws {
+        guard renameatx_np(from.fd, fromName, to.fd, toName, UInt32(RENAME_EXCL)) == 0 else {
+            if errno == EEXIST { throw Failure("\(Paths.join(to.realPath, toName)) already exists; Arbor never overwrites.") }
+            throw Failure("Moving \(fromName) failed: \(errnoText()).")
+        }
+    }
+
+    /// Same, from an absolute path, for a source folder this process may not open (the Trash, which
+    /// privacy protection keeps unlistable) but may rename out of.
+    static func renameExclusive(path from: String, _ to: Folder, _ toName: String) throws {
+        guard renameatx_np(AT_FDCWD, from, to.fd, toName, UInt32(RENAME_EXCL)) == 0 else {
+            if errno == EEXIST { throw Failure("\(Paths.join(to.realPath, toName)) already exists; Arbor never overwrites.") }
+            throw Failure("Moving \(from) failed: \(errnoText()).")
+        }
+    }
+
+    /// Moves an item to the Trash and returns where it went.
+    static func trash(_ path: String) throws -> String? {
+        var resulting: NSURL?
+        try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &resulting)
+        return resulting?.path
+    }
+
+    /// Cross-volume copy that is only trusted after it was compared, byte for byte, with the original.
+    static func copyVerified(from source: String, to destination: String) throws {
+        try FileManager.default.copyItem(atPath: source, toPath: destination)
+        guard try sameTree(source, destination) else { throw Failure("The copy of \(source) does not match the original.") }
+    }
+
+    private static func sameTree(_ a: String, _ b: String) throws -> Bool {
+        var sa = stat(), sb = stat()
+        guard lstat(a, &sa) == 0, lstat(b, &sb) == 0, sa.st_mode & S_IFMT == sb.st_mode & S_IFMT else { return false }
+        switch sa.st_mode & S_IFMT {
+        case S_IFLNK:
+            return (try? FileManager.default.destinationOfSymbolicLink(atPath: a)) ==
+                (try? FileManager.default.destinationOfSymbolicLink(atPath: b))
+        case S_IFREG:
+            guard sa.st_size == sb.st_size else { return false }
+            return try sameBytes(a, b)
+        case S_IFDIR:
+            let fm = FileManager.default
+            let left = try fm.contentsOfDirectory(atPath: a).sorted(), right = try fm.contentsOfDirectory(atPath: b).sorted()
+            guard left == right else { return false }
+            for name in left {
+                if try !sameTree(Paths.join(a, name), Paths.join(b, name)) { return false }
+            }
+            return true
+        default:
+            return true
+        }
+    }
+
+    private static func sameBytes(_ a: String, _ b: String) throws -> Bool {
+        guard let ha = FileHandle(forReadingAtPath: a), let hb = FileHandle(forReadingAtPath: b) else { return false }
+        defer { try? ha.close(); try? hb.close() }
+        while true {
+            let ca = try ha.read(upToCount: 1 << 20) ?? Data(), cb = try hb.read(upToCount: 1 << 20) ?? Data()
+            if ca != cb { return false }
+            if ca.isEmpty { return true }
+        }
+    }
+}
+
+extension FileIdentity {
+    func isSameItem(_ other: FileIdentity) -> Bool { device == other.device && inode == other.inode }
+}
+
+/// One move, used by apply and by undo. Re-checks everything against the open folders right before
+/// the rename and reports each stage to the log through the hooks before it happens.
+struct Mover {
+    let gate: SafetyGate
+    var onCreatedFolder: (String, FileIdentity) async throws -> Void = { _, _ in }
+    var onStart: (_ tempPath: String?, _ crossVolume: Bool) async throws -> Void = { _, _ in }
+    var onCopied: (_ copyInode: UInt64) async throws -> Void = { _ in }
+    var onSourceTrashed: (_ trashPath: String) async throws -> Void = { _ in }
+
+    /// `expected` is the identity the caller verified; `checkSource` is false only for undo, whose
+    /// source may sit in the Trash and is vouched for by its recorded identity instead.
+    @discardableResult
+    func move(from: String, to: String, expected: FileIdentity, checkSource: Bool) async throws -> String? {
+        let from = Paths.standardized(from), to = Paths.standardized(to)
+        let srcName = Paths.lastComponent(from)
+        // Undo may restore out of the Trash, which can be renamed out of but not opened.
+        var srcFolder: FileOps.Folder?
+        do { srcFolder = try FileOps.openFolder(Paths.parent(from)) }
+        catch let e as FileOps.Failure where !checkSource && (e.code == EPERM || e.code == EACCES) { srcFolder = nil }
+        let srcReal = srcFolder.map { Paths.join($0.realPath, srcName) } ?? Paths.canonicalItem(from)
+        let found = srcFolder.map { FileOps.identity(in: $0, srcName) } ?? FileIdentity.of(from)
+        guard let current = found, current.isSameItem(expected) else {
+            throw FileOps.Failure("The item at \(from) is not the one Arbor expected; it was left alone.")
+        }
+        if checkSource, !gate.isGranted(canonical: srcReal) || ProtectedPaths.isProtectedItem(srcReal) {
+            throw FileOps.Failure("\(from) is outside the added folders or protected.")
+        }
+        func renameSource(to folder: FileOps.Folder, _ name: String) throws {
+            if let srcFolder { try FileOps.renameExclusive(srcFolder, srcName, folder, name) }
+            else { try FileOps.renameExclusive(path: srcReal, folder, name) }
+        }
+
+        let (dstFolder, created) = try FileOps.openOrCreateFolder(Paths.parent(to), gate: gate)
+        for (path, id) in created { try await onCreatedFolder(path, id) }
+        let dstName = Paths.lastComponent(to)
+        let dstReal = Paths.join(dstFolder.realPath, dstName)
+        guard gate.isGranted(canonical: dstReal), !ProtectedPaths.isProtectedDestination(dstReal) else {
+            throw FileOps.Failure("\(to) is outside the added folders or protected.")
+        }
+        if current.isDirectory, Paths.isInside(dstReal, srcReal) {
+            throw FileOps.Failure("A folder cannot be moved into itself.")
+        }
+
+        if let existing = FileOps.identity(in: dstFolder, dstName) {
+            guard existing.isSameItem(current), Paths.sameKey(srcReal, dstReal) else {
+                throw FileOps.Failure("\(to) already exists; Arbor never overwrites.")
+            }
+            if Paths.sameBytes(srcReal, dstReal) { return nil }
+            guard let srcFolder else { throw FileOps.Failure("\(to) already exists; Arbor never overwrites.") }
+            // Same file under another case or normalization: two steps through a temporary name.
+            let temp = ".arbor-rename-\(UUID().uuidString.prefix(8))"
+            try await onStart(Paths.join(srcFolder.realPath, temp), false)
+            try FileOps.renameExclusive(srcFolder, srcName, srcFolder, temp)
+            do { try FileOps.renameExclusive(srcFolder, temp, dstFolder, dstName) }
+            catch { try? FileOps.renameExclusive(srcFolder, temp, srcFolder, srcName); throw error }
+            return nil
+        }
+
+        if dstFolder.device == current.device {
+            try await onStart(nil, false)
+            try renameSource(to: dstFolder, dstName)
+            return nil
+        }
+
+        // Another volume: copy under a hidden name, verify, give it its name, then Trash the original.
+        let temp = ".arbor-copy-\(UUID().uuidString.prefix(8))"
+        let tempReal = Paths.join(dstFolder.realPath, temp)
+        try await onStart(tempReal, true)
+        do { try FileOps.copyVerified(from: srcReal, to: tempReal) }
+        catch {
+            if FileOps.identity(in: dstFolder, temp) != nil { _ = try? FileOps.trash(tempReal) }
+            throw error
+        }
+        guard let copy = FileOps.identity(in: dstFolder, temp) else { throw FileOps.Failure("The copy disappeared.") }
+        try await onCopied(copy.inode)
+        do { try FileOps.renameExclusive(dstFolder, temp, dstFolder, dstName) }
+        catch { _ = try? FileOps.trash(tempReal); throw error }
+        guard let still = srcFolder.map({ FileOps.identity(in: $0, srcName) }) ?? FileIdentity.of(srcReal),
+              still.isSameItem(current) else {
+            return "Copied and verified; the original changed during the copy and was left at \(from)."
+        }
+        do {
+            if let trashed = try FileOps.trash(srcReal) { try await onSourceTrashed(trashed) }
+            return nil
+        } catch {
+            return "Copied and verified; the original could not be moved to the Trash and is still at \(from)."
+        }
+    }
+}
