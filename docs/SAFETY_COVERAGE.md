@@ -7,7 +7,12 @@ Paths used below:
 - **M** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwaySecurityTests/` (Mythos owns these; read-only for Astra)
 - **C** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwayCoreTests/` (Opus/Sonnet)
 
-Fable, 2026-11-28 06:09 (newest; supersedes everything below where it differs):
+Fable, 2026-11-28 07:02 (newest; supersedes everything below where it differs):
+- **Second full green of the release gate (confirming run):** `scripts/check.sh` with the soak, started at 372c851 on a quiet tree (only docs changed during it), 07:02: all 21 checks PASS. Core 118/118, safety 110/110, security 126/126, app-model 14/14, smoke passed. It is the first full check covering opus 19e9e17 (autorelease) and b216644 (cancel tail in one transaction), sonnet 5dd7ec7 (AS-024) and 19b4181, and my harness changes bf25b08.
+- Soak in that run: every cycle restored 100,000; file descriptors 8/8/8; judged live heap 1.76 / 1.79 / 1.78 MB after the three cycles, flat (it grew 9.1 MB per cycle in the first green run, before 19e9e17). Peak footprint during a cycle was 390 to 433 MB and is reported, not judged.
+- Limits unchanged: not a release clearance; rendered windows, real privacy prompts, real iCloud placeholders and power loss are not covered by any automated check.
+
+Fable, 2026-11-28 06:09 (superseded where the paragraph above differs):
 - **First full green of the release gate:** `scripts/check.sh` with the soak, commit 7c48584, frozen tree, 2026-11-28 04:38: all 21 checks PASS. Core 118/118, safety 110/110, security 123/123, app-model 13/13, smoke passed, soak passed (100,000 files x 3 cycles; every cycle restored 100,000; file descriptors 8/8/8; judged live heap 15.5 / 24.6 / 33.8 MB).
 - The gate changed during Phase D, all in `scripts/check.sh`: it accepts a closed status written in a finding's heading (with negative cases); the opt-in `PerfProbeTests` counts as a measurement; the soak runs as its own pinned step; the debug-switch tripwire covers every environment name the sources read and fails if a listed switch no longer exists in Sources.
 - Test harness: every `hdiutil` call in my disk-image helper has a 90 s limit, runs in its own process group and is retried up to 3 times (bf25b08). `write_jail.py` turns a stop signal into a clean exit and detaches images mounted under its own temp folder. Checked by stopping a run mid-test: no image stayed mounted. NOT covered: a hard kill of the wrapper itself, and the stopped run's temp folder can remain in `/private/tmp`.
