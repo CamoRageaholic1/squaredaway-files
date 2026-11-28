@@ -12,8 +12,8 @@ Owner's standing order (2026-11-27): every pane stays busy until this ships. Mai
 ## Contract changes approved 2026-11-27 (read `Sources/ArborCore/API.swift` and the answers in `docs/CHANGES.md`)
 `FileSnapshot`; `PlanItem.expectedSource`; issues `sourceChanged` and `invalidPlan`; `plan(manual:roots:)`; apply accepts only engine-issued, single-use plans and re-checks everything before each change; kernel no-overwrite rename; `OperationEntry.resultIdentity / sourceTrashPath / tagWasPresent`; outcomes `pending` and `needsRecovery`; `RunCompletion` on `OperationRun`; one mutation run at a time per support directory; undo by stored run ID; shared bounded rule limits.
 
-## Name change (2026-11-27): the product is SquaredAway
-See `docs/CONTRACT.md`. sonnet: N1, user-facing name, bundle name, bundle id `dev.camozeroday.squaredaway`, support folder name, About panel, `bundle.sh` output `SquaredAway.app`; do it right after your current item. grok: N2, finish the name check by verifying **SquaredAway** (GitHub, Homebrew, App Store, nearby products) and report any hard conflict to the chief at once; then rename the product in every doc. Everyone else: internal `Arbor*` identifiers stay until the chief's coordinated rename.
+## Name change (2026-11-28): the product is SquaredAway Files
+Plain "SquaredAway" collides with a shipping app, so the owner added the qualifier. Details in `docs/CONTRACT.md`. sonnet: N3, change the user-facing name to `SquaredAway Files`, bundle `SquaredAway Files.app`, bundle id `dev.camozeroday.squaredawayfiles`, support folder `SquaredAway Files`; check every script handles the space in the name (quote paths). grok: N4, check "SquaredAway Files" and `squaredaway-files` (GitHub, Homebrew, App Store, nearby products), add the result to `docs/research/NAME_CHECK.md`, report a hard conflict with a `CONFLICT:` line, then update every doc to the full name. Everyone else: internal `Arbor*` identifiers stay.
 
 ## opus (engine lead: the critical path)
 - O1. Planner: finish `RulePlanner`, add `plan(manual:roots:)`, fill `expectedSource`, register issued plans. Delete `Sources/ArborCore/APIShim.swift` in the same commit.
