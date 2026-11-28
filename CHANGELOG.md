@@ -8,6 +8,6 @@ Watch folders, a duplicate finder, and a disk usage view are not in this release
 
 ### Added
 
-- The product name is SquaredAway. Internal module names still use the working name.
+- The user-facing name is SquaredAway Files. The app bundle is `SquaredAway Files.app`, the bundle identifier is `dev.camozeroday.squaredawayfiles`, and the support folder is `SquaredAway Files`. Internal module names still use the working name. The built binaries stay `.build/local/Arbor` and `.build/debug/Arbor`.
 - Documentation for building, rules, privacy, permissions, keyboard shortcuts, and contributing.
 - GitHub issue forms, a pull request safety checklist, and a security policy.

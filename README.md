@@ -1,12 +1,12 @@
-# SquaredAway
+# SquaredAway Files
 
-SquaredAway is an open source macOS app that shows your folders as a file tree. You write rules that move, rename, tag, or trash files, and SquaredAway lists every change before it writes anything.
+SquaredAway Files is an open source macOS app that shows your folders as a file tree. You write rules that move, rename, tag, or trash files, and SquaredAway Files lists every change before it writes anything.
 
-SquaredAway stays on this Mac. It previews every change before applying it. You can undo the last run. The only removal is the Trash. There is no telemetry and no network use.
+SquaredAway Files stays on this Mac. It previews every change before applying it. You can undo the last run. The only removal is the Trash. There is no telemetry and no network use.
 
 ## In this release
 
-This release is milestones 1 to 3. The app in this checkout runs that flow on an in-memory engine: you can browse a real folder, and apply does not change it. Real-file apply starts when the on-disk engine is connected.
+This release is milestones 1 to 3. A release build runs that flow on the on-disk engine: apply changes the folders you added, and only after the preview. A debug build does the same unless `ARBOR_MOCK=1`, which uses an in-memory engine and does not write real folders. That switch is absent from a release build.
 
 - A tree of one or more folders you choose. Each row shows the name, size, item count, and modified date. You can sort by name, size, or date.
 - The tree loads one level at a time. A package (`.app`, `.photoslibrary`, `.xcodeproj`, `.bundle`, and the same kind of bundle) is one item. Symlinks are listed and never followed. An iCloud file that is not downloaded is marked and never read. `.DS_Store`, `._` files, and Time Machine folders are skipped.
@@ -25,7 +25,7 @@ This release is milestones 1 to 3. The app in this checkout runs that flow on an
 
 ## Build
 
-SquaredAway needs macOS 14 or later.
+SquaredAway Files needs macOS 14 or later.
 
 With Xcode, SwiftPM works:
 
@@ -52,16 +52,22 @@ With the Command Line Tools:
 ```sh
 ./scripts/build.sh
 ./scripts/bundle.sh
-open .build/local/SquaredAway.app
+open ".build/local/SquaredAway Files.app"
 ```
 
-`./scripts/bundle.sh --build` runs the build first. The bundle identifier is `dev.camozeroday.squaredaway`. The script signs the app ad hoc so it can launch on this Mac. The built executable is still `.build/local/Arbor` (and `.build/debug/Arbor` after `swift build`). The bundle names that binary `SquaredAway` inside `SquaredAway.app`.
+`./scripts/bundle.sh --build` runs the build first. The bundle identifier is `dev.camozeroday.squaredawayfiles`. The script signs the app ad hoc, with the hardened runtime, so it can launch on this Mac. That signature is not a Developer ID signature. The built executable is still `.build/local/Arbor` (and `.build/debug/Arbor` after `swift build`). Inside the bundle the executable has no space in its name:
 
-This checkout still applies changes through an in-memory engine. Browsing a real folder does not write it. Apply skips real files. Export writes only the JSON file you choose, and it will not replace a file that is already there.
+```sh
+".build/local/SquaredAway Files.app/Contents/MacOS/SquaredAwayFiles"
+```
+
+`./scripts/bundle.sh --sandbox` is a release-only variant that adds the app sandbox. The default bundle does not.
+
+Export writes only the JSON file you choose, and it will not replace a file that is already there.
 
 ## Permissions
 
-You normally grant SquaredAway a folder by picking it in the open panel. macOS may also ask to read Desktop, Documents, Downloads, or iCloud Drive. Full Disk Access is the wider grant, for when those prompts are not enough. SquaredAway still only organizes folders you added, and it refuses protected system paths.
+You normally grant SquaredAway Files a folder by picking it in the open panel. macOS may also ask to read Desktop, Documents, Downloads, or iCloud Drive. Full Disk Access is the wider grant, for when those prompts are not enough. SquaredAway Files still only organizes folders you added, and it refuses protected system paths.
 
 Details are in [docs/PERMISSIONS.md](docs/PERMISSIONS.md).
 
@@ -77,7 +83,7 @@ Details are in [docs/PERMISSIONS.md](docs/PERMISSIONS.md).
 
 ## License
 
-SquaredAway is released under the MIT license. See [LICENSE](LICENSE). The maker's mark is not covered by that license. See [ATTRIBUTION.md](ATTRIBUTION.md).
+SquaredAway Files is released under the MIT license. See [LICENSE](LICENSE). The maker's mark is not covered by that license. See [ATTRIBUTION.md](ATTRIBUTION.md).
 
 <p align="center">
   <img src="assets/attribution/CamoZeroDay_Makers_Mark_Dark.png" alt="Engineered by CamoZeroDay. Engineered with intent." width="420">

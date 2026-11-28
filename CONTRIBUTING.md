@@ -1,6 +1,6 @@
 # Contributing
 
-SquaredAway is a local macOS file organizer. The safety invariants below are the product. A change that breaks one of them is not ready, even if the tests are green.
+SquaredAway Files is a local macOS file organizer. The safety invariants below are the product. A change that breaks one of them is not ready, even if the tests are green.
 
 The public engine surface is `Sources/ArborCore/API.swift`. Do not change a signature there. If you need a new one, append a request to `docs/CHANGES.md` (what, why, and the proposed signature) and keep working against the current contract.
 

@@ -8,7 +8,7 @@ These shortcuts are in the app. A move, a rename, and Trash still go through a p
 | Space | Open or close Quick Look for the selected item. An iCloud file that is not downloaded is not previewed, and neither is a symlink. |
 | Return | Rename the selected item in place. Enter does the same. The new name is not written until you apply the preview. Escape cancels the edit. A name cannot contain `/` or `:`. |
 | Command-Delete | Move the selected item to the Trash, after a preview. While a text field is active, this key deletes back to the start of the line instead. |
-| Command-Z | Undo the last run. SquaredAway asks first and lists what will be restored. While a text field is active, Command-Z is ordinary text undo. |
+| Command-Z | Undo the last run. SquaredAway Files asks first and lists what will be restored. While a text field is active, Command-Z is ordinary text undo. |
 
 Undo skips an item whose original place is now occupied. It does not overwrite.
 
