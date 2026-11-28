@@ -151,15 +151,15 @@ A preview can be used once. Applying it again, or applying one that was edited, 
 
 ## Undoing
 
-Undo Last Run (the toolbar, or Command-Z when you are not typing in a text field) looks up the newest run. If that run was already undone, or it has no completed change, the alert is "Nothing to undo" / "There is no applied run to reverse." The menu does not list older runs. To reverse the run you just finished, use Undo This Run… on its result sheet before you start another one.
+Undo Last Run (the toolbar, the Organize menu, or Command-Z when you are not typing in a text field) looks up the newest run that still has a completed change. If that run was already undone, it offers the next one it can still reverse, from the 25 most recent runs. If none of those can be reversed, the alert is "Nothing to undo" / "No applied run is left to reverse." Undo This Run… on a result sheet reverses that sheet's run.
 
 The confirmation names the run, shows when it was applied, and lists each change in reverse. It says nothing is overwritten: if an original spot is taken, that item is skipped. A cancelled run says only the finished part is listed. A run that needs recovery says only changes the app can prove are listed.
 
-Undo N Changes starts the restore. The sheet then says "Restoring…". When it finishes, it counts how many were restored and how many could not be restored. A full restore says "Everything Was Restored". A skip includes the reason under that row.
+Undo N Changes starts the restore. The sheet then says "Restoring…". When it finishes, it counts how many were restored and how many could not be restored. If every listed change was restored, it says "Everything Was Restored". If the run had nothing left to undo, it says "Nothing Was Changed" and says the run may already have been undone. A skip includes the reason under that row.
 
 Folders the run created are moved to the Trash afterward only if they are still the same folders and empty apart from `.DS_Store`. They are not deleted outright. A folder that still holds something else is left in place.
 
-Command-Z while a text field is active is ordinary text undo. Command-Shift-Z is text redo. It does not run the organize action again.
+Command-Z while a text field is active is ordinary text undo. The Edit menu still titles that item "Undo Last Run…". Command-Shift-Z is the Edit menu item "Redo Typing". It does not run the organize action again.
 
 ## Warnings and banners
 

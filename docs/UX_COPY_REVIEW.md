@@ -93,3 +93,29 @@ These already say what happened and what to do. Do not rewrite them for tone.
 - Quick Look help on Show Preview, and the auto-preview caption that Show Preview or Space is required.
 - Validation sentences in `RuleDrafts.swift` ("Enter at least one extension.", "Invalid regular expression.", "Use whole days.", "Unknown token …", and the rest). They name the fix.
 - Quit overlay: "Finishing the current change before quitting…"
+
+## Labels after the accessibility pass
+
+Read from `Sources/Arbor` on 2026-11-28, after the menu and toolbar strings had changed. No Swift was edited. This pass did not walk VoiceOver. The items above are the earlier request. They stay as the record of what was asked.
+
+These labels are clear and can stay:
+
+- "Redo Typing" (Edit menu, Command-Shift-Z). It does not sound like a second apply.
+- "Remove from Sidebar (Keeps Files)".
+- "Move to Trash…" on the menu that opens a preview.
+- "Rule enabled" on the editor switch. The list toggle is the separate label "Enable" plus the rule name.
+- "Add rule" (Command-N, rule editor only), "Delete rule", "Move rule up", "Move rule down".
+- "Open Quick Look Panel" on the tree's context menu, next to the inspector button "Show Preview". They are different actions. The help on Show Preview already says Space opens the panel.
+- "Stopping after the current item…" while Cancel is in progress.
+- "Demo data", with help that the mock changes nothing on disk.
+- "Building preview" and "Loading" on the small spinner.
+- The system sidebar button comes from `NavigationSplitView`. There is no custom "Hide Sidebar" string in this target.
+
+Wording still worth a change:
+
+1. Two controls are titled "Undo Last Run…". The Edit menu item (`ArborApp.swift`, Command-Z) undoes typing while a text field is active, and otherwise looks up a run. The toolbar and the Organize menu call `requestUndoLastRun()` and do not undo typing. Same words, different behavior. Suggest help on the Edit item: "Undoes typing while a text field is active. Otherwise, undoes the last run."
+2. "New Rule Set" opens the rule editor immediately (`AppModel.newRuleSet`) and has no ellipsis. "Edit Rules…" and "Import Rule Set…" do. Suggest "New Rule Set…".
+3. The sidebar Add menu's accessibility label is "Add folder or rule set". The menu also contains "Import Rule Set…". Suggest naming the import.
+4. The sort-direction button's label is "Ascending" or "Descending" (`ContentView.swift`). Suggest "Sort ascending" and "Sort descending".
+5. A rule row's warning icon says "Has problems". It does not say the rule cannot be saved. Suggest "This rule cannot be saved yet."
+6. When an undo restores nothing and skips nothing, the sheet title is "Nothing Was Changed" and the description says the run had nothing left to undo. The alert for no remaining run is "Nothing to undo" / "No applied run is left to reverse." Keep those two cases easy to tell apart. "Nothing Left to Undo" would match the sheet description more closely than "Nothing Was Changed".
