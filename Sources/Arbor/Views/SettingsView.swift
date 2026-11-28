@@ -27,6 +27,16 @@ struct GeneralSettings: View {
             Toggle("Preview files in the inspector as I select them", isOn: $autoPreview)
             Text("Off by default: files you did not make are only rendered when you click Show Preview or press Space.")
                 .font(.caption).foregroundStyle(.secondary)
+            Section("Folder access") {
+                Text("\(AppInfo.name) only opens folders you choose. macOS may ask your permission the first time for Desktop, Documents or Downloads: allow it.")
+                Text("You do not need Full Disk Access. The one place it helps is looking inside the Trash to show where files are after a run was interrupted; without it, that report says it could not look.")
+                HStack {
+                    Button("Files and Folders\u{2026}") { PrivacySettings.openFilesAndFolders() }
+                    Button("Full Disk Access\u{2026}") { PrivacySettings.openFullDiskAccess() }
+                }
+                .accessibilityElement(children: .contain)
+            }
+            .font(.callout).foregroundStyle(.secondary)
             Section("Safety") {
                 Label("Every change is shown in a preview before anything moves.", systemImage: "eye")
                 Label("Nothing is ever deleted. Removed items go to the Trash.", systemImage: "trash")

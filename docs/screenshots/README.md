@@ -32,3 +32,7 @@ To regenerate them: `./scripts/bundle.sh --debug`, then run the app with the `AR
 | `08-restore-issue-banner.png` | Launching when a saved folder is gone: a dismissible banner names it and says why, instead of silently dropping it. |
 | `09-interrupted-run-banner.png` | Launching after the app was killed in the middle of a run (a 4,000-file rename was stopped by a hard kill: 270 renamed, 3,730 not). The banner says exactly that and offers "Where Are My Files?" and "Undo the Finished Part…". |
 | `10-where-are-my-files.png` | The recovery sheet for that run: for anything the engine cannot prove it says where each item is. Here every change is accounted for, so nothing is uncertain. |
+| `11-first-run.png` | What a new user sees: one clear action ("Choose Folder…"), a shortcut to Downloads, what will and will not happen (a preview first, nothing deleted, everything undoable), and a note that macOS may ask permission the first time. |
+| `12-no-rules-hint.png` | After the first folder is added and before any rule set exists: the tree, and a line saying what to do next ("New Rule Set…"). |
+| `13-cannot-open-folder.png` | A folder macOS will not let the app open (made here with a folder that has no permissions): the pane says why in plain words, shows the system's own sentence, and offers Open Privacy Settings, Try Again, and Remove from Sidebar. |
+

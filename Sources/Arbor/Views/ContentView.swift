@@ -148,6 +148,95 @@ struct RuleSetIssuesBanner: View {
     }
 }
 
+/// What a brand-new user sees: one clear action, and what will and will not happen.
+struct FirstRunView: View {
+    let model: AppModel
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "folder.badge.gearshape").font(.system(size: 44)).foregroundStyle(.secondary).accessibilityHidden(true)
+            Text("Choose a folder to tidy").font(.title2.weight(.semibold))
+            VStack(spacing: 6) {
+                Text("You will see the folder as a tree. Then you write rules, such as \u{201C}PDFs go to Documents\u{201D}, and look at a preview of every change before anything moves.")
+                Text("Nothing is ever deleted: removed items go to the Trash, and every run can be undone.")
+            }
+            .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440)
+            Button("Choose Folder\u{2026}") { model.addFolders() }
+                .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
+            Button("Start with Downloads\u{2026}") { model.addDownloadsFolder() }
+                .buttonStyle(.link)
+                .help("Opens the folder chooser on your Downloads folder")
+            Text("macOS may ask permission the first time for Desktop, Documents or Downloads. Say Allow: \(AppInfo.name) only opens folders you choose.")
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440).padding(.top, 6)
+        }
+        .padding(30)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// The selected folder cannot be shown. Says why in plain words and what the user can do.
+struct FolderProblemView: View {
+    let model: AppModel
+    let folder: URL
+    let message: String
+
+    private var looksLikePermission: Bool {
+        let m = message.lowercased()
+        return m.contains("permission") || m.contains("not permitted") || m.contains("operation not")
+    }
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Can\u{2019}t open \u{201C}\(folder.lastPathComponent)\u{201D}", systemImage: "lock.trianglebadge.exclamationmark")
+        } description: {
+            VStack(spacing: 6) {
+                Text(looksLikePermission
+                     ? "macOS is not letting \(AppInfo.name) open this folder. This usually means permission was declined, or the folder is protected."
+                     : "The folder could not be read. It may have been moved, deleted, or its disk disconnected.")
+                Text(message).font(.caption).foregroundStyle(.secondary)
+                if looksLikePermission {
+                    Text("Allow it in System Settings, then try again. Or choose the folder again with Choose Folder, which gives access to exactly that folder.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        } actions: {
+            if looksLikePermission {
+                Button("Open Privacy Settings") { PrivacySettings.openFilesAndFolders() }
+            }
+            Button("Try Again") { model.retrySelectedRoot() }
+            Button("Remove from Sidebar") { model.removeRoot(folder) }
+        }
+    }
+}
+
+/// Opens the macOS privacy pages (a local system link; nothing is sent anywhere).
+enum PrivacySettings {
+    static func openFilesAndFolders() { open("com.apple.preference.security?Privacy_FilesAndFolders") }
+    static func openFullDiskAccess() { open("com.apple.preference.security?Privacy_AllFiles") }
+    private static func open(_ pane: String) {
+        if let url = URL(string: "x-apple.systempreferences:\(pane)") { NSWorkspace.shared.open(url) }
+    }
+}
+
+/// Shown above the tree until the first rule set exists: what to do next.
+struct NoRulesHint: View {
+    let model: AppModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "list.bullet.rectangle").foregroundStyle(.secondary).accessibilityHidden(true)
+            Text("No rules yet. Make a rule set to see what it would do to this folder.").font(.callout)
+            Spacer()
+            Button("New Rule Set\u{2026}") { model.newRuleSet() }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(Color.accentColor.opacity(0.10))
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .contain)
+    }
+}
+
 struct TreePane: View {
     @Bindable var model: AppModel
 
@@ -159,16 +248,16 @@ struct TreePane: View {
             if !model.ruleSetIssues.isEmpty { RuleSetIssuesBanner(model: model) }
             if let run = model.interruptedRun { InterruptedRunBanner(model: model, run: run) }
             if model.selectedRoot == nil {
-                ContentUnavailableView {
-                    Label("No Folder", systemImage: "folder")
-                } description: {
-                    Text("Add a folder to see it as a tree. Downloads is a good first one.")
-                } actions: {
-                    Button("Add Folder\u{2026}") { model.addFolders() }
-                }
+                FirstRunView(model: model)
+            } else if let problem = model.treeProblem, let root = model.selectedRoot {
+                header
+                Divider()
+                FolderProblemView(model: model, folder: root, message: problem)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 header
                 Divider()
+                if model.ruleSets.isEmpty { NoRulesHint(model: model) }
                 TreeView(controller: model.tree)
             }
         }

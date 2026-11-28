@@ -91,6 +91,9 @@ enum DemoDriver {
                     case .cancelled(let r): done = r?.entries.filter { $0.outcome == .done }.count ?? -1; completion = "cancelled"
                     default: break }
                     print("demo: load: cancel took \(loadMs(since: t)) ms to take effect; run is \(completion) with \(done) changes done")
+                case "lock": chmod("/private/tmp/SquaredAwayDemo/\(arg)", 0)
+                case "unlock": chmod("/private/tmp/SquaredAwayDemo/\(arg)", 0o755)
+                case "retry": model.retrySelectedRoot()
                 case "crash": kill(getpid(), SIGKILL)      // a hard kill: no Quit, no cleanup, like a crash or power loss
                 case "demotree": await makeDemoTree(model: model, name: arg.isEmpty ? "Downloads" : arg)
                 case "expand": model.tree.debugExpand(named: arg)

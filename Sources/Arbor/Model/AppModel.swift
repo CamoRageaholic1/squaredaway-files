@@ -110,6 +110,10 @@ final class AppModel {
     private(set) var pending: PendingRequest?
     var isPlanning: Bool { pending == .planning }
     var isLoadingTree = false
+    /// Why the selected folder cannot be shown (macOS blocked it, it is gone, ...). Shown in the tree pane with what
+    /// to do about it, instead of only an alert that disappears.
+    var treeProblem: String?
+    @ObservationIgnored private var loadingRoot = false
     private(set) var isShuttingDown = false
     private(set) var isCancellingApply = false
     var planSession: PlanSession?
@@ -144,15 +148,24 @@ final class AppModel {
         tree.onDropMove = { [weak self] node, folder in self?.requestMove(node, into: folder) }
         tree.onTrash = { [weak self] node in self?.requestTrash(node) }
         tree.onError = { [weak self] msg in
-            self?.alert = AlertInfo(title: "Could not read folder",
-                message: "\(msg)\n\nCheck that the folder is still there and that \(AppInfo.name) may open it (System Settings > Privacy & Security > Files and Folders).")
+            guard let self else { return }
+            if self.loadingRoot {
+                self.treeProblem = msg            // the folder itself cannot be shown: explain it in the pane
+            } else {
+                self.alert = AlertInfo(title: "Could not read folder",
+                    message: "\(msg)\n\nCheck that the folder is still there and that \(AppInfo.name) may open it (System Settings > Privacy & Security > Files and Folders).")
+            }
         }
         dropObserver = NotificationCenter.default.addObserver(forName: .arborDropRefused, object: nil, queue: .main) { [weak self] note in
             let message = note.userInfo?["message"] as? String ?? "That move is not possible."
             MainActor.assumeIsolated { if self?.isBusy == false { self?.alert = AlertInfo(title: "Cannot move there", message: message) } }
         }
         tree.onSortChange = { [weak self] s, ascending in self?.sort = s; self?.sortAscending = ascending }
-        tree.onLoadingChange = { [weak self] loading in self?.isLoadingTree = loading }
+        tree.onLoadingChange = { [weak self] loading in
+            self?.isLoadingTree = loading
+            self?.loadingRoot = loading
+            if loading { self?.treeProblem = nil }
+        }
         // Coming back from another app: files may have changed while the preview sat open.
         activationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -342,6 +355,13 @@ final class AppModel {
     /// Quit: stop new work, ask a running apply to stop, WAIT for apply and undo to reach a safe point, and only
     /// then give up folder access. Cancellation is cooperative, so this can take a moment; the app stays alive
     /// ("finishing") rather than pretending it has stopped.
+    /// Reads the selected folder again (after the user allowed it in System Settings, or reconnected a disk).
+    func retrySelectedRoot() {
+        guard let root = selectedRoot else { return }
+        treeProblem = nil
+        tree.setRoot(root)
+    }
+
     func dismissRestoreIssues() { restoreIssues = [] }
     func dismissRuleSetIssues() { ruleSetIssues = [] }
 
@@ -363,6 +383,7 @@ final class AppModel {
         case .root(let url):
             guard url != selectedRoot else { return }
             cancelPendingRequest()                      // an answer for the old folder must not show up
+            treeProblem = nil
             markStale("You selected another folder. This preview is unchanged; refresh it, or close it and preview the folder you selected.")
             selectedRoot = url
             selectedNode = nil
@@ -374,8 +395,14 @@ final class AppModel {
         }
     }
 
-    func addFolders() {
+    /// The first-run shortcut: the same panel, opened on Downloads.
+    func addDownloadsFolder() {
+        addFolders(startingAt: FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first)
+    }
+
+    func addFolders(startingAt start: URL? = nil) {
         let panel = NSOpenPanel()
+        panel.directoryURL = start
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = true
