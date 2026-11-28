@@ -48,3 +48,10 @@ Identity is already set in the repo (CamoZeroDay noreply). Commit only your own 
 
 ## Security review (added 2026-11-27)
 Mythos (pane `mythos`) reviews security and durability and writes findings to `docs/SECURITY_REVIEW.md`. Mythos does not fix code. Opus fixes engine findings, Sonnet fixes app findings: when `docs/STATUS.md` names finding IDs for your pane, Critical and High come before new features. Say in `docs/STATUS.md` which commit fixed which ID so Mythos can retest. If you disagree with a finding, say why under it in `docs/CHANGES.md`; the chief decides.
+
+## Release gate (owner's rule, 2026-11-27)
+Nobody outside this team downloads Arbor until it is tried and true. Open source does not change that: an unproven file-moving tool with the owner's name on it is bad practice. So, until the owner personally signs off:
+- The repo stays private. No GitHub, no public mirror, no public issue tracker.
+- No release artifacts anywhere: no tagged release, no downloadable .app, .dmg or .zip, no Homebrew cask or tap, no package registry.
+- Launch material in `docs/launch/` is draft only. Nothing is posted, announced or submitted.
+- "Tried and true" means at least: every safety and security finding closed or accepted in writing by the owner, all three test suites green, and the owner has run it on his own real folders for a stretch and is satisfied. The owner decides when that bar is met, not the team.
