@@ -30,7 +30,9 @@ if MODE not in ([], ["--preflight"], ["--self-test"], ["--jail-self-test"]):
 if MODE == ["--jail-self-test"]:
     os.execv(sys.executable, [sys.executable, str(ROOT / "Tests/ArborCoreSafetyTests/write_jail.py"), "--self-test"])
 
-DEBUG_MARKERS = ("ARBOR_DEMO", "ARBOR_MOCK")
+# Debug-only switches that must never be in the release binary. Each must still exist in Sources/
+# (checked below), so renaming a switch cannot leave this tripwire looking for a string that is gone.
+DEBUG_MARKERS = ("ARBOR_DEMO", "ARBOR_MOCK", "ARBOR_SUPPORT_DIR")
 NETWORK_TOKENS = ("URLSession", "NSURLSession", "NSURLConnection", "URLRequest", "NSURLRequest",
                   "NWConnection", "NWListener", "NWBrowser", "CFNetwork", "CFSocket", "CFStreamCreatePairWithSocketToHost",
                   "Sparkle", "MetricKit", "MXMetricManager")
@@ -216,6 +218,11 @@ if built:
     if not executable.is_file():
         fail("release executable missing: " + str(executable))
     else:
+        source_text = "\n".join(p.read_text(errors="replace") for p in (ROOT / "Sources").rglob("*.swift"))
+        stale = [m for m in DEBUG_MARKERS if m not in source_text]
+        if stale:
+            fail("debug-switch tripwire is stale: not found anywhere in Sources/: " + ", ".join(stale)
+                 + " (a switch was renamed; update DEBUG_MARKERS in scripts/check.sh)")
         try:
             hits = binary_hits(read_command(["/usr/bin/strings", "-a", str(executable)]),
                                read_command(["/usr/bin/nm", "-u", str(executable)]))
