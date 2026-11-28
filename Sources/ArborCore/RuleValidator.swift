@@ -79,6 +79,8 @@ struct CompiledRule: @unchecked Sendable {   // NSRegularExpression is immutable
 
     init(_ rule: Rule) throws {
         self.rule = rule
+        // A rule must say what it applies to; an empty list must never mean "everything".
+        guard !rule.conditions.isEmpty else { throw RuleValidator.fail(rule, "add at least one condition") }
         guard rule.conditions.count <= RuleValidator.maxConditions else {
             throw RuleValidator.fail(rule, "more than \(RuleValidator.maxConditions) conditions")
         }
@@ -136,7 +138,7 @@ struct CompiledRule: @unchecked Sendable {   // NSRegularExpression is immutable
         }
     }
 
-    /// A rule with no conditions matches nothing: a half-built rule must never mean "everything".
+    /// Belt and braces: validation already refuses a rule with no conditions; if one ever got here it matches nothing.
     func matches(_ item: ItemInfo, now: Date) throws -> Bool {
         guard !conditions.isEmpty else { return false }
         switch rule.matchMode {

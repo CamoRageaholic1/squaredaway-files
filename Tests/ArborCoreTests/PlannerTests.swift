@@ -22,12 +22,12 @@ private func names(_ p: Plan) -> [String] { p.items.map { $0.op.source.lastPathC
 private func targets(_ p: Plan) -> [String] { p.items.compactMap { $0.op.destination?.lastPathComponent } }
 
 @Suite struct PlannerTests {
-    @Test func firstMatchWinsDisabledSkippedEmptyMatchesNothing() async throws {
+    @Test func firstMatchWinsDisabledSkippedEmptyRefused() async throws {
         let d = try TempDir(); defer { d.remove() }
         try d.file("Report.PDF"); try d.file("notes.txt")
+        await #expect(throws: ArborError.self) { _ = try await plan(d, [rule("empty", [], .moveToTrash)]) }
         let p = try await plan(d, [
             rule("off", [.isKind(.file)], .moveToTrash, enabled: false),
-            rule("empty", [], .moveToTrash),
             rule("pdf", [.extensionIn(["pdf"])], .addTag("PDF")),
             rule("files", [.isKind(.file)], .addTag("File")),
         ])
