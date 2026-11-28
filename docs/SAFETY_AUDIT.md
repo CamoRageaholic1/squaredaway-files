@@ -2,7 +2,7 @@
 
 ## Current verdict
 
-**NOT CLEARED (Fable, 2026-11-28 01:44). AS-001 to AS-019 are fixed and independently verified. Open: AS-021 (Medium, sonnet: a run cut short by Quit or a crash is never reported), AS-020 (Low, opus: Mover checks identity before its last await), AS-022 and AS-023 (Low, sonnet: rule editor trims condition text; accepts numbers that crash on save). No open High or Critical in this file. The full all-team release check has not yet been seen green.**
+**NO OPEN FINDING IN THIS FILE (Fable, 2026-11-28 02:12). AS-001 to AS-023 are fixed and independently verified with their tests: full jailed safety suite 110/110 and app-model probes 13/13 at engine 99873c7. This is not a release clearance: the full release check has not yet been seen green (Phase D, on the frozen tree), and the limits listed in `docs/SAFETY_COVERAGE.md` stand. The full all-team release check has not yet been seen green.**
 
 The live factory landed in cb0b006; `SafetyRuntime.engineAvailable` is now true. Test execution uses `scripts/check.sh` and the fail-closed `write_jail.py` wrapper. Compilation is outside the jail; each test binary and its descendants may write only its dedicated temp root, `.build`, the user's Trash, and `/dev`. The wrapper's owned canaries verify denied outside write, source rename and symlink escape before any test runs. Foundation ignores TMPDIR under this sandbox on this Mac, so fixtures must use `ARBOR_TEST_TEMP_ROOT` explicitly.
 
@@ -420,7 +420,7 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 
 **Severity reason:** no file is lost and undo still works, but a half-done run is invisible unless the user thinks to press Undo, and Quit cancels a running apply without asking.
 
-**Status:** OPEN. **Owner:** sonnet (app). **Where:** `Sources/Arbor/Model/AppModel.swift:184-204`: `start()` restores folders and rules and never asks the engine about the last run. The only journal read in the app is `requestUndoLastRun` (:555-558). `ArborApp.swift:48-54` -> `shutdown()` (`AppModel.swift:245-253`) cancels a running apply with no confirmation; the engine returns a `.cancelled` run, and the app exits before the user can see it.
+**Status:** FIXED — 5cac8ca, verified by Fable 2026-11-28: app-model probes `launchReadsTheLastRun` and the new `launchReportsOnlyARunThatDidNotFinish` (cancelled and needsRecovery are reported, completed is not) PASS; diff read: `start()` now calls `checkLastRun()` (reads the newest runs, which settles interrupted work, and sets `interruptedRun` unless already shown), and `applicationShouldTerminate` asks before quitting during an apply or undo. Sonnet's `docs/screenshots/09-interrupted-run-banner.png` shows the banner after a hard kill (270 of 4,000 done); that run is Sonnet's evidence, not mine. Not verified by me: the rendered banner and the quit alert in a live window. Residual, Low, no ID: if the journal cannot be read at launch the check is skipped silently (`try?`); Undo then reports the error. **Owner:** sonnet (app). **Where (original):** `Sources/Arbor/Model/AppModel.swift:184-204`: `start()` restores folders and rules and never asks the engine about the last run. The only journal read in the app is `requestUndoLastRun` (:555-558). `ArborApp.swift:48-54` -> `shutdown()` (`AppModel.swift:245-253`) cancels a running apply with no confirmation; the engine returns a `.cancelled` run, and the app exits before the user can see it.
 
 **Failing test:** `AppModelSafetyTests.launchReadsTheLastRun` (app-model probes): after `start()` the probe engine has had zero journal reads.
 
@@ -432,7 +432,7 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 
 **Severity reason:** the rule matches more files than before with no edit by the user (worse with a Trash action), but every item still appears in the preview.
 
-**Status:** OPEN. **Owner:** sonnet. **Where:** `Sources/Arbor/Model/RuleDrafts.swift:78-88`: `condition` trims the text of "name contains", "name matches pattern" and "has tag". The engine matches spaces as written (`RuleValidator.swift:113, 158`).
+**Status:** FIXED — 5cac8ca, verified by Fable 2026-11-28: `uneditedConditionSurvivesTheEditorExactly` PASS (5/5 cases); diff read: an unedited stored text is kept exactly, only text the user changed is trimmed. **Owner:** sonnet. **Where (original):** `Sources/Arbor/Model/RuleDrafts.swift:78-88`: `condition` trims the text of "name contains", "name matches pattern" and "has tag". The engine matches spaces as written (`RuleValidator.swift:113, 158`).
 
 **Failing test:** `AppModelSafetyTests.uneditedConditionSurvivesTheEditorExactly`: `nameContains(" copy")` comes back as `nameContains("copy")`, which also matches `copyright.pdf`; same for `"copy "` and the pattern `" draft*"` (3 of 5 cases fail).
 
@@ -442,7 +442,7 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 
 **Severity reason:** no file is at risk (the editor is a sheet, so no run is in flight); the app would quit and unsaved rule edits would be lost. The crash itself is by source reading, not run.
 
-**Status:** OPEN. **Owner:** sonnet. **Where:** `RuleDrafts.swift:84-87`: `Int64(number * Double(unit.rawValue))` and `Int(number)` trap in Swift for values outside the integer range; `validationError` (:102-105) only rejects negatives.
+**Status:** FIXED — 5cac8ca, verified by Fable 2026-11-28: `absurdNumbersAreRefusedBeforeConversion` PASS (4/4 kinds); diff read: validation refuses non-finite and oversized values and the conversions clamp before `Int64(...)`/`Int(...)`. **Owner:** sonnet. **Where (original):** `RuleDrafts.swift:84-87`: `Int64(number * Double(unit.rawValue))` and `Int(number)` trap in Swift for values outside the integer range; `validationError` (:102-105) only rejects negatives.
 
 **Failing test:** `AppModelSafetyTests.absurdNumbersAreRefusedBeforeConversion`: a size or day count of 1e30 passes validation for all four kinds. The test checks validation only and never performs the conversion.
 

@@ -7,7 +7,14 @@ Paths used below:
 - **M** = `/Users/dosisek/Projects/arbor/Tests/ArborSecurityTests/` (Mythos owns these; read-only for Astra)
 - **C** = `/Users/dosisek/Projects/arbor/Tests/ArborCoreTests/` (Opus/Sonnet)
 
-Fable, 2026-11-28 01:44 (newest; supersedes the paragraphs below where they differ):
+Fable, 2026-11-28 02:12 (newest; supersedes everything below where it differs):
+- Engine 99873c7 (opus SEC-048), app 5cac8ca (sonnet): full jailed safety suite **110 tests, 110 PASS** in the gate's parallel mode (3 child entry points skipped, exercised by their parents) and **109/109** in a serial run before two tests were added; app-model probes **13/13 PASS**. AS-020 to AS-023 verified fixed. No red test and no open finding in `docs/SAFETY_AUDIT.md`.
+- New tests: `moverPropagatesAJournalFailureAfterTheSourceWasTrashed` (AS-018, deterministic, two disk images) and `launchReportsOnlyARunThatDidNotFinish` (AS-021). The older end-to-end AS-018 test depends on a race and printed its "inconclusive" note in one serial run; the deterministic test is the one to rely on.
+- Harness fix (ef88068): child probes and hdiutil now use `posix_spawn` + `waitpid` (`ChildProbe`). Before it, one serial run hung forever in `Process.waitUntilExit` for a child that had already exited (crash test after the disk-image tests). Root cause inside Foundation not established; the hang did not recur in the same serial order after the change (one run).
+- `docs/screenshots/`: all 10 PNGs and the README viewed and byte-searched; nothing private (paths are `/tmp/SquaredAwayDemo/...`).
+- Still not covered by any test of mine: rendered windows (the banner and the quit alert are verified at the model level and by reading), real TCC prompts, real iCloud placeholders, power loss.
+
+Fable, 2026-11-28 01:44 (superseded where the paragraph above differs):
 - Full jailed safety suite after dcc0962, 32de317, 074881d: **108 tests, 108 PASS** (3 child entry points skipped). AS-017, AS-018, AS-019 verified fixed.
 - `CheckToChangeWindowTests.identityIsCheckedAfterTheLastAwaitBeforeTheRename` (AS-020): added RED, now PASS after 711c28f and d4203ca (01:52, jailed run of the window, journal-honesty and conflict tests, 8/8). The safety suite has no red test as of that run.
 - App-model probes now compile the real `RuleDrafts.swift`: **12 tests, 9 PASS, 3 RED** = `launchReadsTheLastRun` (AS-021, Medium), `uneditedConditionSurvivesTheEditorExactly` (AS-022, Low), `absurdNumbersAreRefusedBeforeConversion` (AS-023, Low), all sonnet's.
