@@ -7,7 +7,13 @@ Paths used below:
 - **M** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwaySecurityTests/` (Mythos owns these; read-only for Astra)
 - **C** = `/Users/dosisek/Projects/arbor/Tests/SquaredAwayCoreTests/` (Opus/Sonnet)
 
-Fable, 2026-11-28 10:53 (newest; supersedes everything below where it differs):
+Fable, 2026-11-28 11:35 (newest; supersedes everything below where it differs):
+- **Safety suite on the committed engine 6b0791a, quiet tree: 159 tests in 29 suites PASS, no known issue.** Added: in `S/RefusalHonestyTests.swift`, the stranded case-only rename through the seam `UserFiles.betweenCaseSteps` (apply and undo) and recovery's treatment of an interrupted copy's folder (empty: removed; holding something else: left and named); in `S/MoverAuthorityTests.swift`, a copy folder that gains a file before the cleanup after a publish.
+- The stranded tests exercise their branch for real (the file is under the hidden name). The F2 tests were written from the fixed source and never seen failing. F2c's interrupted step is seeded through the engine's journal calls, not by a kill; Mythos's kill tests in M cover that side.
+- **Still NO TEST:** that recovery later finds a copy folder the engine could not remove after a refusal, and undo's own copy folders; R12; R13; AS-035.
+- No full `scripts/check.sh` run has covered any engine since fe033d5.
+
+Fable, 2026-11-28 10:53 (superseded where the paragraph above differs):
 - **Safety suite on the committed engine 5f75484, quiet tree: 155 tests in 29 suites PASS, no known issue.** New test files since the block below: `S/JournalMigrationTests.swift` (schema 1 journal: upgrade keeps every old field, an old leftover is left alone, a preview does not upgrade), `S/CheckAgainSafetyTests.swift` (R11 guard; AC2/F3 guard), `S/RefusalHonestyTests.swift` (F4 in apply and undo, F5, through the real planner, applier and undoer with a scripted grants provider); `S/MoverAuthorityTests.swift` gained AC1/F1 and AC3.
 - **Guards, not proofs:** the AC and F tests and the R11 test were written with the fixes already in the tree and were never seen failing. R11 and AC2 also cannot show from outside that their window was hit.
 - **NO TEST:** the stranded branch of a case-only rename; cleanup of the copy folder after a publish and in recovery when it holds something else (F2b, F2c); that recovery later finds a copy folder the engine could not remove, and undo's own copy folders (rest of F5); R12; R13; AS-035.
