@@ -89,9 +89,8 @@ struct MoverAuthorityTests {
         let boxStill = f.fm.fileExists(atPath: box)
         print("AUTHORITY-NOTE copy folder after its folder was removed: still there: \(boxStill); error: \(thrown.map { "\($0)" } ?? "none")")
         #expect(thrown != nil, "the move must stop when the destination folder is no longer added")
-        withKnownIssue("AS-036: the copy folder is trashed by the cleanup with no fresh grant check") {
-            #expect(boxStill, "the copy folder was sent to the Trash from a folder that is no longer added")
-        }
+        // AS-036: before e90f3e5 the cleanup trashed the copy folder there with no fresh grant check.
+        #expect(boxStill, "the copy folder was sent to the Trash from a folder that is no longer added")
         #expect(try f.content(source) == "original")
         #expect(!f.fm.fileExists(atPath: destination.path))
     }
@@ -123,9 +122,8 @@ struct MoverAuthorityTests {
         catch { thrown = error }
         print("AUTHORITY-NOTE look-alike at the old path: marker now: \(text(marker) ?? "gone"); error: \(thrown.map { "\($0)" } ?? "none")")
         #expect(thrown != nil)
-        withKnownIssue("AS-037: the cleanup proves the copy folder through the handle and trashes the path") {
-            #expect(text(marker) == "not the mover's", "a folder the mover did not make was sent to the Trash")
-        }
+        // AS-037: before e90f3e5 the cleanup trashed the look-alike at the remembered path.
+        #expect(text(marker) == "not the mover's", "a folder the mover did not make was sent to the Trash")
         #expect(try f.content(source) == "original")
     }
 
