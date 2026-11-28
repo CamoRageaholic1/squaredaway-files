@@ -17,6 +17,7 @@ import Testing
         #expect(raw?.count == 2)
         let report = try await r.undoer.undo(run)
         #expect(report.restored == 3 && report.skipped.isEmpty)
+        #expect(report.removedFolders.isEmpty)   // "Sub" existed before the run, so it stays
         #expect(d.read("a") == "A" && d.read("b") == "B" && !d.exists("a2") && !d.exists("Sub/b"))
         #expect(TagStore.rawEntries(d.p("c")) == tagsBefore)   // the existing entry is byte-identical
         let stored = try #require(try await r.undoer.lastRun())
@@ -102,5 +103,20 @@ import Testing
         #expect(entry.outcome == .done && !d.exists(name) && FileIdentity.exists(trashed))
         let report = try await r.undoer.undo(run)
         #expect(report.restored == 1 && d.read(name) == "recoverable" && !FileIdentity.exists(trashed))
+    }
+}
+
+@Suite(.serialized) struct UndoFolderTests {
+    @Test func undoReportsTheEmptyFoldersItSentToTheTrash() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        let unique = "ArborCoreTests-made-\(UUID().uuidString)"
+        try d.file("a", "A"); try d.folder("Kept")
+        let run = try await r.run([.move(from: d.at("a"), to: d.at("\(unique)/a"))])
+        #expect(d.exists("\(unique)/a"))
+        let report = try await r.undoer.undo(run)
+        #expect(report.restored == 1 && d.read("a") == "A")
+        #expect(report.removedFolders.map { Paths.lastComponent($0) } == [unique])
+        #expect(!d.exists(unique) && d.exists("Kept"))
     }
 }

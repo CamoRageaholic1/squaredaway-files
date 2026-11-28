@@ -39,10 +39,10 @@ public struct OperationUndoer: OperationUndoing {
         for entry in stored.entries.reversed() {
             switch entry.state {
             case .done:
-                // Grants are read again for every step: a folder removed mid-undo is not acted on (AS-008).
-                let gate = SafetyGate(grantedRoots: await grantedRoots())
                 // The intent to undo this step is durable before the step touches the disk (SEC-025).
                 try await log.markUndoing(entry.id)
+                // Grants are read after that write, so a folder removed meanwhile is not acted on (AS-008, AS-017).
+                let gate = SafetyGate(grantedRoots: await grantedRoots())
                 do {
                     try await reverse(entry, gate: gate)
                     try await log.markUndone(entry.id)
@@ -61,9 +61,9 @@ public struct OperationUndoer: OperationUndoing {
                 continue
             }
         }
-        await trashEmptyCreatedFolders(run: stored.id, gate: SafetyGate(grantedRoots: await grantedRoots()))
+        let removedFolders = await trashEmptyCreatedFolders(run: stored.id, gate: SafetyGate(grantedRoots: await grantedRoots()))
         try await log.markRunUndoneIfComplete(stored.id)
-        return UndoReport(restored: restored, skipped: skipped)
+        return UndoReport(restored: restored, skipped: skipped, removedFolders: removedFolders)
     }
 
     private static func skipped(_ entry: OperationLog.Entry, _ reason: String) -> OperationEntry {
@@ -147,16 +147,19 @@ public struct OperationUndoer: OperationUndoing {
         return now
     }
 
-    /// Folders this run created are sent to the Trash again if they are still empty and still the same folders.
-    private func trashEmptyCreatedFolders(run: UUID, gate: SafetyGate) async {
-        guard let folders = try? await log.createdFolders(run: run) else { return }
+    /// Folders this run created are sent to the Trash again if they are still empty and still the same
+    /// folders. Returns the ones that went, so the app can say so (UndoReport.removedFolders).
+    private func trashEmptyCreatedFolders(run: UUID, gate: SafetyGate) async -> [String] {
+        guard let folders = try? await log.createdFolders(run: run) else { return [] }
+        var removed: [String] = []
         for folder in folders.reversed() {
             guard let id = FileIdentity.of(folder.path), id.isDirectory, id.device == folder.device, id.inode == folder.inode,
                   gate.isGranted(canonical: Paths.canonicalItem(folder.path)), !ProtectedPaths.isProtectedItem(folder.path),
                   let contents = try? FileManager.default.contentsOfDirectory(atPath: folder.path),
                   contents.allSatisfy({ $0 == ".DS_Store" })
             else { continue }
-            _ = try? FileOps.trash(folder.path)
+            if (try? FileOps.trash(folder.path)) != nil { removed.append(folder.path) }
         }
+        return removed
     }
 }
