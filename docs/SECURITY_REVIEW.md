@@ -1,29 +1,32 @@
 # Security and durability review (SquaredAway Files, internal name Arbor)
 
 Reviewer: Mythos. **Pass 2**, 2026-11-28. Written 00:58 local against engine `9e290eb`; SEC-044 found 01:07 at
-`d5bac42`; fix retested and this verdict rewritten 01:30 against engine `dcc0962` (tests `42b2f42`). Pass 1 (00:02)
-was written before the engine could run; this pass has run it. Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*).
-Threat model: `docs/THREAT_MODEL.md`. Tests: `Tests/ArborSecurityTests/` (run with `./scripts/test.sh
-Tests/ArborSecurityTests`, inside the write jail).
+`d5bac42` and its fix retested 01:30; the three Lows found in this pass retested 01:50; this verdict rewritten 01:58
+against engine `086c402` (tests `7d008cf`). Pass 1 (00:02) was written before the engine could run; this pass has
+run it. Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
+`Tests/ArborSecurityTests/` (run with `./scripts/test.sh Tests/ArborSecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, and it is close.** No Critical, High or Medium finding is open. The last full run
-inside the jail (engine `dcc0962`, AddressSanitizer build, 111 tests in 21 suites) passed 109; the two red tests are
-the proof of SEC-046, a Low hardening gap.
+**Would I ship today? Not yet, and it is close.** No Critical, High or Medium finding is open, and every engine
+finding in this review is fixed and retested. The last full run inside the jail (engine `086c402`, ThreadSanitizer
+build, 114 tests in 24 suites) passed all 114 with no race reports; the AddressSanitizer run just before it reported
+nothing either.
 
 What I would stand behind: the mutation path and the root boundary. Moves are the kernel's no-overwrite rename
 between verified folder handles, previews are bound to file identity, the journal is written and flushed before
 each change, and killing the process at random points during apply, undo, a case-only rename and a cross-volume
 copy (dozens of SIGKILLs per run) never lost, duplicated or half-copied a file, and undo always put things back.
+A soak of 100,000 files over three cycles restored every file each time with memory and descriptors flat.
 The root escape found during this pass (SEC-044, High: a `..` hidden behind a combining character moved a file out
 of the granted folder) was fixed at its cause within the hour and retested with its proofs, 3,200 fuzzed plans and
-a new apply-side fuzzer that catches it on the old engine and not on the new one. Take that finding as a warning
-about how young this code is: one night of fuzzing found a boundary break that review and 100 tests had missed.
+an apply-side fuzzer that catches it on the old engine and not on the new one; the syscall layer now also refuses
+any name that is not a single component (SEC-046). Take that finding as a warning about how young this code is:
+one night of fuzzing found a boundary break that review and 100 tests had missed.
 
-What stops me: four Lows are open (SEC-046, SEC-045, SEC-041, SEC-047), two residual risks wait for the owner's written
-acceptance (SEC-042, SEC-043), the sandboxed build has been launched once by a script I have read but not run
-(and whose own hygiene is SEC-047), and nobody has used the app on real folders, which the release gate requires
-anyway. More fuzzing time
-before the owner's trial would be well spent.
+What stops me: one Low is open in test tooling (SEC-047, the sandbox test script), two residual risks wait for the
+owner's written acceptance (SEC-042, SEC-043), the sandboxed build has been launched once by a script I have read
+but not run, the app's own rename check still looks for a slash the old way (harmless now, should be fixed), and
+nobody has used the app on real folders, which the release gate requires anyway. More fuzzing time before the
+owner's trial would be well spent.
 
 ## Status
 
@@ -265,9 +268,9 @@ All retests ran inside the write jail against committed code (commit in the Stat
   without a trap, 5,000 tags and a 1 MB xattr do not slow the scan.
 - **Concurrency**: two applies of one plan, two engines on one support directory, a second instance refused as busy,
   cancel mid-run returns the partial run and the log matches the disk.
-- **AddressSanitizer**: whole suite at `de93133` (91 tests) and again on the fixed engine `dcc0962` (111 tests): no
-  reports. **ThreadSanitizer**: whole suite at `99a49e5` (102 tests, engine `9e290eb`) and again on engine `dcc0962`
-  after the performance and path changes (111 tests, 01:31 local): no reports. Both work with the
+- **AddressSanitizer**: whole suite at `de93133` (91 tests), on `dcc0962` (111 tests) and on `512cbf3` with all
+  fixes (113 tests): no reports. **ThreadSanitizer**: whole suite on engines `9e290eb` (102 tests), `dcc0962`
+  (111 tests) and `086c402` with all fixes (114 tests in 24 suites, all passing): no reports. Both work with the
   Command Line Tools (`swiftc -sanitize=address` / `-sanitize=thread`). Child processes are covered only through
   their exit status.
 - **Write jail** (Astra's `write_jail.py`, M6): reviewed and probed with nine extra canaries under its own profile.
