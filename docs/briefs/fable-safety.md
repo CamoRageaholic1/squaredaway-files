@@ -29,3 +29,13 @@ Say only what a test or a reproduction shows. "Confirmed" needs evidence; otherw
 
 ---
 ## Handoff note from the chief (filled in at launch)
+Launched 2026-11-28 about 00:50 local. Astra stopped on its OpenAI usage limit (window resets 5:21 AM).
+
+Where Astra stopped:
+- Everything through the Phase 2 audit is committed (de93133): AS-001 to AS-011 are marked fixed and independently verified in `docs/SAFETY_AUDIT.md`.
+- **AS-012 (Medium) is still marked OPEN.** Opus reports it fixed (15187bd, and says Astra's suite ran 87/87 jailed). Nobody independent has verified that. First job: rerun `RecoveryReliabilityTests.copyCleanupFailureIsReportedInsteadOfCompletingUndo` and the full suite jailed, then mark AS-012 with evidence.
+- One uncommitted file: `Tests/ArborCoreSafetyTests/PersistenceCorrectnessTests.swift` (new). Astra's last command, `scripts/test.sh Tests/ArborCoreSafetyTests -- --filter 'PersistenceCorrectnessTests|EngineChangeCorrectnessTests'`, exited with status 1 and Astra never read the log (`.build/local/persistence-correctness.log`). Unknown whether it fails to compile, fails a test, or found something real. `EngineChangeCorrectnessTests` may not exist yet. Find out, finish it, commit it.
+- Not started (the chief's last note to Astra): correctness review of the newest engine commits for file-integrity regressions: 15187bd (cross-volume copy, flush, verify), 338d0ac (regex time budget: can a slow pattern make a rule silently skip files without telling the user?), af43b63 (no-materialize policy: does anything now fail or skip silently?); correctness review of Sonnet's `RootAccess.swift` and `RuleSetStore.swift` (lost roots, partial writes, a rule set saved half-way); keeping `docs/SAFETY_COVERAGE.md` current.
+- The full all-team release check (`scripts/check.sh`) has never finished green. First run hung on a Mythos fixture (since fixed by a deadline); Mythos is fixing its harness (child logs under `ARBOR_TEST_TEMP_ROOT`). You may read and run the security suite; run the full check once Mythos reports its harness fixed, and report exactly what is red.
+- Astra was restricted from reading `Tests/ArborSecurityTests` by its provider's content filter. That restriction does not apply to you.
+- If Astra comes back after its reset it does verification runs only and edits nothing; you remain the owner of these paths.

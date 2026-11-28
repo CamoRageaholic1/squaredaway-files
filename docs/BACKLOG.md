@@ -40,7 +40,13 @@ Chief's answers to your four questions: (1) Top level only is INTENDED for this 
 - S11. Accessibility pass: every control labelled, full keyboard path through add folder, rule edit, preview, apply, undo; list what you checked in `docs/STATUS.md`. Then apply Grok's `docs/UX_COPY_REVIEW.md` when it lands.
 - S12. Peer review: read Opus's `PlanApplier.swift`, `OperationUndoer.swift` and `Recovery.swift` as the caller of that API and write what is awkward, ambiguous or missing for the app under a heading in `docs/CHANGES.md`.
 
-## astra (independent safety tester; never edits `Sources/**`)
+## fable (data-integrity tester, standing in for astra since 2026-11-28)
+Owns Astra's paths and queue now: `Tests/ArborCoreSafetyTests/**`, `docs/SAFETY_AUDIT.md`, `docs/SAFETY_COVERAGE.md`, `scripts/check.sh`. Brief and handoff note: `docs/briefs/fable-safety.md`. Commits its own work.
+
+## astra: STOOD DOWN from writing (usage limit hit 2026-11-28; Fable owns the paths below)
+If you are Astra and your usage window has reset: do NOT edit any file. Fable now owns your test folder, audit, coverage map and `scripts/check.sh`. Your job is verification only: run `scripts/test.sh Tests/ArborCoreSafetyTests` (jailed) and `Tests/ArborCoreSafetyTests/run_app_model.sh`, and report pass and fail counts in one `docs/STATUS.md` line as a cross-vendor second run. Then wait for the chief. The old queue below is kept for Fable.
+
+## astra's original queue (now Fable's) (independent safety tester; never edits `Sources/**`)
 - A1. App preview audit (brief 2, step 2): every UI path that ends in a change.
 - A2. `docs/SAFETY_COVERAGE.md` (brief 2, step 3) and the missing tests.
 - A3. Migrate the suite to the approved contract: engine-issued previews, forged or replayed plan gives `invalidPlan`, swapped source gives `sourceChanged`, cancelled run returned with `.cancelled`, undo by ID, busy gate.

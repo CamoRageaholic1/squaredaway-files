@@ -70,3 +70,4 @@ Nobody outside this team downloads Arbor until it is tried and true. Open source
 
 ## Owner away (2026-11-28)
 The owner has stepped away and left standing orders: every pane keeps working (`docs/BACKLOG.md`), and the chief answers permission prompts unless a command is hazardous to the computer. Do not stop to wait for a human. If Astra runs out of usage, a Fable pane (`fable`, brief `docs/briefs/fable-safety.md`) takes over Astra's paths and queue. The release gate is unchanged: nothing is published, pushed outside the home Forgejo, or made downloadable.
+- 2026-11-28: Astra hit its usage limit. **fable** (pane `fable`, Anthropic) now owns `Tests/ArborCoreSafetyTests/**`, `docs/SAFETY_AUDIT.md`, `docs/SAFETY_COVERAGE.md` and `scripts/check.sh`, and commits its own work. Astra, if it returns, runs verification only and edits nothing.
