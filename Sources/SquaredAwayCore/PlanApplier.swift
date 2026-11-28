@@ -37,7 +37,7 @@ public struct PlanApplier: PlanApplying {
                                state: .pending, crossVolume: false)
         }
         // Anything an earlier, interrupted run left half-done is settled before this run changes anything.
-        try await log.recoverInterrupted()
+        try await log.recoverInterrupted(grants: await grantedRoots())
         // Invariant 7: the whole intent is durable before the first change. If this fails, nothing changed.
         try await log.beginRun(id: runID, date: Date(), ruleSetName: issued.name, entries: entries)
 
@@ -140,6 +140,7 @@ public struct PlanApplier: PlanApplying {
                 mover.onStart = { temp, cross in
                     try await log.markStarted(entry.id, original: source.identity, tempPath: temp, crossVolume: cross)
                 }
+                mover.onTempCreated = { inode in try await log.recordTempIdentity(entry.id, inode: inode) }
                 mover.onCopied = { inode in try await log.recordCopy(entry.id, copyInode: inode) }
                 mover.onSourceTrashed = { path in try await log.recordSourceTrash(entry.id, path: path) }
                 let note = try await mover.move(from: Paths.standardized(from), to: Paths.standardized(to),

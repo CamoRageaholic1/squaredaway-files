@@ -15,12 +15,14 @@ public struct OperationUndoer: OperationUndoing {
     /// The newest run in the journal, whatever its state (see `lastUndoableRun` for the newest one that
     /// still has something to undo). Reading may first settle runs an interrupted process left unfinished.
     public func lastRun() async throws -> OperationRun? {
-        try await log.recentRuns(limit: 1).first?.publicRun
+        try await log.recoverIdle(grants: await grantedRoots())
+        return try await log.recentRuns(limit: 1).first?.publicRun
     }
 
     /// Up to `limit` runs, newest first. Runs older than the retention policy may be gone (OperationLog).
     public func recentRuns(limit: Int) async throws -> [OperationRun] {
-        try await log.recentRuns(limit: limit).map(\.publicRun)
+        try await log.recoverIdle(grants: await grantedRoots())
+        return try await log.recentRuns(limit: limit).map(\.publicRun)
     }
 
     struct Skip: Error, LocalizedError {
@@ -37,7 +39,7 @@ public struct OperationUndoer: OperationUndoing {
         try ProcessPolicy.requireSafeProcess()
         let lease = try MutationLease.acquire(in: log.folder)
         defer { lease.release() }
-        try await log.recoverInterrupted()
+        try await log.recoverInterrupted(grants: await grantedRoots())
         guard let stored = try await log.run(id: run.id) else { throw SquaredAwayError.runNotFound(run.id) }
         guard stored.isFinished else { throw SquaredAwayError.busy }
 

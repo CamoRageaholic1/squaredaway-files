@@ -7,7 +7,7 @@ import SQLite3
 /// recovery metadata, never file contents (invariant 9). SQLite in WAL mode with synchronous=FULL: a
 /// commit is durable when the call returns. Folder 0700, database 0600, every value bound.
 actor OperationLog {
-    static let schemaVersion = 1
+    static let schemaVersion = 2
 
     /// SEC-045 retention (chief's policy, the owner may override): every run from the last 90 days and at
     /// least the newest 200 are kept; a run that is unfinished or holds an uncertain step is never pruned.
@@ -38,6 +38,9 @@ actor OperationLog {
         var sourceTrashPath: String?
         var crossVolume: Bool
         var tagWasPresent: Bool?
+        /// SEC-053: identity of the engine's own folder for a cross-volume copy, journaled before any byte is
+        /// copied into it. Recovery may remove a leftover only when it is that folder.
+        var tempInode: UInt64? = nil
 
         var original: FileIdentity? {
             guard let device, let inode else { return nil }
@@ -142,6 +145,8 @@ actor OperationLog {
             throw SquaredAwayError.operationLog(reason: "the operation log was written by a newer version of the app (schema \(version)); nothing will be changed until that version is used")
         }
         if version == 0 { try db.transaction { try db.execute(schema) } }
+        // Schema 2 (SEC-053): the identity of a cross-volume copy's own folder.
+        else if version == 1 { try db.transaction { try db.execute("ALTER TABLE entries ADD COLUMN temp_inode INTEGER; PRAGMA user_version=2;") } }
     }
 
     private static let schema = """
@@ -154,12 +159,12 @@ actor OperationLog {
           kind TEXT NOT NULL, from_path TEXT NOT NULL, to_path TEXT, tag TEXT, state TEXT NOT NULL,
           message TEXT, device INTEGER, inode INTEGER, result_identity TEXT, temp_path TEXT,
           copy_inode INTEGER, source_trash_path TEXT, cross_volume INTEGER NOT NULL DEFAULT 0,
-          tag_was_present INTEGER);
+          tag_was_present INTEGER, temp_inode INTEGER);
         CREATE INDEX entries_by_run ON entries(run_id, position);
         CREATE TABLE created_folders (
           run_id TEXT NOT NULL REFERENCES runs(id), position INTEGER NOT NULL, path TEXT NOT NULL,
           device INTEGER NOT NULL, inode INTEGER NOT NULL);
-        PRAGMA user_version=1;
+        PRAGMA user_version=2;
         """
 
     /// SR-D1: a real folder (not a link) owned by this user and closed to everyone else.
@@ -236,6 +241,10 @@ actor OperationLog {
 
     func recordTemp(_ id: UUID, path: String) throws {
         try write { db in try db.run("UPDATE entries SET temp_path=? WHERE id=?", [.text(path), .text(id.uuidString)]) }
+    }
+
+    func recordTempIdentity(_ id: UUID, inode: UInt64) throws {
+        try write { db in try db.run("UPDATE entries SET temp_inode=? WHERE id=?", [.init(inode), .text(id.uuidString)]) }
     }
 
     func recordCopy(_ id: UUID, copyInode: UInt64) throws {
@@ -345,7 +354,7 @@ actor OperationLog {
                                     [.text(id.uuidString)]).first else { return nil }
         let entries = try db.rows("""
             SELECT id, position, kind, from_path, to_path, tag, state, message, device, inode, result_identity,
-                   temp_path, copy_inode, source_trash_path, cross_volume, tag_was_present
+                   temp_path, copy_inode, source_trash_path, cross_volume, tag_was_present, temp_inode
             FROM entries WHERE run_id=? ORDER BY position
             """, [.text(id.uuidString)]).map { r -> Entry in
             // An unreadable record must never look like something undo may act on.
@@ -355,7 +364,8 @@ actor OperationLog {
                          state: state, message: r[7].text, device: r[8].int, inode: r[9].int.map { UInt64(bitPattern: $0) },
                          resultIdentity: r[10].text.flatMap(Self.decode), tempPath: r[11].text,
                          copyInode: r[12].int.map { UInt64(bitPattern: $0) }, sourceTrashPath: r[13].text,
-                         crossVolume: (r[14].int ?? 0) != 0, tagWasPresent: r[15].int.map { $0 != 0 })
+                         crossVolume: (r[14].int ?? 0) != 0, tagWasPresent: r[15].int.map { $0 != 0 },
+                         tempInode: r[16].int.map { UInt64(bitPattern: $0) })
         }
         let finished = row[2].text == "finished"
         return Run(id: id, date: Date(timeIntervalSince1970: row[0].double ?? 0), ruleSetName: row[1].text ?? "",
@@ -375,10 +385,20 @@ actor OperationLog {
     // MARK: recovery
 
     /// Readers settle interrupted work only when no run is in progress anywhere (the lease is free).
+    /// Settles interrupted work if no run is in progress, with the folders added right now, so the engine's own
+    /// leftover copy folders can be removed (SEC-053). Called by the undoer before it reads the journal.
+    func recoverIdle(grants: [URL]?) throws {
+        guard let lease = try MutationLease.tryAcquire(in: folder) else { return }
+        defer { lease.release() }
+        try recoverInterrupted(grants: grants)
+    }
+
+    /// A plain read has no folder grants, so it settles from the journal and the disk but never acts on a
+    /// user file (SEC-053): a leftover is left where it is and named in the step's message.
     private func recoverIfIdle() throws {
         guard let lease = try MutationLease.tryAcquire(in: folder) else { return }
         defer { lease.release() }
-        try recoverInterrupted()
+        try recoverInterrupted(grants: nil)
     }
 
     /// SR-D8 / SEC-021. Call holding the run lease, before any new change. While the lease is held no
@@ -386,7 +406,9 @@ actor OperationLog {
     /// marked running was interrupted, whatever its PID. Started steps are settled from the disk, pending
     /// ones become skipped, interrupted undo steps are settled the same way; the run closes as cancelled,
     /// or needsRecovery when a step's state cannot be proven.
-    func recoverInterrupted() throws {
+    /// `grants`: the folders added right now, read by the caller just before; nil means no user file is touched.
+    func recoverInterrupted(grants: [URL]? = nil) throws {
+        let gate = grants.map { SafetyGate(grantedRoots: $0) }
         let db = try database()
         // Unfinished steps in ANY run, including one already closed as needsRecovery when its last
         // bookkeeping write failed: under the lease nobody is mid-step, so each is settled from the disk.
@@ -400,7 +422,7 @@ actor OperationLog {
             for entry in run.entries where entry.state == .pending || entry.state == .started {
                 let settled = entry.state == .pending
                     ? Recovery.Settled(state: .skipped, message: "Not run: the app stopped before this step.")
-                    : Recovery.settle(entry)
+                    : Recovery.settle(entry, run: id, gate: gate)
                 if settled.state == .needsRecovery { unproven = true }
                 if let trash = settled.sourceTrashPath { try recordSourceTrash(entry.id, path: trash) }
                 try finish(entry.id, settled.state, toPath: settled.toPath, message: settled.message, result: settled.result)

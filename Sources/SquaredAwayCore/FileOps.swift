@@ -286,6 +286,8 @@ struct Mover {
     var onCreatedFolder: (String, FileIdentity) async throws -> Void = { _, _ in }
     var onStart: (_ tempPath: String?, _ crossVolume: Bool) async throws -> Void = { _, _ in }
     var onCopied: (_ copyInode: UInt64) async throws -> Void = { _ in }
+    /// SEC-053: the identity of the engine's own folder for a cross-volume copy, before any byte goes into it.
+    var onTempCreated: (_ folderInode: UInt64) async throws -> Void = { _ in }
     var onSourceTrashed: (_ trashPath: String) async throws -> Void = { _ in }
     /// Current grants, read again after every journal write (the write can block while a folder is removed).
     var currentGrants: (@Sendable () async -> [URL])?
@@ -466,20 +468,40 @@ struct Mover {
             return nil
         }
 
-        // Another volume: copy under a hidden name, verify, give it its name, then Trash the original.
+        // Another volume: copy into a hidden folder of our own, verify, give the copy its place, then Trash the
+        // original. The folder's identity is journaled before any byte is copied into it, so recovery can prove
+        // that a leftover is ours (SEC-053).
         let temp = ".squaredaway-partial-\(tempTag)"
         let tempReal = Paths.join(dstFolder.realPath, temp)
         try await onStart(tempReal, true)
         try await requireStillAllowed(dstReal)
-        do { try FileOps.copyVerified(from: srcReal, to: tempReal) }
-        catch {
-            if FileOps.identity(in: dstFolder, temp) != nil { _ = try? FileOps.trash(tempReal) }
-            throw error
+        guard mkdirat(dstFolder.fd, temp, 0o700) == 0 else {
+            throw FileOps.Failure("The folder for the copy could not be made in \(dstFolder.realPath): \(FileOps.errnoText()).")
         }
-        guard let copy = FileOps.identity(in: dstFolder, temp) else { throw FileOps.Failure("The copy disappeared.") }
+        guard let box = FileOps.identity(in: dstFolder, temp), box.isDirectory else { throw FileOps.Failure("The folder for the copy disappeared.") }
+        /// Our own folder goes to the Trash only while it is still the folder we made.
+        func discardBox() {
+            if let now = FileOps.identity(in: dstFolder, temp), now.isSameItem(box) { _ = try? FileOps.trash(tempReal) }
+        }
+        let boxFolder: FileOps.Folder
+        do {
+            try await onTempCreated(box.inode)
+            let fd = openat(dstFolder.fd, temp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { throw FileOps.Failure("The folder for the copy could not be opened: \(FileOps.errnoText()).") }
+            boxFolder = try FileOps.Folder(fd: fd)
+            guard let opened = FileOps.identity(in: boxFolder), opened.isSameItem(box) else {
+                throw FileOps.Failure("The folder for the copy was replaced; nothing was copied.")
+            }
+            try await requireStillAllowed(dstReal)
+        } catch { discardBox(); throw error }
+        let copyReal = Paths.join(boxFolder.realPath, dstName)
+        do { try FileOps.copyVerified(from: srcReal, to: copyReal) }
+        catch { discardBox(); throw error }
+        guard let copy = FileOps.identity(in: boxFolder, dstName) else { discardBox(); throw FileOps.Failure("The copy disappeared.") }
         try await onCopied(copy.inode)
-        do { try FileOps.renameExclusive(dstFolder, temp, dstFolder, dstName) }
-        catch { _ = try? FileOps.trash(tempReal); throw error }
+        do { try FileOps.renameExclusive(boxFolder, dstName, dstFolder, dstName) }
+        catch { discardBox(); throw error }
+        discardBox()   // now empty; it goes to the Trash like everything else (nothing is ever deleted)
         guard let still = srcFolder.map({ FileOps.identity(in: $0, srcName) }) ?? FileIdentity.of(srcReal),
               still.isSameItem(current) else {
             return "Copied and verified; the original changed during the copy and was left at \(from)."
