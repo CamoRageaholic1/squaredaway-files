@@ -5,11 +5,11 @@ import Foundation
 //
 // Owner: sonnet (delegated engine file, S2). Reviewed by Opus.
 //
-// - Files: `RuleSets/<rule set id>.json` in the support directory. The file name comes from the UUID and
+// - Files: `rulesets/<lowercase rule set id>.json` in the support directory. The file name comes from the UUID and
 //   never from the rule set's name, so no user text becomes a path. Folder 0700, files 0600, every write is
 //   atomic (temp file, fsync, rename).
-// - Format: `{"version": 1, "ruleSet": { ...the RuleSet... }}`. A version this build does not know is refused
-//   (`unsupportedFormatVersion`). A bare RuleSet JSON without `version` (what docs/RULES.md described before
+// - Format: `{"formatVersion": 1, "ruleSet": { ...the RuleSet... }}`. A version this build does not know is
+//   refused (`unsupportedFormatVersion`). A bare RuleSet JSON without `formatVersion` (what docs/RULES.md described before
 //   versioning) is still accepted on import as version 1.
 // - One policy for every way a rule set arrives: save, import and load all go through `RuleValidator` and the
 //   shared `RuleValidationLimits`. Bad input is rejected whole; nothing partial is ever saved.
@@ -17,13 +17,13 @@ import Foundation
 //   without blocking), at most `maximumImportBytes`, re-checked while reading in case it grows; JSON nesting
 //   depth is checked on the raw bytes (iteratively, so hostile depth cannot overflow the stack) before any
 //   decoder sees it.
-// - Import never replaces: the imported set always gets a NEW id. Export never overwrites a file.
+// - Import never replaces: the imported set and its rules always get NEW ids. Export never overwrites a file.
 // - `loadAll` skips files it cannot trust (corrupt, too large, links, names that do not match their id,
 //   invalid rules) and leaves them on disk untouched; it never throws because of one bad file.
 
 public actor RuleSetStore: RuleSetStoring {
     static let formatVersion = 1
-    static let directoryName = "RuleSets"
+    static let directoryName = "rulesets"
     static let maximumStoredFiles = 1_000
 
     private let support: String
@@ -43,7 +43,7 @@ public actor RuleSetStore: RuleSetStoring {
         var result: [RuleSet] = []
         for name in names.sorted().prefix(Self.maximumStoredFiles) {
             guard name.hasSuffix(".json"), let id = UUID(uuidString: String(name.dropLast(5))),
-                  name == id.uuidString + ".json" else { continue }
+                  name == Self.fileName(for: id) else { continue }
             guard let data = try? PrivateFiles.readBounded(Paths.join(folder, name),
                                                            maxBytes: RuleValidationLimits.maximumImportBytes,
                                                            followLinks: false),
@@ -72,8 +72,18 @@ public actor RuleSetStore: RuleSetStoring {
     }
 
     public func delete(_ ruleSet: RuleSet) async throws {
-        // Only our own file for this id. Nothing derived from the name; a missing file is not an error.
-        do { try PrivateFiles.removeFile(path(for: ruleSet.id)) }
+        // Only our own file for this id, and only if it is a plain file (SR-F4). Nothing derived from the name;
+        // a missing file is not an error.
+        let target = path(for: ruleSet.id)
+        var st = stat()
+        if lstat(target, &st) != 0 {
+            if errno == ENOENT { return }
+            throw ArborError.invalidRuleSet(reason: "it could not be deleted (\(PrivateFiles.describe(PrivateFiles.Failure.system(errno))))")
+        }
+        guard st.st_mode & S_IFMT == S_IFREG else {
+            throw ArborError.invalidRuleSet(reason: "it could not be deleted (not a regular file)")
+        }
+        do { try PrivateFiles.removeFile(target) }
         catch { throw ArborError.invalidRuleSet(reason: "it could not be deleted (\(PrivateFiles.describe(error)))") }
     }
 
@@ -106,29 +116,31 @@ public actor RuleSetStore: RuleSetStoring {
         }
         guard let data else { throw ArborError.notFound(path: url.path) }
         var imported = try Self.decode(data)
-        // Never replace what the user already has: an import is always a new rule set.
+        // Never replace what the user already has: an import is always a new rule set with new rule ids.
         imported.id = UUID()
+        imported.rules = imported.rules.map { var rule = $0; rule.id = UUID(); return rule }
         try await save(imported)
         return imported
     }
 
     // MARK: Files
 
-    private func path(for id: UUID) -> String { Paths.join(folder, id.uuidString + ".json") }
+    private func path(for id: UUID) -> String { Paths.join(folder, Self.fileName(for: id)) }
+    private static func fileName(for id: UUID) -> String { id.uuidString.lowercased() + ".json" }
 
     // MARK: Encoding and decoding
 
     private struct Envelope: Codable {
-        var version: Int
+        var formatVersion: Int
         var ruleSet: RuleSet
     }
 
-    private struct Header: Decodable { var version: Int? }
+    private struct Header: Decodable { var formatVersion: Int? }
 
     static func encode(_ ruleSet: RuleSet) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        do { return try encoder.encode(Envelope(version: formatVersion, ruleSet: ruleSet)) }
+        do { return try encoder.encode(Envelope(formatVersion: formatVersion, ruleSet: ruleSet)) }
         catch { throw ArborError.invalidRuleSet(reason: "it could not be encoded") }
     }
 
@@ -145,7 +157,7 @@ public actor RuleSetStore: RuleSetStoring {
         do { header = try decoder.decode(Header.self, from: data) }
         catch { throw ArborError.invalidRuleSet(reason: "it is not a rule set file") }
         let ruleSet: RuleSet
-        if let version = header.version {
+        if let version = header.formatVersion {
             guard version == formatVersion else { throw ArborError.unsupportedFormatVersion(version) }
             do { ruleSet = try decoder.decode(Envelope.self, from: data).ruleSet }
             catch { throw ArborError.invalidRuleSet(reason: "the rule set inside the file is malformed") }

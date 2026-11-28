@@ -6,7 +6,7 @@ import Testing
 @Suite("RuleSetStore", .serialized)
 struct RuleSetStoreTests {
     private func store(_ t: TempDir) -> RuleSetStore { RuleSetStore(supportDirectory: t.at("support")) }
-    private func folder(_ t: TempDir) -> String { Paths.join(Paths.standardized(t.at("support")), "RuleSets") }
+    private func folder(_ t: TempDir) -> String { Paths.join(Paths.standardized(t.at("support")), "rulesets") }
     private func mode(_ path: String) -> mode_t { var st = stat(); _ = stat(path, &st); return st.st_mode & 0o777 }
 
     private func sample(_ name: String = "Tidy", id: UUID = UUID()) -> RuleSet {
@@ -33,9 +33,9 @@ struct RuleSetStoreTests {
         let t = try TempDir("rs-modes"); defer { t.remove() }
         let set = sample("../../etc/passwd \u{0}\n")
         try await store(t).save(set)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder(t)) == [set.id.uuidString + ".json"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder(t)) == [set.id.uuidString.lowercased() + ".json"])
         #expect(mode(folder(t)) == 0o700)
-        #expect(mode(Paths.join(folder(t), set.id.uuidString + ".json")) == 0o600)
+        #expect(mode(Paths.join(folder(t), set.id.uuidString.lowercased() + ".json")) == 0o600)
         #expect(try await store(t).loadAll() == [set])
     }
 
@@ -59,7 +59,20 @@ struct RuleSetStoreTests {
         ])
         await #expect(throws: ArborError.self) { try await s.save(bad) }
         #expect(try await s.loadAll() == [good])
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder(t)) == [good.id.uuidString + ".json"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder(t)) == [good.id.uuidString.lowercased() + ".json"])
+    }
+
+    @Test func deleteRefusesToRemoveAnythingButAPlainFile() async throws {
+        let t = try TempDir("rs-delete-link"); defer { t.remove() }
+        let s = store(t)
+        let a = sample("A"); try await s.save(a)
+        let file = Paths.join(folder(t), a.id.uuidString.lowercased() + ".json")
+        try FileManager.default.removeItem(atPath: file)
+        let target = try t.file("target.json", "keep me")
+        try FileManager.default.createSymbolicLink(atPath: file, withDestinationPath: target.path)
+        await #expect(throws: ArborError.self) { try await s.delete(a) }
+        #expect(try String(contentsOf: target, encoding: .utf8) == "keep me")
+        #expect(FileManager.default.fileExists(atPath: file), "even the link is left for the user to look at")
     }
 
     @Test func deleteRemovesOnlyThatSetAndIgnoresMissingOnes() async throws {
@@ -81,14 +94,14 @@ struct RuleSetStoreTests {
         let dir = folder(t)
         func put(_ name: String, _ text: String) throws { try Data(text.utf8).write(to: URL(fileURLWithPath: Paths.join(dir, name))) }
         try put("garbage.json", "not json")
-        try put("\(UUID().uuidString).json", "{")
+        try put("\(UUID().uuidString.lowercased()).json", "{")
         // A valid file stored under another set's name must not impersonate it.
         let other = sample("Other")
-        try put("\(UUID().uuidString).json", String(decoding: try RuleSetStore.encode(other), as: UTF8.self))
+        try put("\(UUID().uuidString.lowercased()).json", String(decoding: try RuleSetStore.encode(other), as: UTF8.self))
         let decoy = try t.file("decoy.json", String(decoding: try RuleSetStore.encode(sample("Linked")), as: UTF8.self))
-        try FileManager.default.createSymbolicLink(atPath: Paths.join(dir, "\(UUID().uuidString).json"), withDestinationPath: decoy.path)
+        try FileManager.default.createSymbolicLink(atPath: Paths.join(dir, "\(UUID().uuidString.lowercased()).json"), withDestinationPath: decoy.path)
         try Data(repeating: 0x20, count: RuleValidationLimits.maximumImportBytes + 1)
-            .write(to: URL(fileURLWithPath: Paths.join(dir, "\(UUID().uuidString).json")))
+            .write(to: URL(fileURLWithPath: Paths.join(dir, "\(UUID().uuidString.lowercased()).json")))
         let filesBefore = try FileManager.default.contentsOfDirectory(atPath: dir).sorted()
 
         #expect(try await s.loadAll() == [good])
@@ -100,7 +113,7 @@ struct RuleSetStoreTests {
         let s = store(t)
         let set = sample()
         for _ in 0..<20 { try await s.save(set) }
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder(t)) == [set.id.uuidString + ".json"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder(t)) == [set.id.uuidString.lowercased() + ".json"])
     }
 
     @Test func aSupportFolderThatIsALinkIsRefused() async throws {
@@ -121,12 +134,15 @@ struct RuleSetStoreTests {
         try await s.export(set, to: out)
 
         let object = try JSONSerialization.jsonObject(with: Data(contentsOf: out)) as? [String: Any]
-        #expect(object?["version"] as? Int == 1)
+        #expect(object?["formatVersion"] as? Int == 1)
         #expect(!(try String(contentsOf: out, encoding: .utf8)).contains("\\/"), "slashes are not escaped")
 
         let imported = try await s.importRuleSet(from: out)
         #expect(imported.id != set.id)
-        #expect(imported.name == set.name && imported.rules == set.rules)
+        #expect(imported.name == set.name)
+        #expect(imported.rules.map(\.name) == set.rules.map(\.name))
+        #expect(imported.rules.map(\.action) == set.rules.map(\.action) && imported.rules.map(\.conditions) == set.rules.map(\.conditions))
+        #expect(Set(imported.rules.map(\.id)).isDisjoint(with: set.rules.map(\.id)), "imported rules get new ids")
         #expect(try await s.loadAll().count == 2)
         #expect(try await s.loadAll().contains(set), "the original is untouched")
     }
@@ -171,18 +187,18 @@ struct RuleSetStoreTests {
         let s = store(t)
         let out = t.at("v.json"); try await s.export(sample(), to: out)
         var object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: out)) as? [String: Any])
-        object["version"] = 9_999
+        object["formatVersion"] = 9_999
         let future = t.at("future.json")
         try JSONSerialization.data(withJSONObject: object).write(to: future)
         await #expect(throws: ArborError.unsupportedFormatVersion(9_999)) { _ = try await s.importRuleSet(from: future) }
-        object["version"] = "one"
+        object["formatVersion"] = "one"
         let odd = t.at("odd.json")
         try JSONSerialization.data(withJSONObject: object).write(to: odd)
         await #expect(throws: ArborError.self) { _ = try await s.importRuleSet(from: odd) }
         #expect(try await s.loadAll().isEmpty)
     }
 
-    @Test(arguments: ["{", "null", "[]", "42", "\"text\"", "", "{\"version\":1}", "{\"version\":1,\"ruleSet\":{}}"])
+    @Test(arguments: ["{", "null", "[]", "42", "\"text\"", "", "{\"formatVersion\":1}", "{\"formatVersion\":1,\"ruleSet\":{}}"])
     func malformedImportsAreRefusedAndStoreIsUnchanged(json: String) async throws {
         let t = try TempDir("rs-malformed"); defer { t.remove() }
         let s = store(t)

@@ -13,7 +13,7 @@ import Foundation
 //   and returns the granted folders in canonical spelling. A root that cannot be resolved right now (volume
 //   offline, folder gone) is left out but its bookmark is kept, so it comes back when the volume does.
 // - Start and stop are balanced: `stopAccessingAll` stops exactly what this instance started.
-// - Storage: `roots.json` in the support directory (directory 0700, file 0600, atomic replace). It holds an id,
+// - Storage: `roots.plist` in the support directory (directory 0700, file 0600, atomic replace). It holds an id,
 //   the path (for display and change detection only: never authority) and the bookmark data. Removing a root
 //   deletes its entry; when the last one goes the file is deleted.
 // - `currentRoots()` is the set of folders access is active for right now. The planner and applier use it as
@@ -36,7 +36,7 @@ public actor RootAccess: RootAccessing {
     static let formatVersion = 1
     static let maximumRoots = 256
     static let maximumFileBytes = 4 << 20
-    static let fileName = "roots.json"
+    static let fileName = "roots.plist"
 
     private let supportDirectory: String
     private var filePath: String { Paths.join(supportDirectory, Self.fileName) }
@@ -90,11 +90,15 @@ public actor RootAccess: RootAccessing {
         var granted: [URL] = []
         var seen = Set<String>()
         var changed = false
+        var dropped = Set<UUID>()
         for index in stored.roots.indices {
             let root = stored.roots[index]
             guard let resolved = Self.resolve(root) else { continue }   // offline or gone: keep the entry, skip it
             guard let path = try? Self.acceptableFolder(resolved.url.path) else {
-                stopIfActive(root.id)                                   // moved somewhere protected: fail closed
+                // Now a protected place or no longer a folder (SR-F2): never granted, and forgotten.
+                stopIfActive(root.id)
+                dropped.insert(root.id)
+                changed = true
                 continue
             }
             var entry = root
@@ -115,6 +119,7 @@ public actor RootAccess: RootAccessing {
             }
             if seen.insert(Paths.key(path)).inserted { granted.append(URL(fileURLWithPath: path, isDirectory: true)) }
         }
+        if !dropped.isEmpty { stored.roots.removeAll { dropped.contains($0.id) } }
         if changed { try save(stored) }
         return granted
     }
@@ -176,7 +181,9 @@ public actor RootAccess: RootAccessing {
 
     private static func resolve(_ root: StoredRoot) -> (url: URL, stale: Bool)? {
         var stale = false
-        let options: URL.BookmarkResolutionOptions = root.scoped ? [.withSecurityScope, .withoutUI] : [.withoutUI]
+        // .withoutMounting: resolving a bookmark must never mount a network share (invariant 9).
+        let options: URL.BookmarkResolutionOptions = root.scoped ? [.withSecurityScope, .withoutUI, .withoutMounting]
+                                                                 : [.withoutUI, .withoutMounting]
         guard let url = try? URL(resolvingBookmarkData: root.bookmark, options: options, relativeTo: nil,
                                  bookmarkDataIsStale: &stale) else { return nil }
         return (url, stale)
@@ -196,23 +203,13 @@ public actor RootAccess: RootAccessing {
         var st = stat()
         guard stat(path, &st) == 0 else { throw ArborError.notFound(path: path) }
         guard st.st_mode & S_IFMT == S_IFDIR else { throw ArborError.notAFolder(path: path) }
-        guard !isTooBroad(path) else {
-            throw ArborError.bookmark(reason: "\(Paths.lastComponent(path)) is too broad or protected; choose a folder inside it")
+        // SR-F1: the same check the planner uses for "nothing may be created here". It rejects "/", "/private",
+        // "/var", "/Users", "/Volumes", the bare home folder and every protected tree such as ~/Library, and
+        // allows ~/Downloads, folders on external volumes and iCloud Drive.
+        guard !ProtectedPaths.isProtectedDropFolder(path) else {
+            throw ArborError.bookmark(reason: "\(Paths.lastComponent(path)) is protected or too broad; choose a folder inside it")
         }
         return path
-    }
-
-    private static func isTooBroad(_ path: String) -> Bool {
-        let home = Paths.realHome
-        let broad = ["/", "/private", "/private/var", "/private/tmp", "/private/var/folders", "/var", "/tmp",
-                     "/Users", "/Volumes", home]
-        if broad.contains(where: { Paths.sameKey(path, $0) }) { return true }
-        let inDocumentTree = ProtectedPaths.documentTrees.contains { Paths.isInside(path, $0) }
-        if !inDocumentTree, ProtectedPaths.trees.contains(where: { Paths.isSameOrInside(path, $0) }) { return true }
-        if ProtectedPaths.documentTrees.contains(where: { Paths.sameKey(path, $0) }) { return true }
-        if Paths.sameKey(Paths.parent(path), "/Volumes") { return true }   // a volume's mount point
-        if let v = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.isVolumeKey]).isVolume, v { return true }
-        return false
     }
 
     // MARK: Storage
@@ -223,7 +220,7 @@ public actor RootAccess: RootAccessing {
         catch { throw ArborError.bookmark(reason: "the saved folder list is unreadable (\(PrivateFiles.describe(error)))") }
         guard let data else { return Stored(version: Self.formatVersion, roots: []) }
         do {
-            let stored = try JSONDecoder().decode(Stored.self, from: data)
+            let stored = try PropertyListDecoder().decode(Stored.self, from: data)
             guard stored.version == Self.formatVersion else { throw ArborError.unsupportedFormatVersion(stored.version) }
             guard stored.roots.count <= Self.maximumRoots else {
                 throw ArborError.bookmark(reason: "the saved folder list is too long")
@@ -243,8 +240,8 @@ public actor RootAccess: RootAccessing {
                 try PrivateFiles.removeFile(filePath)      // nothing is kept once the last root is removed
                 return
             }
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
+            let encoder = PropertyListEncoder()
+            encoder.outputFormat = .binary
             try PrivateFiles.writeAtomic(try encoder.encode(stored), to: filePath)
         } catch {
             throw ArborError.bookmark(reason: "the folder list could not be saved (\(PrivateFiles.describe(error)))")

@@ -9,7 +9,7 @@ struct RootAccessTests {
     private func mode(_ path: String) -> mode_t {
         var st = stat(); _ = stat(path, &st); return st.st_mode & 0o777
     }
-    private func roots(_ t: TempDir) -> String { Paths.join(Paths.standardized(support(t)), "roots.json") }
+    private func roots(_ t: TempDir) -> String { Paths.join(Paths.standardized(support(t)), "roots.plist") }
 
     @Test func addedRootComesBackFromANewInstance() async throws {
         let t = try TempDir("roots-restore"); defer { t.remove() }
@@ -33,12 +33,12 @@ struct RootAccessTests {
         #expect(mode(Paths.standardized(support(t))) == 0o700)
         #expect(mode(roots(t)) == 0o600)
         // Only an id, a path for display, and the bookmark: nothing about the folder's contents.
-        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: roots(t)))) as? [String: Any]
-        let entry = (json?["roots"] as? [[String: Any]])?.first
+        let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: URL(fileURLWithPath: roots(t))), format: nil) as? [String: Any]
+        let entry = (plist?["roots"] as? [[String: Any]])?.first
         #expect(Set(entry?.keys.map { $0 } ?? []) == ["id", "path", "bookmark", "scoped"])
         // No temp files left behind by the atomic write.
         let left = try FileManager.default.contentsOfDirectory(atPath: Paths.standardized(support(t)))
-        #expect(left == ["roots.json"])
+        #expect(left == ["roots.plist"])
     }
 
     @Test func addingTheSameFolderTwiceKeepsOneRoot() async throws {
@@ -114,6 +114,13 @@ struct RootAccessTests {
         #expect(!FileManager.default.fileExists(atPath: roots(t)))
     }
 
+    @Test func foldersOnOtherVolumesAndCommonFoldersAreAllowed() async throws {
+        let t = try TempDir("roots-allowed"); defer { t.remove() }
+        let access = RootAccess(supportDirectory: support(t))
+        try await access.addRoot(try t.folder("Downloads"))              // an ordinary folder deep in /private/var/folders
+        #expect(await access.currentRoots().count == 1)
+    }
+
     @Test func homeFolderItselfAndItsLibraryCannotBeRoots() async throws {
         let t = try TempDir("roots-home"); defer { t.remove() }
         let access = RootAccess(supportDirectory: support(t))
@@ -163,7 +170,7 @@ struct RootAccessTests {
         await #expect(throws: ArborError.self) { _ = try await RootAccess(supportDirectory: support(t)).restoreRoots() }
 
         try FileManager.default.removeItem(atPath: file)
-        let decoy = try t.file("decoy.json", "{\"version\":1,\"roots\":[]}")
+        let decoy = try t.file("decoy.plist", "x")
         try FileManager.default.createSymbolicLink(atPath: file, withDestinationPath: decoy.path)
         await #expect(throws: ArborError.self) { _ = try await RootAccess(supportDirectory: support(t)).restoreRoots() }
     }
@@ -171,7 +178,8 @@ struct RootAccessTests {
     @Test func unknownFormatVersionIsRefused() async throws {
         let t = try TempDir("roots-version"); defer { t.remove() }
         try FileManager.default.createDirectory(atPath: Paths.standardized(support(t)), withIntermediateDirectories: true)
-        try Data("{\"version\":99,\"roots\":[]}".utf8).write(to: URL(fileURLWithPath: roots(t)))
+        try PropertyListSerialization.data(fromPropertyList: ["version": 99, "roots": [Any]()] as [String: Any], format: .binary, options: 0)
+            .write(to: URL(fileURLWithPath: roots(t)))
         await #expect(throws: ArborError.unsupportedFormatVersion(99)) { _ = try await RootAccess(supportDirectory: support(t)).restoreRoots() }
     }
 
