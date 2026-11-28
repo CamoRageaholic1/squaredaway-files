@@ -309,7 +309,12 @@ final class AppModel {
         Task {
             do {
                 let report = try await engine.undoer.checkAgain(session.run)
-                if recoverySession?.id == session.id { recoverySession?.phase = .loaded(report) }
+                // The engine may have settled more steps in the journal: the sheet's copy of the run must follow it.
+                let fresh = await currentRun(session.run)
+                if recoverySession?.id == session.id {
+                    recoverySession?.run = fresh
+                    recoverySession?.phase = .loaded(report)
+                }
             } catch {
                 if recoverySession?.id == session.id { recoverySession?.phase = .failed(error.localizedDescription) }
             }
@@ -320,13 +325,27 @@ final class AppModel {
     func undoFromRecovery() {
         guard let run = recoverySession?.run else { return }
         recoverySession = nil
-        presentUndo(run)
+        presentUndoFromJournal(run)
+    }
+
+    /// The journal's current copy of a run, by id. The engine reverses by the STORED run, so any confirmation must
+    /// list what the journal holds now, not an older copy kept on screen (AS-024).
+    private func currentRun(_ run: OperationRun) async -> OperationRun {
+        guard let runs = try? await engine.undoer.recentRuns(limit: 25), let fresh = runs.first(where: { $0.id == run.id }) else { return run }
+        return fresh
+    }
+
+    private func presentUndoFromJournal(_ run: OperationRun) {
+        Task {
+            let fresh = await currentRun(run)
+            presentUndo(fresh)
+        }
     }
 
     func closeRecovery() { recoverySession = nil }
 
     /// "Undo the finished part" from the launch banner.
-    func presentUndoFromBanner(_ run: OperationRun) { presentUndo(run) }
+    func presentUndoFromBanner(_ run: OperationRun) { presentUndoFromJournal(run) }
 
     /// Folders handed to the app by the system: dropped on the Dock icon, or opened with "Open With". This is the
     /// same grant path as the Add Folder panel (the system gives the app access to exactly these folders, and the
