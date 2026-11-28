@@ -11,7 +11,14 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet.** As of 13:00 nothing is open in this review. The Info found at 12:30 (SEC-055: the
+**Would I ship today? Not yet.** **14:05: the class is NOT closed.** The second vendor's independent read of
+`0d432c9`, the engine of the fifth green run, found three more cases, by source: a replacement at the destination
+can be recorded as a move's result and later trashed by undo (AC4); recovery adopts an item on another volume that
+has the same inode number as the run's copy (AC5, on a line I had read and not filed); and Check Again uses one
+list of added folders for a whole batch, so a folder removed mid-batch is still treated as added (AC6, in the path
+of my SEC-055). No tag was set. They are with the engine lead, the data-integrity lead writes the deciding tests,
+and a sixth full run follows. My guard for AC6 is in the suite as a known issue. What follows in this paragraph
+was true of what I had found, not of the engine. As of 13:00 nothing is open in this review. The Info found at 12:30 (SEC-055: the
 recovery sheet promised an undo that undo then refused, for an item or an original folder outside the added
 folders) is fixed in `8017bf8` and `0d432c9` and retested at both ends. On `0d432c9`, the engine with the recovery
 of failed steps (AS-038), the whole suite passes: 146 tests in 31 suites, no known issue. Both sanitizers were
@@ -942,6 +949,16 @@ All retests ran inside the write jail against committed code (commit in the Stat
 - Apple's frameworks and Quick Look generators: out of scope (`THREAT_MODEL.md`).
 
 ## Mistakes of mine this pass (so nobody repeats them)
+- I read the line behind AC5 and did not file it. At about 10:55, reading `Recovery.settle` for the F1 to F5
+  commit, I noted that a cross-volume copy is recognised by its inode alone, with no volume ("a copy lives on the
+  other volume"), and reasoned only about when that inode can appear at the destination. I did not ask what else
+  can carry the same number: another volume mounted at the same path. The second vendor's read filed it at 13:57
+  (a same-inode item on another volume is adopted as the run's copy, and undo then trashes it). A comparison that
+  is weaker than the identity the journal holds is a finding when it is seen, not a remark to oneself.
+- My fix check for SEC-055 covered one item at a time. Check Again works through a batch with one list of added
+  folders read at the start and journal writes in between; a folder removed mid-batch is still treated as added
+  for the later items (AC6, the second vendor again). I had tested "the folder is not added" before the batch, never
+  during it.
 - My source fence had two holes that I did not see and a second reader did (13:37): it was blind to
   `Darwin.unlink(path)` and every other module-qualified call, and two of its rails trusted five files whole and
   let a source comment excuse its own line. I had written "nothing is exempt by default" at the top of that file.
