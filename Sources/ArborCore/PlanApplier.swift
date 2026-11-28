@@ -145,7 +145,8 @@ public struct PlanApplier: PlanApplying {
                 try await log.markStarted(entry.id, original: source.identity)
                 // Checked again after the journal write, right before the Trash call (the write can block),
                 // with grants read afresh: the folder may have been removed meanwhile.
-                let target = try verifiedTarget(source, gate: SafetyGate(grantedRoots: await grantedRoots()))
+                let fresh = SafetyGate(grantedRoots: await grantedRoots())   // the last await before the change
+                let target = try verifiedTarget(source, gate: fresh)
                 let trashed = try FileOps.trash(target)
                 // SR-C4: the item the Trash reports must be the item that was trashed, or the record is unproven.
                 guard let trashed, let landed = FileSnapshot.of(trashed),
@@ -160,7 +161,8 @@ public struct PlanApplier: PlanApplying {
                 try await log.markStarted(entry.id, original: source.identity, tagWasPresent: false)
                 // The tag is written through a handle whose identity is checked at the moment of writing;
                 // grants are read afresh after the journal write.
-                let target = try verifiedTarget(source, gate: SafetyGate(grantedRoots: await grantedRoots()))
+                let fresh = SafetyGate(grantedRoots: await grantedRoots())   // the last await before the change
+                let target = try verifiedTarget(source, gate: fresh)
                 let added = try TagStore.add(tag, to: target, expected: source.identity)
                 try await finish(entry.id, added ? .done : .skipped, message: added ? nil : "Nothing to change.",
                                      result: FileSnapshot.of(target), tagWasPresent: !added)
