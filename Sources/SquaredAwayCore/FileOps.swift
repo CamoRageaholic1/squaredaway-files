@@ -29,6 +29,14 @@ enum FileOps {
             device = Int64(st.st_dev)
         }
         deinit { close(fd) }
+
+        /// The folder this handle holds is still at the place it was opened at (a folder moved away keeps
+        /// its handle, so a step must ask before acting through it).
+        var isStillAtItsPlace: Bool {
+            var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            guard fcntl(fd, F_GETPATH, &buffer) == 0 else { return false }
+            return Paths.sameBytes(String(cString: buffer), realPath)
+        }
     }
 
     static func errnoText() -> String { String(cString: strerror(errno)) }
@@ -422,14 +430,20 @@ struct Mover {
         /// Re-checked after every journal write, right before the syscall it guards: the journal write can
         /// block (another connection holds the lock), and meanwhile the source may be swapped or its folder
         /// removed from the added folders.
-        func requireStillAllowed(_ dstReal: String) async throws {
-            // The grant read is the last await; the identity check after it has no suspension point
-            // between it and the syscall that follows.
+        /// The one rule (chief 09:30): after the last await before an action, the grants are asked again and the
+        /// exact objects are re-proved: the item by identity, and every folder handle the action goes through
+        /// still at its place (R10: a folder moved out of the added folders keeps its handle).
+        func requireStillAllowed(_ dstReal: String, holding folders: [FileOps.Folder?] = []) async throws {
+            // The grant read is the last await; the checks after it have no suspension point
+            // between them and the syscall that follows.
             if let currentGrants {
                 let fresh = SafetyGate(grantedRoots: await currentGrants())
                 guard (!checkSource || fresh.isGranted(canonical: srcReal)), fresh.isGranted(canonical: dstReal) else {
                     throw FileOps.Failure("\(from) is no longer inside the folders you added; it was left alone.")
                 }
+            }
+            for folder in ([srcFolder] + folders).compactMap({ $0 }) where !folder.isStillAtItsPlace {
+                throw FileOps.Failure("The folder \(folder.realPath) was moved while the step was waiting; \(from) was left alone.")
             }
             let now = srcFolder.map { FileOps.identity(in: $0, srcName) } ?? FileIdentity.of(srcReal)
             guard let now, now.isSameItem(current) else {
@@ -441,7 +455,11 @@ struct Mover {
             else { try FileOps.renameExclusive(path: srcReal, folder, name) }
         }
 
-        let (dstFolder, created) = try FileOps.openOrCreateFolder(Paths.parent(to), gate: gate)
+        // Folders are created only under a grant that is current at that moment (R8): when one is missing,
+        // the grants are asked again right before.
+        let mustCreate = (try? FileOps.resolveFolder(Paths.parent(to), gate: gate))?.folder == nil
+        let creationGate = (mustCreate && currentGrants != nil) ? SafetyGate(grantedRoots: await currentGrants!()) : gate
+        let (dstFolder, created) = try FileOps.openOrCreateFolder(Paths.parent(to), gate: creationGate)
         for (path, id) in created { try await onCreatedFolder(path, id) }
         let dstName = Paths.lastComponent(to)
         let dstReal = Paths.join(dstFolder.realPath, dstName)
@@ -454,7 +472,7 @@ struct Mover {
             // Same file under another case or normalization: two steps through a temporary name.
             let temp = ".squaredaway-case-\(tempTag)"
             try await onStart(Paths.join(srcFolder.realPath, temp), false)
-            try await requireStillAllowed(dstReal)
+            try await requireStillAllowed(dstReal, holding: [dstFolder])
             try FileOps.renameExclusive(srcFolder, srcName, srcFolder, temp)
             do { try FileOps.renameExclusive(srcFolder, temp, dstFolder, dstName) }
             catch { try? FileOps.renameExclusive(srcFolder, temp, srcFolder, srcName); throw error }
@@ -463,7 +481,7 @@ struct Mover {
 
         if dstFolder.device == current.device {
             try await onStart(nil, false)
-            try await requireStillAllowed(dstReal)
+            try await requireStillAllowed(dstReal, holding: [dstFolder])
             try renameSource(to: dstFolder, dstName)
             return nil
         }
@@ -474,7 +492,7 @@ struct Mover {
         let temp = ".squaredaway-partial-\(tempTag)"
         let tempReal = Paths.join(dstFolder.realPath, temp)
         try await onStart(tempReal, true)
-        try await requireStillAllowed(dstReal)
+        try await requireStillAllowed(dstReal, holding: [dstFolder])
         guard mkdirat(dstFolder.fd, temp, 0o700) == 0 else {
             throw FileOps.Failure("The folder for the copy could not be made in \(dstFolder.realPath): \(FileOps.errnoText()).")
         }
@@ -492,15 +510,21 @@ struct Mover {
             guard let opened = FileOps.identity(in: boxFolder), opened.isSameItem(box) else {
                 throw FileOps.Failure("The folder for the copy was replaced; nothing was copied.")
             }
-            try await requireStillAllowed(dstReal)
+            try await requireStillAllowed(dstReal, holding: [dstFolder, boxFolder])
         } catch { discardBox(); throw error }
         let copyReal = Paths.join(boxFolder.realPath, dstName)
         do { try FileOps.copyVerified(from: srcReal, to: copyReal) }
         catch { discardBox(); throw error }
         guard let copy = FileOps.identity(in: boxFolder, dstName) else { discardBox(); throw FileOps.Failure("The copy disappeared.") }
         try await onCopied(copy.inode)
-        do { try FileOps.renameExclusive(boxFolder, dstName, dstFolder, dstName) }
-        catch { discardBox(); throw error }
+        // R6/R7: the journal write above was the last await. Ask again, and re-prove the copy and both folders.
+        do {
+            try await requireStillAllowed(dstReal, holding: [dstFolder, boxFolder])
+            guard let again = FileOps.identity(in: boxFolder, dstName), again.isSameItem(copy) else {
+                throw FileOps.Failure("The verified copy changed before it got its name; \(from) was left alone.")
+            }
+            try FileOps.renameExclusive(boxFolder, dstName, dstFolder, dstName)
+        } catch { discardBox(); throw error }
         discardBox()   // now empty; it goes to the Trash like everything else (nothing is ever deleted)
         guard let still = srcFolder.map({ FileOps.identity(in: $0, srcName) }) ?? FileIdentity.of(srcReal),
               still.isSameItem(current) else {
