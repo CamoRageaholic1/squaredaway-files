@@ -115,6 +115,60 @@ struct SourceSurfaceTests {
         #expect(hits.isEmpty, "process / script / open surface:\n\(listing(hits))")
     }
 
+    // Chief, 2026-11-28 09:55: the "acts on a path" class is closed by construction. Every action on a USER file (move
+    // to the Trash, rename or publish, create a folder) goes through ONE choke point in SquaredAwayCore, which
+    // re-proves identity and containment itself as its last step before the system call. This test is the fence
+    // around it. The choke point is the one file in Sources/SquaredAwayCore that carries the marker
+    // `squaredaway:user-file-choke-point`; the primitives below may be CALLED only in that file.
+    // Named exceptions, each the app's own file in its support folder and never a user's (exact lines, reviewed):
+    // the journal creating its folder and setting a damaged journal aside, and RootAccess creating its folder and
+    // replacing its own file.
+    @Test func userFilesAreChangedOnlyInTheChokePoint() throws {
+        let marker = "squaredaway:user-file-choke-point"
+        let ownFiles: [(String, String)] = [
+            ("OperationLog.swift", "if mkdir(path, 0o700) == 0 { chmod(path, 0o700); return }"),
+            ("OperationLog.swift", "let moved = renamex_np(path, aside, UInt32(RENAME_EXCL)) == 0"),
+            ("OperationLog.swift", "_ = renamex_np(path + suffix, aside + suffix, UInt32(RENAME_EXCL))"),
+            ("RootAccess.swift", "try FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: true)"),
+            ("RootAccess.swift", "if mkdir(path, 0o700) != 0, errno != EEXIST { throw Failure.system(errno) }"),
+            ("RootAccess.swift", "if rename(temp, path) != 0 {"),
+            ("RootAccess.swift", "if renamex_np(temp, path, renameExclusive) != 0 {"),
+        ]
+        // Calls, not declarations: `func trash(` and `case rename(` are not calls.
+        let patterns = [
+            "FileOps\\.trash\\(", "(?<![\\w.])(?<!func )trash\\(", "\\btrashItem\\(",
+            "\\brenameatx_np\\(", "\\brenamex_np\\(", "\\brenameat\\(", "(?<![\\w.])(?<!case )(?<!func )rename\\(",
+            "\\bmkdirat\\(", "(?<![\\w.])(?<!func )mkdir\\(", "\\bcreateDirectory\\(",
+        ].compactMap { try? NSRegularExpression(pattern: $0) }
+        try #require(patterns.count == 10, "a pattern in this test does not compile")
+
+        var chokePoints: [String] = [], outside: [String] = [], unusedExceptions = ownFiles.map { "\($0.0): \($0.1)" }
+        for url in Self.coreSources {
+            let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            let name = url.lastPathComponent
+            if text.contains(marker) { chokePoints.append(name); continue }
+            for (i, raw) in text.components(separatedBy: "\n").enumerated() {
+                let code = codePart(raw)
+                guard patterns.contains(where: { $0.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil }) else { continue }
+                if let known = ownFiles.first(where: { $0.0 == name && raw.contains($0.1) }) {
+                    unusedExceptions.removeAll { $0 == "\(known.0): \(known.1)" }
+                    continue
+                }
+                outside.append("\(name):\(i + 1) \(raw.trimmingCharacters(in: .whitespaces))")
+            }
+        }
+        print("choke point: \(chokePoints.isEmpty ? "none declared" : chokePoints.joined(separator: ", ")); calls outside it: \(outside.count)")
+        // OPEN until the engine lead lands the choke point (chief's order of 09:55). Recorded as a known issue so the
+        // suite stays green meanwhile; when exactly one file carries the marker and no call is left outside it, this
+        // fails on purpose ("known issue was not recorded") and the wrapper comes off.
+        withKnownIssue("the single choke point for actions on user files is not built yet") {
+            #expect(chokePoints.count == 1, "exactly one file in Sources/SquaredAwayCore must carry `\(marker)`; found \(chokePoints)")
+            #expect(outside.isEmpty, "a user file can be trashed, renamed or a folder created outside the choke point:\n\(outside.joined(separator: "\n"))")
+        }
+        // An exception that no longer matches a line is stale and must be removed from this test, not left as a hole.
+        #expect(unusedExceptions.isEmpty, "these named exceptions no longer match any line:\n\(unusedExceptions.joined(separator: "\n"))")
+    }
+
     // The narrow allowance behind the exemption above. `NSWorkspace.shared.open` may appear exactly once in all of
     // Sources, inside `enum PrivacySettings`, reachable only through a private function whose every caller passes a
     // constant declared in that enum, and every such constant must be a plain literal that opens a System Settings
