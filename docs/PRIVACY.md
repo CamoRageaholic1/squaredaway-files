@@ -18,7 +18,7 @@ The default bundle from `scripts/bundle.sh` is not sandboxed. `./scripts/bundle.
 
 The operation log is a folder named `Journal`. The database inside it is `operations.sqlite`, using the system SQLite library. SQLite may also write `operations.sqlite-wal` and `operations.sqlite-shm` beside that file. If the log is damaged, those files are moved aside in the same folder. The kept copy is named `journal.corrupt-` plus a number, ending in `.sqlite`, and it is not deleted. Saved folders are `roots.plist`. Saved rule sets are JSON files in `rulesets/`, one file per set, named from the set's id in lowercase. Export writes the JSON file you picked, and it will not replace a file that is already there.
 
-The status board on 2026-11-28 records SEC-045: the log is not pruned or checkpointed. Four runs of 20,000 items left about 51 MB, about 640 bytes per item per run. That measurement is the security reviewer's. This note did not repeat it.
+The security review still lists SEC-045 open and records two measurements this note did not repeat: about 51 MB after four runs of 20,000 items, about 640 bytes per item per run, and 192 MB after three runs of 100,000 items. Commit `9cb5950` reports a prune, once per process, of finished runs older than 90 days beyond the newest 200. A run that is unfinished or needs recovery is not pruned. A pruned run can no longer be undone. This note did not retest that prune and does not mark SEC-045 closed.
 
 A release build uses the on-disk engine and that directory. A debug build does too, unless `ARBOR_MOCK=1`, which selects the in-memory engine. `ARBOR_SUPPORT_DIR` is a debug-only override of the support directory. Neither variable is read in a release build.
 

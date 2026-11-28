@@ -123,3 +123,19 @@ Wording still worth a change:
 ## Engine sentences after ace74de
 
 The list under "Shown to the user, written outside Sources/Arbor" quotes engine sentences that said "Arbor". Commit `ace74de` changed those sentences. Read from the committed engine on 2026-11-28, they now say "this version of the app", "already exists, and nothing is ever overwritten", "a newer version of the app", and "not the one that was moved there". The earlier list stays as the record of what was asked. This pass did not retest the new sentences on screen.
+
+## Strings from S13, before S15
+
+Read from committed `Sources/Arbor` at `4c08bef` on 2026-11-28. This is not G16. G16 waits until S15. No Swift was edited.
+
+These can stay:
+
+- A blocked preview row shows the engine's cannotApply reason unchanged (`Formatting.swift`) and then the word "Skipped".
+- The launch banner caption "The files are still on disk and have not been changed."
+- Dismiss on that banner. The accessibility hint is "Hides this message".
+
+Still unclear:
+
+1. The finished undo sheet says "Also moved one empty folder to the Trash:" or "Also moved N empty folders to the Trash:" (`UndoSheet.swift`) and lists the paths. It does not say the folders are ones the run created, or that they were empty apart from `.DS_Store`. Suggest naming the run in that sentence.
+2. The banner title "A saved rule set needs fixing", or "N saved rule sets need fixing", is used for every load issue (`ContentView.swift`). That includes a file that could not be read, a file that was not loaded because the id does not match, and more than 1000 saved sets. Those are not all editor fixes. A validation failure then says "It needs fixing:" again under a title that already says it. The over-cap issue has no rule-set name, so the line starts with the folder name `rulesets` (`RuleSetStore.directoryName`). Suggest a title that means the set was not loaded, and do not show `rulesets` as if it were a set.
+3. One engine reason shown on a blocked row lists four causes in one sentence: "The new name cannot be used: it is empty, longer than 255 bytes, looks like \".\" or \"..\", or would hide the file." The row does not say which one applied. That sentence is in `RulePlanner.swift`, outside this app target. Left for the engine pane.

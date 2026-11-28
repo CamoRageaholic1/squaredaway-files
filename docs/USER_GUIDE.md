@@ -62,7 +62,7 @@ A rule set is an ordered list of rules. The sidebar shows each set and how many 
 
 New Rule Set opens the editor with the name "New Rule Set" and one rule named "New Rule": extension `pdf`, move to `Documents`. Nothing is stored until you click Save. Cancel discards the editor.
 
-Edit Rules… (Command-Shift-E) opens the active set. The editor says "First matching rule wins for each item" and "Rules act on items directly inside a folder; subfolders are not searched." Saving a rule does not move any files.
+Edit Rules… (Command-Shift-E) opens the active set. The editor says "First matching rule wins for each item" and "Rules act on items directly inside a folder; subfolders are not searched." Saving a rule does not move any files. The safety audit lists two open editor findings this guide did not retest. Saving a rule you only opened can drop a leading or trailing space from "name contains", "name matches pattern", or "has tag", so the rule can match more names (AS-022). A size or a day count far outside a normal range is still accepted, and the audit says that save can quit the app (AS-023). Type ordinary numbers, and read the preview after any save.
 
 Each rule has:
 
@@ -145,7 +145,7 @@ Undo This Run… on that sheet reverses the run the sheet is showing. Done close
 
 Only one apply or undo runs at a time. If another is still going, the message is "Another apply or undo is still running. Wait for it to finish."
 
-Quitting while a change is in progress shows "Finishing the current change before quitting…". The app finishes or cancels that work before it releases the folders.
+Quitting while a change is in progress shows "Finishing the current change before quitting…". The app finishes or cancels that work before it releases the folders. The next launch does not say the run was cut short. The safety audit lists that as AS-021, Medium, still open. Changes that finished stay. Undo Last Run can reverse them. The audit says a case-only rename caught in the middle can keep a hidden name that starts with `.arbor-case-` until that undo, or the next apply, reads the journal.
 
 A preview can be used once. Applying it again, or applying one that was edited, fails. The message says the preview cannot be applied and tells you to make a new one.
 
@@ -155,7 +155,7 @@ Undo Last Run (the toolbar, the Organize menu, or Command-Z when you are not typ
 
 The confirmation names the run, shows when it was applied, and lists each change in reverse. It says nothing is overwritten: if an original spot is taken, that item is skipped. A cancelled run says only the finished part is listed. A run that needs recovery says only changes the app can prove are listed.
 
-Undo N Changes starts the restore. The sheet then says "Restoring…". When it finishes, it counts how many were restored and how many could not be restored. If every listed change was restored, it says "Everything Was Restored". If the run had nothing left to undo, it says "Nothing Was Changed" and says the run may already have been undone. A skip includes the reason under that row.
+Undo N Changes starts the restore. The sheet then says "Restoring…". When it finishes, it counts how many were restored and how many could not be restored. If every listed change was restored, it says "Everything Was Restored". If the run had nothing left to undo, it says "Nothing Was Changed" and says the run may already have been undone. A skip includes the reason under that row. When that undo moved empty folders the run had created, the same sheet says "Also moved one empty folder to the Trash:" or "Also moved N empty folders to the Trash:" and lists each path. That line can sit above either of those titles.
 
 Folders the run created are moved to the Trash afterward only if they are still the same folders and empty apart from `.DS_Store`. They are not deleted outright. A folder that still holds something else is left in place.
 
@@ -163,7 +163,7 @@ Command-Z while a text field is active is ordinary text undo. The Edit menu stil
 
 ## Warnings and banners
 
-Red notes block the item. Apply skips it. Orange notes do not block it. The words below are the ones on the preview row. A skipped result can add a second sentence from the engine.
+Red notes block the item. Apply skips it. Orange notes do not block it. The words below are the ones on the preview row. A blocked row can also show a reason from the engine and then the word "Skipped". A skipped result can add a second sentence from the engine.
 
 | Preview row | Blocks | What it means |
 |---|---|---|
@@ -200,6 +200,10 @@ At launch, a banner says "A saved folder could not be restored" or "N saved fold
 - "It is now a protected place or no longer a folder, so it was removed from your folders."
 
 Dismiss hides the banner. It does not fix the folder. Add the folder again if you still want it.
+
+### Saved rule sets
+
+At launch, a banner says "A saved rule set needs fixing" or "N saved rule sets need fixing." Each line is the rule set's name in quotes, or the file name when the issue has no name, then the reason. The caption says "The files are still on disk and have not been changed." Dismiss hides the banner. It does not repair the file. When the issue has no rule-set name, the line starts with the file name. The over-cap issue uses the folder name `rulesets` there. The reason on that line is "There are more than 1000 saved rule sets; the rest are not shown."
 
 ### Other alerts
 

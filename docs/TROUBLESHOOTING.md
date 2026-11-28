@@ -76,6 +76,22 @@ KB, MB, and GB in the size fields are multiples of 1,000, not 1,024.
 
 A rule with no condition is refused. Add one before Save.
 
+The audit lists two open editor findings this note did not retest. Saving a rule you only opened can drop a leading or trailing space from "name contains", "name matches pattern", or "has tag", so a later preview can match more names (AS-022). A size or a day count far outside a normal range is still accepted, and the audit says that save can quit the app (AS-023). Type ordinary numbers.
+
+## "A saved rule set needs fixing"
+
+At launch the orange banner says "A saved rule set needs fixing" or "N saved rule sets need fixing." Each line is the rule set's name in quotes, or the file name when the issue has no name, then the reason. The caption says "The files are still on disk and have not been changed." Dismiss only hides the banner. The file is not repaired.
+
+Reasons read from the store:
+
+- "There are more than 1000 saved rule sets; the rest are not shown." That issue has no rule-set name, so the line starts with the folder name `rulesets`.
+- "It could not be read (…)."
+- A parse failure uses the engine's error sentence. The store adds a period if that sentence had none.
+- "The file holds a different rule set than its name says, so it was not loaded."
+- "It needs fixing: …" when a saved set no longer passes validation. The title already says needs fixing.
+
+Leave the file on disk. Export a current set from the editor if you still have a good copy. Do not hand-edit the JSON to force it to load.
+
 ## Preview will not open
 
 - "No rule set" / "Create a rule set first."
@@ -92,7 +108,7 @@ A package is one item. Files inside it are not listed for rules.
 
 Name patterns and "name contains" ignore case. The regex condition does not promise that. Anchor a regex with `^` and `$` when you need the whole name.
 
-A Low finding, AS-019, in `docs/SAFETY_AUDIT.md`, says a rule can match a file and the preview can leave that file out when the gate refuses the action: a new name over 255 bytes, a tag the gate will not write, or a special file sent to another disk. Nothing on disk changes. This pass did not retest it.
+The safety audit marks AS-019 fixed: a rule that matches a file the gate will not change keeps that file in the preview as a blocked row. The row shows the engine's reason and then "Skipped". This note did not repeat that check. If a file you expected is still missing, stop. Do not Apply.
 
 ## Apply is disabled
 
@@ -116,14 +132,16 @@ Read the note on the row. Red notes are skipped on purpose:
 Orange notes still run:
 
 - "Case-only rename (done in two steps)." Let it run. It uses a temporary name.
-- "Different disk: copied, verified, then source trashed." Wait for the copy. If the copy fails, the original should still be where it started. `docs/SAFETY_AUDIT.md` still lists AS-018 open: a journal write that failed after the original was already in the Trash was reported as "the original could not be moved to the Trash and is still at" the old path. The audit says the copy was at the destination and the original was in the Trash. Commit `dcc0962` reports that this failure now stops the run as needs recovery instead. This pass did not retest it and does not mark AS-018 closed.
+- "Different disk: copied, verified, then source trashed." Wait for the copy. If the copy fails, the original should still be where it started. The safety audit marks AS-018 fixed: a journal write that fails after the original is already in the Trash stops the run as needs recovery, instead of saying the original is still at the old path. This note did not repeat that check. If a result says the original is still in place, check the folder and the Trash.
 - "Already in place." Nothing will change. It is not counted on Apply.
 
 "Needs recovery" means the app stopped because it could not prove some items. Check those items in Finder before you preview again. The run stays in the log. Undo offers only the changes it can prove.
 
 "Cancelled" means you stopped the run or quit during it. Changes that finished stay. Undo Last Run reverses those.
 
-Removing a folder from the sidebar during a run makes the next step read the folders you still have. A step whose folder was removed is not supposed to run. `docs/SAFETY_AUDIT.md` still lists AS-017 open: one step could still run when the folder was removed during the journal write that starts that step. Commit `dcc0962` reports that grants are read again after that write. This note did not retest that and does not mark AS-017 closed.
+Removing a folder from the sidebar during a run makes the next step read the folders you still have. A step whose folder was removed is not supposed to run. The safety audit marks AS-017 fixed: grants are read again after the journal write that starts the step, on apply and on undo. This note did not repeat that check.
+
+Quitting during Apply shows "Finishing the current change before quitting…" and does not ask you to confirm. The next launch does not say the run was cut short. The audit lists that as AS-021, Medium, still open. Changes that finished stay. Undo Last Run can reverse them. The audit says a case-only rename caught in the middle can keep a hidden name that starts with `.arbor-case-` until that undo, or the next apply, reads the journal.
 
 ## Undo did nothing, or skipped items
 
@@ -131,7 +149,7 @@ Removing a folder from the sidebar during a run makes the next step read the fol
 
 "Undo failed" shows the error under the title. "Could not read the operation log" means the log could not be opened. One reason the engine gives is "the operation log was written by a newer version of the app". Use the version that wrote it. Do not delete the log to force a retry if you still want the run reversed.
 
-On the finished sheet, "could not be restored" lists each skip and its reason. A taken original place says the path "already exists, and nothing is ever overwritten." Other reasons include "It is no longer at [path].", "The item at [path] is not the one that was moved there; it was left alone.", "It is no longer in the Trash.", and "The tag was there before the run (or the record cannot show it was not), so it stays." Those sentences were read from the engine on 2026-11-28, commit `ace74de`. They do not name the product.
+On the finished sheet, "could not be restored" lists each skip and its reason. If undo moved empty folders the run had created, the same sheet says "Also moved one empty folder to the Trash:" or "Also moved N empty folders to the Trash:" and lists those paths. That line can sit above "Everything Was Restored" or above "Nothing Was Changed". The folders are not deleted. A taken original place says the path "already exists, and nothing is ever overwritten." Other reasons include "It is no longer at [path].", "The item at [path] is not the one that was moved there; it was left alone.", "It is no longer in the Trash.", and "The tag was there before the run (or the record cannot show it was not), so it stays." Those sentences were read from the engine on 2026-11-28, commit `ace74de`. They do not name the product.
 
 A step that could not be restored is left as a completed change, so Undo Last Run can offer that same run again and try the remaining steps. Steps that did restore are not repeated. When every completed step has been restored, the run is marked undone. The next Undo Last Run then looks for another run among the 25 most recent that still has a completed change.
 
