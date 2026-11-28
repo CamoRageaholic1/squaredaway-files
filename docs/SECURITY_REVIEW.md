@@ -11,13 +11,19 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet.** **15:20: on `fa75120` my suite passes in all three builds (152 tests; plain,
-ThreadSanitizer, AddressSanitizer; no reports). That commit closes the file, folder and link cases of "an identity
-read by name after the engine's own act" (AC7, AC8, AC9) and adds a "this copy was checked" mark to the journal.
-One correction to it is already decided and not yet committed: the folder case's proof was too strict for FAT and
-exFAT disks (they report one fixed mode and unreliable birth times), so it will keep "empty, on the handle that was
-opened" and drop the mode and birth-time tests. The harmful case needed a folder that held something, and that
-stays refused. Then a sixth full run; no tag before it.** What follows is the text of 14:30 and 14:05.
+**Would I ship today? Not yet.** **15:30: the class is still NOT closed, by the second vendor's read of `fa75120`.
+My suite passes on that commit in all three builds (152 tests; plain, ThreadSanitizer, AddressSanitizer; no
+reports), and that says less than it sounds: none of what is open is reached by my tests. Open, all found by the
+two independent readers and none by me: (1) AC8, a folder the engine creates. `fa75120` checks that what it opened
+is empty, this user's and new; that is freshness, not proof that it is the folder `mkdirat` made. A fresh empty
+folder swapped in, then filled by someone else, is still sent to the Trash by the copy's cleanup. The same check
+is also too strict for FAT and exFAT disks (one fixed mode, unreliable birth times) and would refuse the engine's
+own folders there. (2) AC9, the copy of a link: a different link with the same text, swapped in after the compare,
+is adopted without the full comparison. (3) The new link code opens two paths without the non-blocking flag, so a
+pipe put there would make the run wait for ever with its lock held; that is a durability fault in my lane, and it
+needs the test seam to show. I wrote "that commit closes the file, folder and link cases" here at 15:20; only the
+file case (AC7) is closed. The engine lead posts a plan first, both readers agree to it, then code, retests and a
+sixth full run. No tag.** What follows is the text of 14:30 and 14:05.
 **14:30: the three cases below are fixed in `bc8fc33` (journal schema 4) and both
 independent readers call them closed; one more of the same kind is open (AC7, the second vendor's again): the file
 made for a copy is identified by name after its descriptor is closed, so a replacement in that instant would be
@@ -84,7 +90,7 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
-| SEC-056 | `UserFiles.makeFolder` creates a folder with `mkdirat` and then opens it by name: a directory put at that name between the two calls is adopted as the folder the engine made (the folder sibling of the second vendor's AC7). For the top of a folder copy the adopted directory is journaled as the copy target, and a failed copy then sends it, with whatever it holds, to the Trash | Low | opus | the second reader's AC8 (same finding, posted first). **Fixed** fa75120 (the opened handle must be a fresh, empty folder of this user's); shown by the data-integrity lead's seam tests, not mine. Being relaxed for FAT and exFAT disks (mode and birth-time tests dropped, "empty on the handle" kept): not committed at 15:20 |
+| SEC-056 | `UserFiles.makeFolder` creates a folder with `mkdirat` and then opens it by name: a directory put at that name between the two calls is adopted as the folder the engine made (the folder sibling of the second vendor's AC7). For the top of a folder copy the adopted directory is journaled as the copy target, and a failed copy then sends it, with whatever it holds, to the Trash | Low | opus | the second reader's AC8 (same finding, posted first). **Narrowed, not closed**, in fa75120: the opened handle must be an empty, new folder of this user's, which bounds the harm but does not prove the folder is the one that was made; the second vendor keeps it **open** (a fresh empty folder swapped in and then filled is still trashed by cleanup), and the mode and birth-time tests are too strict for FAT and exFAT disks. A plan is being agreed (15:30) |
 | SEC-055 | The recovery report and Check Again take a journal-named place without asking whether it is inside the added folders: for an uncertain step whose item sits outside (forged journal, or a folder since removed from the app) the sheet offers "Check again, then Undo can put it back" and Check Again records the step as done there. Undo then refuses, so nothing on disk changes | Info | opus | **fixed** 8017bf8 + 0d432c9, retested 13:00 (a place outside: not found, not offered, "not inside the folders you added", nothing recorded; the folder the item came from no longer added, the end the second reader found: not offered, the sheet names that folder and says it must be added again; once it is added again the step is offered and undo puts the item back) |
 | SEC-054 | A cross-volume move of a FOLDER killed during the copy leaves its hidden copy folder (up to the full size of the folder) in the destination for good: recovery cannot prove what is inside is its own, leaves it, and no later launch looks again. The original is intact and the step names the place | Low | opus | **fixed** 6b0791a, retested 11:40 (found 11:05 at `5f75484`: 5 of 8 kills left 44 to 96 MB; on `6b0791a` 0 of 12 kills leave anything hidden, and in 7 of 8 the copy folder is in the destination volume's Trash with its copy; a failed copy leaves nothing either) |
 | SEC-053 | Recovery sends whatever exists at the journal's `temp_path` to the Trash, with no identity, containment or name check: a forged interrupted entry gets a never-added file or folder trashed when the journal is next read (at launch) | **High** | opus | **fixed** 38bda54, retested 09:45 (the forged entry gets nothing trashed, outside or inside the added folders; found 09:24 in the journal-side sweep, and independently by astra as R5) |
@@ -124,13 +130,15 @@ owner's trial would be well spent.
 
 ## Open findings
 
-### SEC-056 A folder the engine creates is identified by name, not by its creation — Low (the second reader's AC8; fixed fa75120, one adjustment pending)
-**15:20.** Fixed in `fa75120`: what `makeFolder` opened must prove on its own handle that it is a fresh, empty
-folder of this user's. The data-integrity lead's tests drive it through a seam (a folder holding a file, and an
-empty but older folder, each put at the name): refused, left as it was, nothing journaled. One adjustment is
-decided and not committed yet: on FAT and exFAT disks the mode and birth-time tests would refuse the engine's own
-folders, so they go; "empty, on the handle that was opened" stays, and with it the refusal of anything that holds
-something. *As written at 14:45:*
+### SEC-056 A folder the engine creates is identified by name, not by its creation — Low (the second reader's AC8; narrowed in fa75120, still open)
+**15:30.** `fa75120` makes `makeFolder` check, on the handle it opened, that the folder is empty, this user's, no
+wider in mode than asked and new. The data-integrity lead's tests drive it through a seam (a folder holding a file,
+and an empty but older folder, each put at the name): refused, left as it was, nothing journaled. Two things are
+wrong with it, both found by the independent readers. It is freshness, not proof: another empty folder made in
+that instant passes, and if something is then put into it, the copy's cleanup still sends it to the Trash as "the
+journaled target" (the second vendor's deciding case; AC8 stays open). And the mode and birth-time tests would
+refuse the engine's own folders on FAT and exFAT disks and on servers with another clock. My own fix direction of
+14:45 was the birth-time test, so that part of it was wrong. *As written at 14:45:*
 **This is the second reader's AC8, not a new finding.** The second reader posted it at 14:39, with the same three
 callers and the same fix, a few minutes before my line; I had not read the board since 14:40 when I wrote mine.
 The ID stays here only so that this file points at it; AC8 is the name the team uses. The same post has AC9, which
