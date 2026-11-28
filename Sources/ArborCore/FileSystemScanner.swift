@@ -32,13 +32,20 @@ public struct FileSystemScanner: TreeScanning {
         guard identity.isDirectory else { return [] }
         guard !ItemReader.isPackageFolder(path: path, name: Paths.lastComponent(path)) else { return [] }
 
-        let names = try FileManager.default.contentsOfDirectory(atPath: path)
-        var items: [ItemInfo] = []
-        items.reserveCapacity(names.count)
-        for name in names where !IgnoreList.shouldIgnore(name) {
-            // An item can vanish between listing and reading; it is simply not shown.
-            if let info = try? ItemReader.read(path: Paths.join(path, name), name: name) { items.append(info) }
+        let names = try FileManager.default.contentsOfDirectory(atPath: path).filter { !IgnoreList.shouldIgnore($0) }
+        // Metadata is read in parallel: each item costs an lstat and a tag-attribute read, and a folder
+        // can hold 100,000 items. An item that vanishes between listing and reading is simply not shown.
+        var slots = [ItemInfo?](repeating: nil, count: names.count)
+        let chunk = 512
+        slots.withUnsafeMutableBufferPointer { buffer in
+            let out = buffer
+            DispatchQueue.concurrentPerform(iterations: (names.count + chunk - 1) / chunk) { c in
+                for i in (c * chunk)..<min(names.count, (c + 1) * chunk) {
+                    out[i] = try? ItemReader.read(path: Paths.join(path, names[i]), name: names[i])
+                }
+            }
         }
+        var items = slots.compactMap { $0 }
         items.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         return items
     }

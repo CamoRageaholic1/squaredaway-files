@@ -37,10 +37,10 @@ public struct RulePlanner: RulePlanning {
                 guard let rule = try rules.first(where: { try $0.matches(info, now: now, budget: budget) }) else { continue }
                 sequence[rule.rule.id, default: 0] += 1
                 guard let op = operation(rule, for: info, root: rootPath, seq: sequence[rule.rule.id]!) else { continue }
-                let verdict = gate.check(op, expectedSource: info.snapshot)
+                let verdict = gate.check(op, expectedSource: info.snapshot, current: info)
                 guard verdict.refusal == nil else { continue }
                 drafts.append(draft(PlanItem(ruleID: rule.rule.id, ruleName: rule.rule.name, op: op,
-                                             issues: verdict.issues, expectedSource: info.snapshot)))
+                                             issues: verdict.issues, expectedSource: info.snapshot), gate))
             }
         }
         return issue(drafts, roots: roots, name: ruleSet.name)
@@ -61,7 +61,7 @@ public struct RulePlanner: RulePlanning {
             let verdict = gate.check(op, expectedSource: nil)
             if let refusal = verdict.refusal { throw ArborError.invalidRule(rule: name, reason: refusal) }
             drafts.append(draft(PlanItem(ruleID: Self.manualRuleID, ruleName: name, op: op,
-                                         issues: verdict.issues, expectedSource: snapshot)))
+                                         issues: verdict.issues, expectedSource: snapshot), gate))
         }
         let names = Set(drafts.map(\.item.ruleName))
         return issue(drafts, roots: roots, name: names.count == 1 ? names.first! : "Manual changes")
@@ -76,10 +76,14 @@ public struct RulePlanner: RulePlanning {
         }
     }
 
-    private func draft(_ item: PlanItem) -> Draft {
+    private func draft(_ item: PlanItem, _ gate: SafetyGate) -> Draft {
         let kind = item.expectedSource?.kind
-        return Draft(item: item, sourceCanonical: Paths.canonicalItem(Paths.standardized(item.op.source)),
-                     destinationCanonical: item.op.destination.map { Paths.canonicalItem(Paths.standardized($0)) },
+        func canonical(_ url: URL) -> String {
+            let spelled = Paths.standardized(url)
+            return Paths.join(gate.facts.get(Paths.parent(spelled)).canonical, Paths.lastComponent(spelled))
+        }
+        return Draft(item: item, sourceCanonical: canonical(item.op.source),
+                     destinationCanonical: item.op.destination.map(canonical),
                      isDirectory: kind == .folder || kind == .package)
     }
 
@@ -118,33 +122,44 @@ public struct RulePlanner: RulePlanning {
 
     /// Items that would collide with each other. Plan order is apply order, so the earlier item keeps
     /// the destination and later ones are blocked; the preview then shows exactly what apply will do.
+    /// Each check walks a destination's ancestors through hash sets: cost grows with path depth, not
+    /// with the number of items (50,000 items once took minutes here).
     private func resolveConflicts(_ drafts: inout [Draft]) {
         func active(_ d: Draft) -> Bool { !d.item.isBlocked && !d.item.issues.contains(.noChange) }
         func block(_ i: Int, _ issue: PlanItem.Issue) {
             if !drafts[i].item.issues.contains(issue) { drafts[i].item.issues.append(issue) }
         }
+        func ancestors(_ key: String) -> [String] {
+            var out: [String] = []
+            var k = Substring(key)
+            while let slash = k.lastIndex(of: "/"), slash != k.startIndex {
+                k = k[..<slash]
+                out.append(String(k))
+            }
+            return out
+        }
+        let destKeys = drafts.map { $0.destinationCanonical.map(Paths.key) }
 
         // Two items, one destination (compared case- and normalization-insensitively).
         var claimed: [String: Int] = [:]
         for i in drafts.indices where active(drafts[i]) {
-            guard let dest = drafts[i].destinationCanonical, let url = drafts[i].item.op.destination else { continue }
-            let key = Paths.key(dest)
+            guard let key = destKeys[i], let url = drafts[i].item.op.destination else { continue }
             if claimed[key] != nil { block(i, .destinationExists(url)) } else { claimed[key] = i }
         }
         // A destination inside a folder that another item moves, renames or trashes.
-        let changingFolders = drafts.indices.filter { active(drafts[$0]) && drafts[$0].isDirectory && !drafts[$0].item.op.isTag }
+        var changing: [String: Int] = [:]
+        for i in drafts.indices where active(drafts[i]) && drafts[i].isDirectory && !drafts[i].item.op.isTag {
+            changing[Paths.key(drafts[i].sourceCanonical)] = i
+        }
         for j in drafts.indices where active(drafts[j]) {
-            guard let dest = drafts[j].destinationCanonical else { continue }
-            if changingFolders.contains(where: { $0 != j && Paths.isInside(dest, drafts[$0].sourceCanonical) }) {
-                block(j, .destinationInsideSource)
-            }
+            guard let key = destKeys[j] else { continue }
+            if ancestors(key).contains(where: { changing[$0].map { $0 != j } ?? false }) { block(j, .destinationInsideSource) }
         }
         // A destination inside an earlier item's destination: that place will be taken by then.
         for j in drafts.indices where active(drafts[j]) {
-            guard let dest = drafts[j].destinationCanonical else { continue }
-            for i in drafts.indices where i < j && active(drafts[i]) {
-                if let other = drafts[i].destinationCanonical, Paths.isInside(dest, other),
-                   let url = drafts[i].item.op.destination {
+            guard let key = destKeys[j] else { continue }
+            for up in ancestors(key) {
+                if let i = claimed[up], i < j, active(drafts[i]), let url = drafts[i].item.op.destination {
                     block(j, .destinationExists(url)); break
                 }
             }

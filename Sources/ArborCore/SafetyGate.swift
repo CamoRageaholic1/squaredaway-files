@@ -12,6 +12,33 @@ struct SafetyGate: Sendable {
         grants = grantedRoots.map { Paths.canonicalFolder(Paths.standardized($0)) }
     }
 
+    /// What one check learns about a folder. A planner gate checks thousands of items in the same few
+    /// folders, so it remembers these for the life of the gate (one plan); the applier builds a new gate
+    /// for every step, so nothing it acts on is ever remembered from before that step.
+    struct FolderFact {
+        var canonical: String
+        var trustworthy: Bool
+        var protectedDrop: Bool
+        var device: Int64?
+    }
+
+    final class Facts: @unchecked Sendable {
+        private let lock = NSLock()
+        private var folders: [String: FolderFact] = [:]
+        func get(_ spelled: String) -> FolderFact {
+            lock.lock(); if let f = folders[spelled] { lock.unlock(); return f }; lock.unlock()
+            let resolution = Paths.resolve(spelled.split(separator: "/").map(String.init))
+            let fact = FolderFact(canonical: resolution.path, trustworthy: resolution.isTrustworthy,
+                                  protectedDrop: !resolution.isTrustworthy ||
+                                      ProtectedPaths.isProtectedDropFolder(spelled: spelled, canonical: resolution.path),
+                                  device: FileIdentity.device(ofNearestExisting: resolution.path))
+            lock.lock(); folders[spelled] = fact; lock.unlock()
+            return fact
+        }
+    }
+
+    let facts = Facts()
+
     /// Strictly inside a granted root. Compared byte-exactly on canonical paths: realpath restores the
     /// on-disk spelling of every existing component, and on a case-sensitive volume "Root" and "root"
     /// are different folders.
@@ -40,14 +67,15 @@ struct SafetyGate: Sendable {
 
     /// `expectedSource` is what the preview saw. If something else now sits at the source path, the
     /// previewed item is gone and the step is blocked (`sourceChanged`) rather than acting on the newcomer.
-    func check(_ op: PlanItem.Op, expectedSource: FileSnapshot?) -> Verdict {
+    /// `current` lets the planner pass metadata it read a moment ago; the applier always reads afresh.
+    func check(_ op: PlanItem.Op, expectedSource: FileSnapshot?, current: ItemInfo? = nil) -> Verdict {
         switch op {
         case .move(let from, let to), .rename(let from, let to):
-            return checkMove(from: from, to: to, expected: expectedSource)
+            return checkMove(from: from, to: to, expected: expectedSource, current: current)
         case .trash(let url):
-            return checkSource(url, expected: expectedSource)
+            return checkSource(url, expected: expectedSource, current: current)
         case .addTag(let url, let tag):
-            var v = checkSource(url, expected: expectedSource)
+            var v = checkSource(url, expected: expectedSource, current: current)
             if v.refusal == nil, !TagStore.isValid(tag) { v.refusal = "\"\(tag)\" is not a usable tag." }
             // Tagging goes through a no-follow handle on the item itself: links and special files are refused.
             if v.refusal == nil, let item = v.source, item.kind == .symlink || item.isSpecial {
@@ -60,32 +88,34 @@ struct SafetyGate: Sendable {
         }
     }
 
-    private func checkSource(_ url: URL, expected: FileSnapshot?) -> Verdict {
+    private func checkSource(_ url: URL, expected: FileSnapshot?, current: ItemInfo?) -> Verdict {
         var v = Verdict()
         let spelled = Paths.standardized(url)
-        guard spelled != "/", let item = try? ItemReader.read(path: spelled, name: Paths.lastComponent(spelled)) else {
+        guard spelled != "/", let item = current ?? (try? ItemReader.read(path: spelled, name: Paths.lastComponent(spelled))) else {
             v.add(.sourceMissing); return v
         }
         if let expected, !expected.isSameObject(as: item.snapshot) {
             v.add(.sourceChanged); return v
         }
         v.source = item
-        if ProtectedPaths.isProtectedItem(spelled) { v.add(.protectedPath) }
-        if !Paths.isTrustworthyFolder(Paths.parent(spelled)) || !isGranted(canonical: Paths.canonicalItem(spelled)) {
-            v.add(.outsideGrantedRoot)
-        }
+        let parent = facts.get(Paths.parent(spelled))
+        let canonical = Paths.join(parent.canonical, Paths.lastComponent(spelled))
+        if !parent.trustworthy || ProtectedPaths.isProtectedItem(spelled: spelled, canonical: canonical) { v.add(.protectedPath) }
+        if !parent.trustworthy || !isGranted(canonical: canonical) { v.add(.outsideGrantedRoot) }
         if item.isPlaceholder { v.add(.iCloudNotDownloaded) }
         return v
     }
 
-    private func checkMove(from: URL, to: URL, expected: FileSnapshot?) -> Verdict {
-        var v = checkSource(from, expected: expected)
+    private func checkMove(from: URL, to: URL, expected: FileSnapshot?, current: ItemInfo?) -> Verdict {
+        var v = checkSource(from, expected: expected, current: current)
         guard let item = v.source else { return v }
-        let sourceCanonical = Paths.canonicalItem(Paths.standardized(from))
+        let fromSpelled = Paths.standardized(from)
+        let sourceCanonical = Paths.join(facts.get(Paths.parent(fromSpelled)).canonical, Paths.lastComponent(fromSpelled))
         let spelled = Paths.standardized(to)
         guard spelled != "/" else { v.add(.protectedPath); return v }
         let name = Paths.lastComponent(spelled)
-        let folderCanonical = Paths.canonicalFolder(Paths.parent(spelled))
+        let folder = facts.get(Paths.parent(spelled))
+        let folderCanonical = folder.canonical
         let destCanonical = Paths.join(folderCanonical, name)
 
         if Paths.sameBytes(sourceCanonical, destCanonical) {
@@ -94,10 +124,8 @@ struct SafetyGate: Sendable {
         if name.utf8.count > 255 || !NameRules.validFolder(destCanonical) {
             v.refusal = "The new name or one of its folders is longer than 255 bytes."
         }
-        if ProtectedPaths.isProtectedDestination(spelled) { v.add(.protectedPath) }
-        if !Paths.isTrustworthyFolder(Paths.parent(spelled)) || !isGranted(canonical: destCanonical) {
-            v.add(.outsideGrantedRoot)
-        }
+        if folder.protectedDrop || ProtectedPaths.isProtectedItem(spelled: spelled, canonical: destCanonical) { v.add(.protectedPath) }
+        if !folder.trustworthy || !isGranted(canonical: destCanonical) { v.add(.outsideGrantedRoot) }
         if item.identity.isDirectory, Paths.isInside(destCanonical, sourceCanonical) {
             v.add(.destinationInsideSource)
         }
@@ -109,7 +137,7 @@ struct SafetyGate: Sendable {
                 v.add(.destinationExists(to))
             }
         }
-        if let destDevice = FileIdentity.device(ofNearestExisting: folderCanonical), destDevice != item.identity.device {
+        if let destDevice = folder.device, destDevice != item.identity.device {
             v.add(.crossVolume)
             // Copying would open it; a FIFO would block and a device would read hardware (SR-C7).
             if item.isSpecial { v.refusal = "Special files (pipes, devices, sockets) are not copied to another disk." }

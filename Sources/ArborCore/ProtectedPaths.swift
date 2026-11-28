@@ -42,7 +42,16 @@ enum ProtectedPaths {
     static func isProtectedItem(_ path: String) -> Bool {
         let spelled = Paths.standardized(path)
         if spelled != "/", !Paths.isTrustworthyFolder(Paths.parent(spelled)) { return true }
-        return isProtectedItemSpelling(spelled) || isProtectedItemSpelling(Paths.canonicalItem(spelled))
+        return isProtectedItem(spelled: spelled, canonical: Paths.canonicalItem(spelled))
+    }
+
+    /// Same check when the caller already resolved the item (the planner, item by item).
+    static func isProtectedItem(spelled: String, canonical: String) -> Bool {
+        isProtectedItemSpelling(spelled) || isProtectedItemSpelling(canonical)
+    }
+
+    static func isProtectedDropFolder(spelled: String, canonical: String) -> Bool {
+        isProtectedDropSpelling(spelled) || isProtectedDropSpelling(canonical)
     }
 
     /// Nothing may be created directly inside `folder`.
@@ -57,21 +66,37 @@ enum ProtectedPaths {
         isProtectedItem(path) || isProtectedDropFolder(Paths.parent(path))
     }
 
+    // Keys are computed once: every check runs for every planned item.
+    private static let exactKeys = Set(exact.map(Paths.key))
+    private static let noDropKeys = Set(noDrop.map(Paths.key))
+    private static let treeKeys = trees.map(Paths.key)
+    private static let documentTreeKeys = documentTrees.map(Paths.key)
+    private static let volumesKey = Paths.key("/Volumes")
+
     private static func isProtectedItemSpelling(_ p: String) -> Bool {
-        if exact.contains(where: { Paths.sameKey(p, $0) }) { return true }
-        if inProtectedTree(p) { return true }
+        let k = Paths.key(p)
+        if exactKeys.contains(k) { return true }
+        if inProtectedTree(key: k) { return true }
         // A volume's root (or anything sitting directly in /Volumes) is a mount point, not a file.
-        if Paths.sameKey(Paths.parent(p), "/Volumes") { return true }
-        if let v = try? URL(fileURLWithPath: p).resourceValues(forKeys: [.isVolumeKey]).isVolume, v { return true }
-        return false
+        if Paths.key(Paths.parent(p)) == volumesKey { return true }
+        return isMountPoint(p)
     }
 
     private static func isProtectedDropSpelling(_ p: String) -> Bool {
-        noDrop.contains(where: { Paths.sameKey(p, $0) }) || inProtectedTree(p)
+        let k = Paths.key(p)
+        return noDropKeys.contains(k) || inProtectedTree(key: k)
     }
 
-    private static func inProtectedTree(_ p: String) -> Bool {
-        guard trees.contains(where: { Paths.isSameOrInside(p, $0) }) else { return false }
-        return !documentTrees.contains(where: { Paths.isInside(p, $0) })
+    private static func inProtectedTree(key k: String) -> Bool {
+        guard treeKeys.contains(where: { k == $0 || k.hasPrefix($0 + "/") }) else { return false }
+        return !documentTreeKeys.contains(where: { k.hasPrefix($0 + "/") })
+    }
+
+    /// A mount point sits on a different device than its parent folder (or is "/").
+    private static func isMountPoint(_ p: String) -> Bool {
+        guard p != "/" else { return true }
+        var st = stat(), up = stat()
+        guard lstat(p, &st) == 0, st.st_mode & S_IFMT == S_IFDIR, stat(Paths.parent(p), &up) == 0 else { return false }
+        return st.st_dev != up.st_dev
     }
 }

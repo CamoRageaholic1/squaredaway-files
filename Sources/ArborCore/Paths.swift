@@ -49,7 +49,9 @@ enum Paths {
     /// Comparison key with the default APFS semantics: case-insensitive and normalization-insensitive.
     /// Used for collisions and guards, where treating two spellings as one is the safe direction.
     static func key(_ path: String) -> String {
-        path.precomposedStringWithCanonicalMapping.lowercased()
+        // ASCII needs no normalization, and Unicode normalization is the costly part of this call.
+        if path.utf8.allSatisfy({ $0 < 0x80 }) { return path.lowercased() }
+        return path.precomposedStringWithCanonicalMapping.lowercased()
     }
 
     static func sameKey(_ a: String, _ b: String) -> Bool { key(a) == key(b) }
@@ -75,10 +77,18 @@ enum Paths {
     /// followed, on-disk case restored) before the next "..", so ".." always steps out of a real folder.
     /// Once a component is missing, the rest is appended as the plain folders a move would create.
     static func resolve<C: Collection>(_ parts: C) -> Resolution where C.Element == String {
+        let parts = Array(parts)
+        // The longest prefix the kernel can resolve, found from the end: one realpath call when the whole
+        // path exists (the usual case). realpath applies "." and ".." in kernel order inside that prefix.
+        var k = parts.count
         var current = "/"
+        while k > 0 {
+            if let real = realpathString("/" + parts[0..<k].joined(separator: "/")) { current = real; break }
+            k -= 1
+        }
         var exists = true
         var trustworthy = true
-        for part in parts {
+        for part in parts[k...] {
             if part == "." { continue }
             if part == ".." {
                 current = parent(current)   // `current` holds no links, so its textual parent is the real one
