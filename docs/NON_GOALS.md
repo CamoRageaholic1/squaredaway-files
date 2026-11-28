@@ -24,6 +24,10 @@ A rule has one action, and `RuleAction` has four cases: move, rename, add a tag,
 
 A preview reads the direct children of each folder you added. The comment on `RulePlanner` says rules organize what sits in a root and never reach into subfolders. Moving a folder moves that folder as one item, so what is inside it moves with it. The planner does not match rules against those contents. The status board on 2026-11-28 records this top-level limit as intended for this release.
 
+## exFAT and FAT32 destinations
+
+Version 1 does not move files onto a disk formatted exFAT or FAT32. Many USB sticks use those formats. It says so before it does anything, and nothing is changed. Disks formatted APFS or Mac OS Extended work. Support for exFAT and FAT32 is later.
+
 ## Planned, and not a refusal
 
-Watch folders, a duplicate finder, and a disk usage view are listed under Planned in the README. They are absent from this release. They are not forbidden by the rules above.
+Watch folders, a duplicate finder, and a disk usage view are listed under Planned in the README. They are absent from this release. They are not forbidden by the rules above. Moving files onto exFAT and FAT32 disks is later, as the section above says.

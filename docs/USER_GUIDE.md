@@ -178,10 +178,12 @@ Red notes block the item. Apply skips it. Orange notes do not block it. The word
 | Item changed since the preview; run the preview again | Yes | The file at that path is not the one that was previewed. |
 | This preview is no longer valid; run the preview again | Yes | The preview was not issued for this apply, was edited, was already used, or is too old. |
 | Case-only rename (done in two steps) | No | Only the letter case changes. The rename goes through a temporary name, because the disk may treat the two names as the same file. |
-| Different disk: copied, verified, then source trashed | No | The item is copied, the copy is checked, and then the original goes to the Trash. The original is not erased in place. A large copy can take a long time, and it can fail with the original still in place. |
+| Different disk: copied, verified, then source trashed | No | On a disk formatted APFS or Mac OS Extended, the item is copied, the copy is checked, and then the original goes to the Trash. The original is not erased in place. A large copy can take a long time, and it can fail with the original still in place. A disk formatted exFAT or FAT32 is not this case. |
 | Already in place | No | The action would not change the item. It is not counted on the Apply button. |
 
 Two items that would land on the same path are a conflict. The earlier one in the plan keeps the destination. The later one is blocked. The preview does not overwrite.
+
+Version 1 does not move files onto a disk formatted exFAT or FAT32. Many USB sticks use those formats. It says so before it does anything, and nothing is changed. Disks formatted APFS or Mac OS Extended work. Support for exFAT and FAT32 is later.
 
 ### Out of date
 
@@ -231,6 +233,7 @@ At launch, a banner says "A saved rule set needs fixing" or "N saved rule sets n
 - It does not search subfolders, and it does not match on the words inside a file, on OCR, or on EXIF.
 - It has no duplicate finder and no disk-usage view.
 - It will not permanently delete, and it will not replace a file that is already at the destination.
+- It does not move files onto a disk formatted exFAT or FAT32. Many USB sticks use those formats. It says so before it does anything, and nothing is changed. Disks formatted APFS or Mac OS Extended work. Support for those disks is later.
 - It does not list older runs. Undo Last Run looks through the 25 most recent and does not offer a run past those.
 - The local bundle is ad hoc. It is not notarized. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 

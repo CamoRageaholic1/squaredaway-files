@@ -58,7 +58,11 @@ A red note means Apply will skip that item. The usual reasons are: the destinati
 
 ## What do the orange notes mean?
 
-They do not skip the item. "Case-only rename (done in two steps)" is a rename that only changes letter case. "Different disk: copied, verified, then source trashed" is a move onto another volume. "Already in place" means the action would not change the item, and it is left out of the Apply count.
+They do not skip the item. "Case-only rename (done in two steps)" is a rename that only changes letter case. "Different disk: copied, verified, then source trashed" is a move onto a disk formatted APFS or Mac OS Extended. "Already in place" means the action would not change the item, and it is left out of the Apply count. A move onto exFAT or FAT32 is not an orange note. It is refused before anything is changed.
+
+## Can I move files onto a USB stick?
+
+Not when that stick is formatted exFAT or FAT32. Many USB sticks use those formats. Version 1 does not move files onto them. It says so before it does anything, and nothing is changed. A disk formatted APFS or Mac OS Extended works. Support for exFAT and FAT32 is later.
 
 ## Can I add my home folder, or all of Documents from outside the app?
 
