@@ -250,6 +250,65 @@ struct RefusalHonestyTests {
         }
     }
 
+    // MARK: AS-038, a copy folder left after a refusal, once the destination is back (chief 12:25)
+
+    /// The guard for AS-038's fix (option two: recovery also settles failed steps that journaled a copy
+    /// folder). The same refused cross-volume move three times, then the history is read again:
+    ///   - the destination is added again and the leftover is provably the engine's own: it goes to the Trash;
+    ///   - the destination is added again but the leftover holds something else: it stays, with that file;
+    ///   - the destination is still not added: it stays.
+    /// The first is a known issue until the fix lands; the other two pass today and must keep passing.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aCopyFolderLeftAfterARefusalIsRemovedOnlyWhenTheProofsHold() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let image = try SafetyDiskImage(megabytes: 64); defer { image.detach() }
+        enum Later { case proofsHold, holdsSomethingElse, stillNotAdded }
+        for later in [Later.proofsHold, .holdsSomethingElse, .stillNotAdded] {
+            let f = try SafetyFixture(on: volume)
+            let made = image.mount.appendingPathComponent("SquaredAwaySafety-as038-\(UUID().uuidString)")
+            try f.fm.createDirectory(at: made, withIntermediateDirectories: false)
+            let destinationRoot = URL(fileURLWithPath: made.resolvingSymlinksInPath().path, isDirectory: true)
+            let source = try f.file("as038-\(UUID().uuidString).txt", "original")
+            let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+            let root = f.root
+            let revoked = Mutex<Bool>(false)
+            let p = parts(f, grants: { [self] in
+                if !hiddenNames(destinationRoot, ".squaredaway-partial-").isEmpty { revoked.set(true) }
+                return revoked.get() ? [root] : [root, destinationRoot]
+            })
+            let plan = try await p.planner.plan(manual: [.move(from: source, to: destination)], roots: [root, destinationRoot])
+            let run = try await p.applier.apply(plan, progress: { _ in })
+            let leftover = try #require(hiddenNames(destinationRoot, ".squaredaway-partial-").first, "precondition: the refused move left its copy folder")
+            let leftoverURL = destinationRoot.appendingPathComponent(leftover)
+            let stranger = leftoverURL.appendingPathComponent("someone-elses.txt")
+            if later == .holdsSomethingElse { try Data("not the engine's".utf8).write(to: stranger) }
+
+            // A new engine reads its history; that is when recovery acts.
+            let nowAdded = later == .stillNotAdded ? [root] : [root, destinationRoot]
+            let p2 = parts(f, grants: { nowAdded })
+            let again = try #require(try await p2.undoer.recentRuns(limit: 5).first { $0.id == run.id })
+            _ = try? await p2.undoer.checkAgain(again)
+            let stillThere = f.fm.fileExists(atPath: leftoverURL.path)
+            let (entry, said) = try await record(p2.undoer, run.id)
+            print("REFUSAL-NOTE AS-038 (\(later)): copy folder still there: \(stillThere); step is \(entry.outcome); message: \(entry.message ?? "")")
+            #expect(try f.content(source) == "original", "\(later): the original must be untouched")
+            #expect(!f.fm.fileExists(atPath: destination.path), "\(later): nothing may appear at the destination name")
+            switch later {
+            case .proofsHold:
+                withKnownIssue("AS-038: a copy folder left after a refusal is never removed") {
+                    #expect(!stillThere, "the destination is back and the folder is provably the engine's own, yet it was left")
+                }
+            case .holdsSomethingElse:
+                #expect(stillThere, "recovery removed a copy folder that holds a file it did not put there")
+                #expect((try? String(contentsOf: stranger, encoding: .utf8)) == "not the engine's")
+                #expect(said.contains(leftover), "the record must keep naming what was left")
+            case .stillNotAdded:
+                #expect(stillThere, "recovery removed a copy folder in a folder that is not added")
+                #expect(said.contains(leftover), "the record must keep naming what was left")
+            }
+        }
+    }
+
     // MARK: F5, a copy folder the engine could not remove
 
     /// A cross-volume move whose destination folder is removed once the engine's hidden copy folder exists.
