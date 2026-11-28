@@ -69,7 +69,7 @@ The line is "Fix the highlighted problems to save." Save stays off until the rul
 - "Size cannot be negative."
 - "Days cannot be negative." or "Use whole days."
 - "Enter a destination folder." or "Enter a name template."
-- "A name cannot contain "/"." on a rename template. That check looks for the `/` character. An open High finding, SEC-044, says a combining character can hide one. [RULES.md](RULES.md) records it. This pass did not retest it.
+- "A name cannot contain "/"." on a rename template. The editor looks for the `/` character. The engine refuses a rename whose UTF-8 contains the `/` byte. [RULES.md](RULES.md) records both. The security review marks the engine check fixed and retested, and it has not verified the editor check. This pass did not repeat that retest.
 - "Unknown token {…}."
 
 KB, MB, and GB in the size fields are multiples of 1,000, not 1,024.
@@ -92,6 +92,8 @@ A package is one item. Files inside it are not listed for rules.
 
 Name patterns and "name contains" ignore case. The regex condition does not promise that. Anchor a regex with `^` and `$` when you need the whole name.
 
+A Low finding, AS-019, in `docs/SAFETY_AUDIT.md`, says a rule can match a file and the preview can leave that file out when the gate refuses the action: a new name over 255 bytes, a tag the gate will not write, or a special file sent to another disk. Nothing on disk changes. This pass did not retest it.
+
 ## Apply is disabled
 
 - The banner starts "Out of date". Click Refresh Preview. If that fails, the alert says "Close this preview and make a new one."
@@ -102,7 +104,7 @@ Name patterns and "name contains" ignore case. The regex condition does not prom
 
 Read the note on the row. Red notes are skipped on purpose:
 
-- The destination already exists. Rename or move the other item, or change the rule. SquaredAway Files will not overwrite. The result line can say "Arbor never overwrites."
+- The destination already exists. Rename or move the other item, or change the rule. SquaredAway Files will not overwrite. The result line can say the path "already exists, and nothing is ever overwritten."
 - "Would move a folder into itself."
 - "Outside the folders SquaredAway Files can access." Add that folder first, or point the rule inside a folder you already added.
 - "Protected system or home location."
@@ -114,28 +116,28 @@ Read the note on the row. Red notes are skipped on purpose:
 Orange notes still run:
 
 - "Case-only rename (done in two steps)." Let it run. It uses a temporary name.
-- "Different disk: copied, verified, then source trashed." Wait for the copy. If it fails, the original should still be where it started. This path was not retested on a second disk for this note.
+- "Different disk: copied, verified, then source trashed." Wait for the copy. If the copy fails, the original should still be where it started. `docs/SAFETY_AUDIT.md` still lists AS-018 open: a journal write that failed after the original was already in the Trash was reported as "the original could not be moved to the Trash and is still at" the old path. The audit says the copy was at the destination and the original was in the Trash. Commit `dcc0962` reports that this failure now stops the run as needs recovery instead. This pass did not retest it and does not mark AS-018 closed.
 - "Already in place." Nothing will change. It is not counted on Apply.
 
 "Needs recovery" means the app stopped because it could not prove some items. Check those items in Finder before you preview again. The run stays in the log. Undo offers only the changes it can prove.
 
 "Cancelled" means you stopped the run or quit during it. Changes that finished stay. Undo Last Run reverses those.
 
-Removing a folder from the sidebar during a run makes the next step read the folders you still have. A step whose folder was removed is not supposed to run. This note describes that check. It is not a new test result.
+Removing a folder from the sidebar during a run makes the next step read the folders you still have. A step whose folder was removed is not supposed to run. `docs/SAFETY_AUDIT.md` still lists AS-017 open: one step could still run when the folder was removed during the journal write that starts that step. Commit `dcc0962` reports that grants are read again after that write. This note did not retest that and does not mark AS-017 closed.
 
 ## Undo did nothing, or skipped items
 
-"Nothing to undo" / "There is no applied run to reverse." The newest run is already undone, or it has no completed change. Undo Last Run does not walk back to an older run. If the result sheet is still open, Undo This Run… reverses that sheet's run.
+"Nothing to undo" / "No applied run is left to reverse." Undo Last Run looks at the newest run. If that run is already undone or changed nothing, it offers the next run it can still reverse, from the 25 most recent runs. If none of those can be reversed, that alert is what you see. Undo This Run… on a result sheet reverses that sheet's run.
 
-"Undo failed" shows the error under the title. "Could not read the operation log" means the log could not be opened. One reason the engine gives is that the log was written by a newer version. That sentence says "Arbor". Use the version that wrote it. Do not delete the log to force a retry if you still want the run reversed.
+"Undo failed" shows the error under the title. "Could not read the operation log" means the log could not be opened. One reason the engine gives is "the operation log was written by a newer version of the app". Use the version that wrote it. Do not delete the log to force a retry if you still want the run reversed.
 
-On the finished sheet, "could not be restored" lists each skip and its reason. A taken original place says the path "already exists; Arbor never overwrites." Other reasons include "It is no longer at [path].", "The item at [path] is not the one Arbor moved there; it was left alone.", "It is no longer in the Trash.", and "The tag was there before the run (or the record cannot show it was not), so it stays." Those sentences say "Arbor" where the engine wrote them.
+On the finished sheet, "could not be restored" lists each skip and its reason. A taken original place says the path "already exists, and nothing is ever overwritten." Other reasons include "It is no longer at [path].", "The item at [path] is not the one that was moved there; it was left alone.", "It is no longer in the Trash.", and "The tag was there before the run (or the record cannot show it was not), so it stays." Those sentences were read from the engine on 2026-11-28, commit `ace74de`. They do not name the product.
 
-A step that could not be restored is left as a completed change, so Undo Last Run can offer that same run again and try the remaining steps. Steps that did restore are not repeated. When every completed step has been restored, the run is marked undone, and the next Undo Last Run says "Nothing to undo" if that run is still the newest.
+A step that could not be restored is left as a completed change, so Undo Last Run can offer that same run again and try the remaining steps. Steps that did restore are not repeated. When every completed step has been restored, the run is marked undone. The next Undo Last Run then looks for another run among the 25 most recent that still has a completed change.
 
 ## Import, export, and hand-written JSON
 
-"Could not import rule set" shows the error text. A file this version does not know says "This rule set uses format version N, which this version of Arbor cannot read." The word "Arbor" is in that sentence. Other refusals start "The rule set was refused:" and then a reason:
+"Could not import rule set" shows the error text. A file this version does not know says "This rule set uses format version N, which this version of the app cannot read." Other refusals start "The rule set was refused:" and then a reason:
 
 - "the file has no format version, so it cannot be trusted as a rule set; export it again from a current version of the app." [RULES.md](RULES.md) still shows a file with no version field. The app refuses that file. Export from the editor instead.
 - "it is not a rule set file", "the rule set inside the file is malformed", "the JSON is nested more than 32 levels deep", or "the file is larger than 1024 KB".

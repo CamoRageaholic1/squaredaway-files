@@ -18,6 +18,8 @@ The default bundle from `scripts/bundle.sh` is not sandboxed. `./scripts/bundle.
 
 The operation log is a folder named `Journal`. The database inside it is `operations.sqlite`, using the system SQLite library. SQLite may also write `operations.sqlite-wal` and `operations.sqlite-shm` beside that file. If the log is damaged, those files are moved aside in the same folder. The kept copy is named `journal.corrupt-` plus a number, ending in `.sqlite`, and it is not deleted. Saved folders are `roots.plist`. Saved rule sets are JSON files in `rulesets/`, one file per set, named from the set's id in lowercase. Export writes the JSON file you picked, and it will not replace a file that is already there.
 
+The status board on 2026-11-28 records SEC-045: the log is not pruned or checkpointed. Four runs of 20,000 items left about 51 MB, about 640 bytes per item per run. That measurement is the security reviewer's. This note did not repeat it.
+
 A release build uses the on-disk engine and that directory. A debug build does too, unless `ARBOR_MOCK=1`, which selects the in-memory engine. `ARBOR_SUPPORT_DIR` is a debug-only override of the support directory. Neither variable is read in a release build.
 
 Quit SquaredAway Files before you delete the support directory. If you still want a run reversed, undo it in the app first. Undo is what puts items back. Then move the support directory to the Trash.

@@ -163,11 +163,11 @@ Command-Z while a text field is active is ordinary text undo. The Edit menu stil
 
 ## Warnings and banners
 
-Red notes block the item. Apply skips it. Orange notes do not block it. The words below are the ones on the preview row. A skipped result can add a second sentence. Where that sentence still says "Arbor", that is the text the engine shows.
+Red notes block the item. Apply skips it. Orange notes do not block it. The words below are the ones on the preview row. A skipped result can add a second sentence from the engine.
 
 | Preview row | Blocks | What it means |
 |---|---|---|
-| "[name]" already exists there | Yes | The destination is already taken. Nothing is overwritten. The result can say the path already exists and "Arbor never overwrites." |
+| "[name]" already exists there | Yes | The destination is already taken. Nothing is overwritten. The result can say the path "already exists, and nothing is ever overwritten." |
 | Would move a folder into itself | Yes | A folder cannot be moved into itself. |
 | Outside the folders SquaredAway Files can access | Yes | The destination is not in a folder you added. |
 | Protected system or home location | Yes | The path is one of the places listed under [Adding a folder](#adding-a-folder). |

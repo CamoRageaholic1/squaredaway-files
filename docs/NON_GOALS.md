@@ -10,7 +10,7 @@ The only removal is a move to the Trash. `RuleAction.moveToTrash` is the trash a
 
 If the destination name is already taken, the item is blocked and left where it is. Same-volume moves, and both steps of a case-only rename, use `renamex_np` with `RENAME_EXCL`, so the refusal to replace an existing name is part of the rename. That is contract invariants 3 and 4.
 
-An open High finding, SEC-044, says a crafted name can move an item out of a folder you added. It is not a report that a file was overwritten. This note did not retest it.
+SEC-044 was about a crafted name leaving a folder you added, not about a file being overwritten. `docs/SECURITY_REVIEW.md` marks it fixed and retested at commit `2377c23`, which splits paths on the slash byte. This note did not repeat that retest.
 
 ## Network
 

@@ -17,4 +17,4 @@ A relative move folder is created inside the folder you preview, when you apply.
 | `large-old-files-flagged.json` | Adds the Finder tag `Large` when a regular file is at least 100000000 bytes and was modified more than 365 days ago. 100000000 bytes is 100 MB in the rule editor, whose MB is 1,000,000 bytes. Folders have no size for a rule, so they do not match. |
 | `project-archives.json` | Moves `zip` files modified more than 30 days ago into `Archives/{year}`. It does not match other archive types. |
 
-Ask for an import test before treating any of these as known-good.
+The status board on 2026-11-28 records an import test of all six files through `RuleSetStore.importRuleSet`. That test passed. This note did not run it. The app's importer was not run.

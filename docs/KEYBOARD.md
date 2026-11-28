@@ -6,7 +6,7 @@ These shortcuts are in the app. A move, a rename, and Trash still go through a p
 |---|---|
 | Arrow keys | Move through the tree, and expand or collapse the selected folder. |
 | Space | Open or close Quick Look for the selected item. An iCloud file that is not downloaded is not previewed, and neither is a symlink. |
-| Return | Rename the selected item in place. Enter does the same. The new name is not written until you apply the preview. Escape cancels the edit. The app refuses a name that contains `/` or `:`. An open finding, SEC-044, says a combining character can hide a slash. See [RULES.md](RULES.md). |
+| Return | Rename the selected item in place. Enter does the same. The new name is not written until you apply the preview. Escape cancels the edit. The app refuses a name that contains `/` or `:`. That check looks for the `/` character, so a combining character can hide a slash from it. The engine's own check is on the `/` byte. The security review marks that engine check fixed and retested, and it has not verified the app check. See [RULES.md](RULES.md). |
 | Command-Delete | Move the selected item to the Trash, after a preview. While a text field is active, this key deletes back to the start of the line instead. |
 | Command-Z | Edit menu "Undo Last Run…". SquaredAway Files asks first and lists what will be restored. While a text field is active, the same menu item is ordinary text undo. |
 

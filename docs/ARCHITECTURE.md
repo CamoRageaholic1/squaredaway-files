@@ -71,7 +71,7 @@ The app target:
 - Packages are one item. The scanner does not enter them.
 - The journal is written before the first change. `Recovery` covers a step that died in the middle.
 
-SEC-040, reported on the status board, says a name that starts with a combining character can get past the protected-path check and the check that a folder is not moved into itself. SEC-044, an open High finding from the same day, says a name that hides `..` behind a combining character can move an item out of the granted folder. The grant check can still treat that path as inside the folder. Neither finding has a retest. This note does not mark either one closed. A fix was being edited in the working tree while this note was written, and it is not described here.
+`docs/SECURITY_REVIEW.md`, rewritten against engine `dcc0962`, marks SEC-044 and SEC-040 fixed at `2377c23` and retested. This note does not repeat that retest. Commit `2377c23`, read here, splits paths on the `/` byte in `Paths.components`, `parent`, and `lastComponent`, and compares "inside" on bytes in `Paths.isInside`. `Template.swift` refuses a rename whose UTF-8 contains that byte. The same review leaves three Lows open: SEC-046 (`FileOps` still accepts a multi-component name if called directly; the review says no caller reaches that today), SEC-045 (the operation log is not pruned), and SEC-041 (the regex budget is wall-clock). The app's typed-rename check still searches for the `/` character, in `AppModel.requestRename` and in the rule editor. The review assigns that check to the app pane and says it is not yet verified. The outline still refuses a drop into a descendant with a character prefix, in `TreeController`. This pass did not retest those app checks.
 
 ## What the app may not do
 

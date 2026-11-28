@@ -49,17 +49,19 @@ Each rule has one action.
 | `addTag` | Add a Finder tag. This does not remove tags the item already has. The comparison ignores case, so a tag that is already there is left as it is. |
 | `moveToTrash` | Move the item to the Trash. SquaredAway Files has no action that deletes outright. |
 
-A missing folder on the way to a move destination is created when you apply, one folder at a time. Each new folder has to sit inside a folder you added. The same step is written to refuse a protected path. The preview does not create those folders. Each one that apply creates is recorded in the operation log. A destination outside the folders you added is blocked by the grant check, except for the open finding below.
+A missing folder on the way to a move destination is created when you apply, one folder at a time. Each new folder has to sit inside a folder you added. The same step is written to refuse a protected path. The preview does not create those folders. Each one that apply creates is recorded in the operation log. A destination outside the folders you added is blocked by the grant check.
 
-An open High finding, SEC-044, reported on the status board on 2026-11-28, says a name that hides `..` behind a combining character is not seen as `..` or as a slash, and apply can move the item out of the folder you added. The grant check can still treat that path as inside the folder. Mythos has not retested a fix. This pass did not retest it. Do not treat the grant check or the `/` refusal as closed against that name.
+SEC-044 was the High finding that a name hiding `..` behind a combining character was not seen as `..` or as a slash, so apply could move the item out of the folder you added. `docs/SECURITY_REVIEW.md` marks it fixed at commit `2377c23` and retested. That commit, read here, changed `Paths.components`, `parent`, and `lastComponent` to split on the `/` byte, and `Paths.isInside` to compare bytes. `Template.swift` refuses a rename whose UTF-8 contains that byte. This pass did not repeat the retest. The app's own rename check, in `AppModel.requestRename` and in the rule editor, still searches for the `/` character. The review assigns that check to the app pane and says it is not yet verified. A combining character can hide a slash from the app's check. The engine is what decides the destination.
 
-An open medium finding, SEC-040, from the same day, says a file name that starts with a combining character can get past the protected-path check and past the check that a folder is not moved into itself. It is the same class of name. This pass did not retest it.
+SEC-040 was the Medium finding that a name starting with a combining character could get past the protected-path check and the check that a folder is not moved into itself. The same review marks it fixed at `2377c23` and retested, because `Paths.isInside` now compares bytes. This pass did not repeat that retest. The outline's check that a drop is not into a descendant still uses a character prefix, in `TreeController.swift`. That filter runs before the engine is asked. This pass did not retest that filter.
+
+The same review leaves SEC-046 open and Low. `FileOps` can still accept a name that is more than one component if something calls it that way. The review says no caller reaches that today. This pass did not retest it.
 
 ## Template tokens
 
 `move` accepts `{year}`, `{month}`, `{day}`, `{ext}`, and `{parent}`. `{name}` and `{seq}` in a move destination are refused.
 
-`rename` accepts `{name}`, `{ext}`, `{year}`, `{month}`, `{day}`, `{seq}`, and `{parent}`. A rename cannot contain the `/` character. The open finding SEC-044, above, says that check can miss one.
+`rename` accepts `{name}`, `{ext}`, `{year}`, `{month}`, `{day}`, `{seq}`, and `{parent}`. The engine refuses a rename whose UTF-8 contains the `/` byte. The app's editor still looks for the `/` character. The SEC-044 paragraph says the security review has retested the engine check and has not verified the app check.
 
 `{name}` is the file name without its extension. A folder's `{name}` is the whole folder name, and its `{ext}` is empty. `{ext}` is the extension without a dot, and it is always lowercase, so `Report.PDF` and `report.pdf` use `pdf`. In a rename written as `{name}.{ext}`, an empty extension does not leave a trailing dot.
 
@@ -75,8 +77,8 @@ A blocked item is shown and then skipped. SquaredAway Files does not overwrite.
 
 - The destination already exists.
 - A folder would be moved into itself.
-- The destination is outside a folder you granted. SEC-044, above, says one crafted name can still leave that folder.
-- The path is protected. `ProtectedPaths.swift` keeps three lists. Whole trees cannot be touched at all, including `/System`, `/Library`, `/Applications`, `/usr`, `/bin`, `/sbin`, `/opt`, `/etc`, `/dev`, `/cores`, `/private/etc`, `/private/var/db`, `/private/var/root`, `/Network`, `~/Library`, `~/Applications`, and `~/.Trash`. Some folders cannot themselves be moved, including `/`, `/private`, `/tmp`, `/Users`, `/Volumes`, your home folder, Desktop, Documents, Downloads, Movies, Music, Pictures, and Public, while items inside them can. Nothing may be placed directly into `/` or your home folder. iCloud Drive and `~/Library/CloudStorage` sit inside `~/Library`, and items inside them are allowed. The file is the full list. An open finding, SEC-040, says a name that starts with a combining character can get past this check. This pass did not retest it.
+- The destination is outside a folder you granted. SEC-044, above, is marked fixed and retested in the security review. This list was not part of that retest.
+- The path is protected. `ProtectedPaths.swift` keeps three lists. Whole trees cannot be touched at all, including `/System`, `/Library`, `/Applications`, `/usr`, `/bin`, `/sbin`, `/opt`, `/etc`, `/dev`, `/cores`, `/private/etc`, `/private/var/db`, `/private/var/root`, `/Network`, `~/Library`, `~/Applications`, and `~/.Trash`. Some folders cannot themselves be moved, including `/`, `/private`, `/tmp`, `/Users`, `/Volumes`, your home folder, Desktop, Documents, Downloads, Movies, Music, Pictures, and Public, while items inside them can. Nothing may be placed directly into `/` or your home folder. iCloud Drive and `~/Library/CloudStorage` sit inside `~/Library`, and items inside them are allowed. The file is the full list. SEC-040, above, is marked fixed and retested in the security review. This pass did not repeat that retest.
 - The item is an iCloud file that is not downloaded. SquaredAway Files does not read it, because reading it starts a download.
 - The source is gone.
 

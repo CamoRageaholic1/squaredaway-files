@@ -119,3 +119,7 @@ Wording still worth a change:
 4. The sort-direction button's label is "Ascending" or "Descending" (`ContentView.swift`). Suggest "Sort ascending" and "Sort descending".
 5. A rule row's warning icon says "Has problems". It does not say the rule cannot be saved. Suggest "This rule cannot be saved yet."
 6. When an undo restores nothing and skips nothing, the sheet title is "Nothing Was Changed" and the description says the run had nothing left to undo. The alert for no remaining run is "Nothing to undo" / "No applied run is left to reverse." Keep those two cases easy to tell apart. "Nothing Left to Undo" would match the sheet description more closely than "Nothing Was Changed".
+
+## Engine sentences after ace74de
+
+The list under "Shown to the user, written outside Sources/Arbor" quotes engine sentences that said "Arbor". Commit `ace74de` changed those sentences. Read from the committed engine on 2026-11-28, they now say "this version of the app", "already exists, and nothing is ever overwritten", "a newer version of the app", and "not the one that was moved there". The earlier list stays as the record of what was asked. This pass did not retest the new sentences on screen.
