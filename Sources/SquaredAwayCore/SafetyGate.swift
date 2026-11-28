@@ -142,6 +142,10 @@ struct SafetyGate: Sendable {
             // Copying would open it; a FIFO would block and a device would read hardware (SR-C7).
             if item.isSpecial { v.refusal = "Special files (pipes, devices, sockets) are not copied to another disk." }
         }
+        // AS-048: the same refusal in the preview and at apply, before anything is made (FileOps.uncheckableFormat).
+        if v.refusal == nil, let format = FileOps.uncheckableFormat(atPath: folderCanonical) {
+            v.refusal = FileOps.uncheckableFormatRefusal(format)
+        }
         return v
     }
 }

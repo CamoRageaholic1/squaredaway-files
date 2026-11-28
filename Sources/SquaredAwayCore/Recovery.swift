@@ -110,11 +110,21 @@ enum Recovery {
         guard Paths.sameBytes(Paths.lastComponent(real), name), Paths.sameBytes(Paths.parent(real), destinationFolder) else { return (nil, left) }
         let expected = FileIdentity(device: device, inode: inode, isDirectory: true, isSymlink: false)
         guard let now = FileIdentity.of(real), now.isDirectory, !now.isSymlink, now.isSameItem(expected) else { return (nil, left) }
-        // What it may hold: nothing, or the one copy this step made, by volume and inode journaled for it.
+        // What it may hold: nothing, or the one copy this step made, by volume and inode journaled for it. A regular
+        // file's identity came from the descriptor that made it (AC7). A folder's or a link's did not, so it goes to
+        // the Trash only if, at that moment, it is proved EMPTY (a folder) or proved EQUAL to the journal's original,
+        // read at the step's from_path inside the current grants (AC8, narrowed; decided in UserFiles.trash).
         let contents: UserFiles.Contents
         if let copyInode = e.copyInode, let copyDevice = e.copyDevice {
-            contents = .atMost(name: Paths.lastComponent(Paths.standardized(to)),
-                               identity: FileIdentity(device: copyDevice, inode: copyInode, isDirectory: false, isSymlink: false))
+            let copyName = Paths.lastComponent(Paths.standardized(to))
+            if let original = e.original, original.isDirectory || original.isSymlink {
+                let child = FileIdentity(device: copyDevice, inode: copyInode, isDirectory: original.isDirectory, isSymlink: original.isSymlink)
+                let from = Paths.canonicalItem(Paths.standardized(e.fromPath))
+                contents = .atMostCopyOf(name: copyName, identity: child, source: e.fromPath, original: original,
+                                         sourceIn: Mover.isDirectlyInTrash(from) ? .trash : .added)
+            } else {
+                contents = .atMost(name: copyName, identity: FileIdentity(device: copyDevice, inode: copyInode, isDirectory: false, isSymlink: false))
+            }
         } else {
             contents = .nothingBut([])
         }

@@ -45,17 +45,34 @@ enum UserFiles {
     nonisolated(unsafe) static var betweenLinkCopyAndIdentity: (() -> Void)?
 
     /// What a folder may hold when it goes to the Trash, checked after the grants read, right before the call.
+    /// Except for `.anything`, the folder itself must also carry no extended attribute but the system's own, so
+    /// what goes to the Trash as the engine's is accounted for all the way down (AC8).
     enum Contents: Sendable {
         case anything
         case nothingBut(Set<String>)                       // e.g. [".DS_Store"]: an empty folder in all but that
-        case atMost(name: String, identity: FileIdentity)  // empty, or only the engine's own verified child
+        /// Empty, or only this child, a regular file whose identity was read from the descriptor of the O_EXCL
+        /// create that made it (AC7): the one kind of item the engine can prove it made itself.
+        case atMost(name: String, identity: FileIdentity)
+        /// Empty, or only this child, a folder or a link, which no system call returns a descriptor for when it is
+        /// made. So it is never taken as the engine's because a creation call succeeded: at the moment of the
+        /// Trash it must be PROVED EQUAL to the step's source (FileOps.provedCopy), read through a handle opened
+        /// right then, inside the current grants (`sourceIn`), and proved to be `original` by volume and inode.
+        /// A folder proved EMPTY, with no attribute of anyone's, needs no source. Anything else is left.
+        case atMostCopyOf(name: String, identity: FileIdentity, source: String, original: FileIdentity, sourceIn: Containment)
 
         func allows(_ names: [String], child: (String) -> FileIdentity?) -> Bool {
             switch self {
             case .anything: return true
             case .nothingBut(let allowed): return names.allSatisfy(allowed.contains)
-            case .atMost(let name, let identity):
+            case .atMost(let name, let identity), .atMostCopyOf(let name, let identity, _, _, _):
                 return names.isEmpty || (names.count == 1 && Paths.sameBytes(names[0], name) && child(name)?.isSameItem(identity) == true)
+            }
+        }
+
+        var isOwnCopyRule: Bool {
+            switch self {
+            case .atMost, .atMostCopyOf: return true
+            case .anything, .nothingBut: return false
             }
         }
     }
@@ -96,9 +113,10 @@ enum UserFiles {
         try prove(place, expected: expected, containment: containment, gate: gate)
         if case .anything = contents {} else {
             guard let folder = place.folder, let inside = FileOps.contents(of: place.name, in: folder, expected: expected),
-                  contents.allows(inside.names, child: inside.identity) else {
-                if case .atMost = contents {
-                    throw Refused("\(place.canonical) holds something this step did not put there, so it was left where it is.")
+                  contents.allows(inside.names, child: inside.identity),
+                  accounted(contents, in: folder, place.name, expected: expected, empty: inside.names.isEmpty, gate: gate) else {
+                if contents.isOwnCopyRule {
+                    throw Refused("\(place.canonical) holds something that is not proved to be only this step's own copy, so it was left where it is.")
                 }
                 throw Refused("\(place.canonical) holds something this app cannot prove is its own, so it was left where it is.")
             }
@@ -163,13 +181,14 @@ enum UserFiles {
         } else if let target {
             try FileOps.copyFileVerified(from: place, expected: expected, into: folder, name, target: target)
         } else if expected.isSymlink {
-            // AC9: a link's copy is verified and identified as ONE object: opened itself (O_SYMLINK), required to be
-            // a link whose text is the original's, and its identity taken from that same descriptor.
+            // AC9: a link's copy returns no descriptor when it is made, so what is returned is the link PROVED EQUAL
+            // to the original, not proved made by this call: the copy and the original are opened as links, without
+            // blocking, both required to be links and the original to be `expected` before anything is read, then
+            // text and attributes compared on those two descriptors, and the identity taken from the copy's. (The
+            // whole-item copy still compares by path first; the proof that counts is the one on the descriptors.)
             try FileOps.copyVerified(from: place.canonical, to: destination)
             betweenLinkCopyAndIdentity?()
-            let linkCopy = try FileOps.linkIdentity(of: name, in: folder, sameTextAs: place)
-            if let target, !linkCopy.isSameItem(target) { throw Refused("The copy at \(destination) is not the one this step made.") }
-            return linkCopy
+            return try FileOps.linkIdentity(of: name, in: folder, sameAs: place, expected: expected)
         } else {
             try FileOps.copyVerified(from: place.canonical, to: destination)
         }
@@ -197,29 +216,31 @@ enum UserFiles {
     }
 
     /// Creates the folder `name` inside `folder` and returns it opened, with its identity.
+    /// AC8 (narrowed, chief 15:10 and 15:30): no system call creates a folder and returns a handle to it, so this
+    /// proves what can be proved on every volume and claims no more: mkdirat succeeded (nothing was at the name),
+    /// and what the handle opened right after holds is a folder PROVED EMPTY, owned by this user where the volume
+    /// keeps ownership. It does NOT prove the folder is the one mkdirat made: an empty folder put there in between
+    /// would pass, and holds nothing of anyone's. Nothing is ever sent to the Trash on the strength of this alone
+    /// (see Contents). No mode or birth-time test: exFAT, FAT and SMB report neither as APFS does (AS-048).
     static func makeFolder(_ name: String, in folder: FileOps.Folder, mode: mode_t = 0o777,
                            grants: Grants) async throws -> (FileOps.Folder, FileIdentity) {
         try FileOps.requireOneComponent(name)
         let gate = SafetyGate(grantedRoots: await grants())   // the last await
         try proveTarget(folder, name, gate: gate)
-        var began = timespec()
-        clock_gettime(CLOCK_REALTIME, &began)
         guard mkdirat(folder.fd, name, mode) == 0 else {
             throw Refused("The folder \(Paths.join(folder.realPath, name)) could not be created: \(FileOps.errnoText()).")
         }
         betweenFolderCreateAndOpen?()
-        let fd = openat(folder.fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let fd = openat(folder.fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw Refused("The new folder \(Paths.join(folder.realPath, name)) could not be opened: \(FileOps.errnoText()).") }
         let made = try FileOps.Folder(fd: fd)
-        // AC8: a folder cannot be created and held in one call, so what was opened must prove, on its own handle,
-        // that it is the one this call made and holds nothing of the user's: empty, owned by this user, no wider
-        // mode than asked, and (where the volume records it) born no earlier than this call began.
-        var st = stat()
-        guard fstat(made.fd, &st) == 0, st.st_mode & S_IFMT == S_IFDIR, st.st_uid == geteuid(),
-              (st.st_mode & 0o7777) & ~mode == 0,
-              st.st_birthtimespec.tv_sec == 0 || st.st_birthtimespec.tv_sec >= began.tv_sec - 1,
-              let inside = FileOps.names(inOpened: made), inside.isEmpty else {
-            throw Refused("The folder at \(made.realPath) is not the one this step just made, so it was left alone.")
+        var st = stat(), volume = statfs()
+        let keepsOwners = fstatfs(made.fd, &volume) == 0 && volume.f_flags & UInt32(MNT_IGNORE_OWNERSHIP) == 0
+        guard fstat(made.fd, &st) == 0, st.st_mode & S_IFMT == S_IFDIR, !keepsOwners || st.st_uid == geteuid() else {
+            throw Refused("The folder at \(made.realPath) is not a folder of this user's, so it was left alone and nothing was put into it.")
+        }
+        guard let inside = FileOps.names(inOpened: made), inside.isEmpty else {
+            throw Refused("The folder at \(made.realPath) was not empty when this step opened it, so it was left alone and nothing was put into it.")
         }
         guard let identity = FileOps.identity(in: made) else { throw Refused("The new folder \(made.realPath) could not be read.") }
         return (made, identity)
@@ -245,6 +266,44 @@ enum UserFiles {
         guard let now = place.identityNow, now.isSameItem(expected) else {
             throw Refused("The item at \(real) is not the one that was checked, so it was left alone.")
         }
+    }
+
+    /// AC8 (narrowed): the folder about to go to the Trash, and what it holds, are accounted for all the way down,
+    /// here, after the grants read with nothing awaited since. The folder itself carries no extended attribute but
+    /// the system's own. For `.atMostCopyOf`, its one child is opened now (never followed, without blocking) and
+    /// must be the journaled identity, and is then either a folder PROVED EMPTY without attributes, or PROVED EQUAL
+    /// to the source opened now inside the current grants and proved to be the original. Missing, replaced,
+    /// ungranted or unreadable source: not accounted, so the caller leaves the folder and names it.
+    private static func accounted(_ contents: Contents, in folder: FileOps.Folder, _ name: String, expected: FileIdentity,
+                                  empty: Bool, gate: SafetyGate) -> Bool {
+        guard let box = FileOps.openChild(folder.fd, name) else { return false }
+        defer { close(box) }
+        guard FileOps.identity(ofOpened: box)?.isSameItem(expected) == true, FileOps.userAttributes(box)?.isEmpty == true else { return false }
+        guard case .atMostCopyOf(let childName, let childIdentity, let source, let original, let sourceIn) = contents, !empty else { return true }
+        guard let child = FileOps.openChild(box, childName) else { return false }
+        defer { close(child) }
+        guard FileOps.identity(ofOpened: child)?.isSameItem(childIdentity) == true else { return false }
+        if childIdentity.isDirectory, FileOps.listNames(child)?.isEmpty == true, FileOps.userAttributes(child)?.isEmpty == true { return true }
+        guard let original = openSource(source, expected: original, containment: sourceIn, gate: gate) else { return false }
+        defer { close(original) }
+        return FileOps.provedCopy(child, of: original)
+    }
+
+    /// The step's source, opened now: its folder by its canonical spelling (no link followed), its canonical place
+    /// inside the folders added right now and not protected (or, for `.trash`, directly in a Trash folder), the
+    /// item itself opened as what it is, without following or blocking, and proved to be `expected`.
+    private static func openSource(_ path: String, expected: FileIdentity, containment: Containment, gate: SafetyGate) -> Int32? {
+        let spelled = Paths.standardized(path)
+        guard let parent = try? FileOps.openFolder(Paths.parent(spelled)) else { return nil }
+        let name = Paths.lastComponent(spelled)
+        let real = Paths.join(parent.realPath, name)
+        switch containment {
+        case .added: guard gate.isGranted(canonical: real), !ProtectedPaths.isProtectedItem(real) else { return nil }
+        case .trash: guard Mover.isDirectlyInTrash(real) else { return nil }
+        }
+        guard let fd = FileOps.openChild(parent.fd, name) else { return nil }
+        guard FileOps.identity(ofOpened: fd)?.isSameItem(expected) == true else { close(fd); return nil }
+        return fd
     }
 
     /// `name` inside `folder` is a place the engine may put something.

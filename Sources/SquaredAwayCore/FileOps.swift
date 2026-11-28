@@ -41,6 +41,41 @@ enum FileOps {
 
     static func errnoText() -> String { String(cString: strerror(errno)) }
 
+    /// AS-048 (chief 15:57, for v1): on exFAT and FAT a new file's inode number changes once bytes are written and
+    /// a rename that refuses to replace is not supported, so nothing the engine proves (volume and inode, never
+    /// replacing) holds there. Such a disk is refused as a destination before anything is made on it.
+    /// The format's name for the sentence, or nil for any other volume. `fd`: a folder on that volume.
+    static func uncheckableFormat(fd: Int32) -> String? {
+        var volume = statfs()
+        guard fstatfs(fd, &volume) == 0 else { return nil }
+        return uncheckableFormat(volume)
+    }
+
+    /// The same for a path: the nearest existing folder at or above it decides (a folder still to be made would
+    /// be made on that volume).
+    static func uncheckableFormat(atPath path: String) -> String? {
+        var p = Paths.standardized(path), volume = statfs()
+        while statfs(p, &volume) != 0 {
+            guard p != "/", !p.isEmpty else { return nil }
+            p = Paths.parent(p)
+        }
+        return uncheckableFormat(volume)
+    }
+
+    private static func uncheckableFormat(_ volume: statfs) -> String? {
+        var copy = volume
+        let type = withUnsafePointer(to: &copy.f_fstypename) { String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self)) }
+        switch type.lowercased() {
+        case "exfat": return "exFAT"
+        case "msdos": return "FAT"
+        default: return nil
+        }
+    }
+
+    static func uncheckableFormatRefusal(_ format: String) -> String {
+        "This disk is formatted as \(format), which SquaredAway Files cannot check safely yet, so nothing was moved there."
+    }
+
     /// SR-B5, the last line of defence: every name handed to a syscall relative to a folder handle must
     /// be exactly one component. Callers already guarantee this; this layer does not trust them (SEC-046).
     static func requireOneComponent(_ name: String) throws {
@@ -134,13 +169,18 @@ enum FileOps {
     /// The names inside the folder `name` of `parent`, read through a handle opened without following links,
     /// and a way to ask the identity of one of them; nil unless that folder is `expected` and readable.
     static func contents(of name: String, in parent: Folder, expected: FileIdentity) -> (names: [String], identity: (String) -> FileIdentity?)? {
-        let fd = openat(parent.fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let fd = openat(parent.fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0, let folder = try? Folder(fd: fd), let now = identity(in: folder), now.isSameItem(expected) else { return nil }
         let listing = dup(folder.fd)
         guard listing >= 0, let dir = fdopendir(listing) else { if listing >= 0 { close(listing) }; return nil }
         defer { closedir(dir) }
         var names: [String] = []
-        while let entry = readdir(dir) {
+        while true {
+            errno = 0
+            guard let entry = readdir(dir) else {
+                if errno != 0 { return nil }   // a read error is never taken as the end of the folder
+                break
+            }
             let entryName = withUnsafePointer(to: &entry.pointee.d_name) {
                 String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self))
             }
@@ -155,36 +195,172 @@ enum FileOps {
         guard listing >= 0, let dir = fdopendir(listing) else { if listing >= 0 { close(listing) }; return nil }
         defer { closedir(dir) }
         var names: [String] = []
-        while let entry = readdir(dir) {
+        while true {
+            errno = 0
+            guard let entry = readdir(dir) else {
+                if errno != 0 { return nil }   // a read error is never taken as the end of the folder
+                break
+            }
             let entryName = withUnsafePointer(to: &entry.pointee.d_name) { String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self)) }
             if entryName != ".", entryName != ".." { names.append(entryName) }
         }
         return names
     }
 
-    /// AC9: the link `name` in `folder`, opened itself (O_SYMLINK, never followed), required to be a link whose text
-    /// is the text of the original link at `original`; its identity is read from that same descriptor.
-    static func linkIdentity(of name: String, in folder: Folder, sameTextAs original: UserFiles.Place) throws -> FileIdentity {
-        func text(_ fd: Int32) -> String? {
-            var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) + 1)
-            let n = freadlink(fd, &buffer, buffer.count - 1)
-            guard n >= 0 else { return nil }
-            buffer[n] = 0
-            return String(cString: buffer)
-        }
-        let copyFD = openat(folder.fd, name, O_RDONLY | O_SYMLINK | O_CLOEXEC)
+    /// AC9: the link `name` in `folder` PROVED EQUAL to the original link: both opened as links themselves
+    /// (O_SYMLINK), never followed and without blocking, both required to be links before anything is read, the
+    /// original required to be the expected source (volume+inode); then, on those same two descriptors, the link
+    /// text and every extended attribute compared (com.apple.provenance excepted). The identity is the copy
+    /// descriptor's. A link's creation returns no descriptor, so what is proved is equality, not who made it.
+    /// Attributes as in sameTree: every one the original carries, with the same value (the copy may gain the
+    /// system's own).
+    static func linkIdentity(of name: String, in folder: Folder, sameAs original: UserFiles.Place,
+                             expected: FileIdentity) throws -> FileIdentity {
+        let flags = O_RDONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC
+        let copyFD = openat(folder.fd, name, flags)
         guard copyFD >= 0 else { throw Failure("The copied link could not be opened: \(errnoText()).") }
         defer { close(copyFD) }
-        let originalFD = original.folder.map { openat($0.fd, original.name, O_RDONLY | O_SYMLINK | O_CLOEXEC) }
-            ?? open(original.canonical, O_RDONLY | O_SYMLINK | O_CLOEXEC)
+        let originalFD = original.folder.map { openat($0.fd, original.name, flags) } ?? open(original.canonical, flags)
         guard originalFD >= 0 else { throw Failure("The original link could not be opened: \(errnoText()).") }
         defer { close(originalFD) }
-        var st = stat()
-        guard fstat(copyFD, &st) == 0, st.st_mode & S_IFMT == S_IFLNK,
-              let copied = text(copyFD), let source = text(originalFD), copied == source else {
-            throw Failure("The copy of the link is not the link that was copied, so it was left alone.")
+        var a = stat(), b = stat()
+        guard fstat(copyFD, &a) == 0, a.st_mode & S_IFMT == S_IFLNK,
+              fstat(originalFD, &b) == 0, b.st_mode & S_IFMT == S_IFLNK,
+              Int64(b.st_dev) == expected.device, UInt64(b.st_ino) == expected.inode,
+              let copied = linkText(copyFD), let source = linkText(originalFD), copied == source,
+              let gained = xattrs(fd: copyFD), let carried = xattrs(fd: originalFD),
+              carried.allSatisfy({ gained[$0.key] == $0.value }) else {
+            throw Failure("The copy of the link is not proved equal to the original link, so it was left alone.")
         }
-        return FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino), isDirectory: false, isSymlink: true)
+        return FileIdentity(device: Int64(a.st_dev), inode: UInt64(a.st_ino), isDirectory: false, isSymlink: true)
+    }
+
+    static func linkText(_ fd: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) + 1)
+        let n = freadlink(fd, &buffer, buffer.count - 1)
+        guard n >= 0 else { return nil }
+        buffer[n] = 0
+        return String(cString: buffer)
+    }
+
+    /// The identity of what a descriptor holds.
+    static func identity(ofOpened fd: Int32) -> FileIdentity? {
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { return nil }
+        let type = st.st_mode & S_IFMT
+        return FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino), isDirectory: type == S_IFDIR, isSymlink: type == S_IFLNK)
+    }
+
+    /// The names inside an opened folder, read from its start through a copy of the descriptor; nil if unreadable.
+    static func listNames(_ fd: Int32) -> [String]? {
+        let listing = dup(fd)
+        guard listing >= 0, let dir = fdopendir(listing) else { if listing >= 0 { close(listing) }; return nil }
+        defer { closedir(dir) }
+        rewinddir(dir)   // the copy shares the offset: always read from the first entry
+        var names: [String] = []
+        while true {
+            errno = 0
+            guard let entry = readdir(dir) else {
+                if errno != 0 { return nil }   // a read error is never taken as the end of the folder
+                break
+            }
+            let entryName = withUnsafePointer(to: &entry.pointee.d_name) { String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self)) }
+            if entryName != ".", entryName != ".." { names.append(entryName) }
+        }
+        return names
+    }
+
+    /// The attributes an item carries that are not the system's own: what a user or another app put on it.
+    /// com.apple.provenance (excepted by xattrs) and com.apple.quarantine, which the system may put on whatever a
+    /// sandboxed app writes, are not anyone's data. nil if they cannot be read: then nothing is accounted for.
+    static func userAttributes(_ fd: Int32) -> [String: Data]? {
+        xattrs(fd: fd)?.filter { $0.key != "com.apple.quarantine" }
+    }
+
+    /// Extended attributes read through a descriptor (com.apple.provenance excepted, as in sameTree). nil if they
+    /// cannot be read in full; a volume without extended attributes has none.
+    static func xattrs(fd: Int32) -> [String: Data]? {
+        let size = flistxattr(fd, nil, 0, 0)
+        if size < 0 { return errno == ENOTSUP ? [:] : nil }
+        guard size > 0 else { return [:] }
+        var names = [CChar](repeating: 0, count: size)
+        guard flistxattr(fd, &names, size, 0) == size else { return nil }
+        var result: [String: Data] = [:]
+        for name in String(decoding: names.map { UInt8(bitPattern: $0) }, as: UTF8.self).split(separator: "\0") {
+            let key = String(name)
+            if key == "com.apple.provenance" { continue }
+            let n = fgetxattr(fd, key, nil, 0, 0, 0)
+            guard n >= 0 else { return nil }
+            var data = Data(count: n)
+            let read = data.withUnsafeMutableBytes { fgetxattr(fd, key, $0.baseAddress, n, 0, 0) }
+            guard read == n else { return nil }
+            result[key] = data
+        }
+        return result
+    }
+
+    /// AC8 (narrowed): an item the engine copied is PROVED EQUAL to its source, all the way down, or it is not
+    /// accounted for: same type; no extended attribute but the system's own that the source item does not carry
+    /// with the same value (one it lacks is allowed: a copy cut short); a link with the same text; a file no longer than the source's and byte-
+    /// equal to its beginning (a copy cut short is a prefix); a folder whose every entry is, by the same rule, the
+    /// same-named entry of the source. Read only through descriptors opened without following and without
+    /// blocking, the type checked before any read. Nothing here proves who made an item, only that losing it loses
+    /// nothing the source does not still hold.
+    static func provedCopy(_ candidate: Int32, of source: Int32, depth: Int = 0) -> Bool {
+        guard depth < 256 else { return false }
+        var a = stat(), b = stat()
+        guard fstat(candidate, &a) == 0, fstat(source, &b) == 0, a.st_mode & S_IFMT == b.st_mode & S_IFMT else { return false }
+        guard let theirs = xattrs(fd: source), let own = userAttributes(candidate),
+              own.allSatisfy({ theirs[$0.key] == $0.value }) else { return false }
+        switch a.st_mode & S_IFMT {
+        case S_IFLNK:
+            guard let x = linkText(candidate), let y = linkText(source) else { return false }
+            return x == y
+        case S_IFREG:
+            guard a.st_size <= b.st_size else { return false }
+            var offset: off_t = 0
+            var left = [UInt8](repeating: 0, count: 1 << 20), right = [UInt8](repeating: 0, count: 1 << 20)
+            while offset < a.st_size {
+                let want = Int(min(off_t(left.count), a.st_size - offset))
+                let n = left.withUnsafeMutableBytes { pread(candidate, $0.baseAddress, want, offset) }
+                let m = right.withUnsafeMutableBytes { pread(source, $0.baseAddress, want, offset) }
+                guard n == want, m == want, left[0..<n] == right[0..<n] else { return false }
+                offset += off_t(n)
+            }
+            return true
+        case S_IFDIR:
+            guard let names = listNames(candidate) else { return false }
+            for name in names {
+                guard let c = openChild(candidate, name) else { return false }
+                defer { close(c) }
+                guard let s = openChild(source, name) else { return false }
+                defer { close(s) }
+                guard provedCopy(c, of: s, depth: depth + 1) else { return false }
+            }
+            return true
+        default:
+            return false   // pipes, devices and sockets are never copied (SR-C7), so never accounted for
+        }
+    }
+
+    /// `name` in the folder `dir`, opened as what lstat says it is (folder, link itself, or file), never
+    /// followed and without blocking, and the same object as that lstat; nil for anything else.
+    static func openChild(_ dir: Int32, _ name: String) -> Int32? {
+        guard (try? requireOneComponent(name)) != nil else { return nil }
+        var st = stat()
+        guard fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
+        let flags: Int32
+        switch st.st_mode & S_IFMT {
+        case S_IFDIR: flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+        case S_IFLNK: flags = O_RDONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC
+        case S_IFREG: flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+        default: return nil
+        }
+        let fd = openat(dir, name, flags)
+        guard fd >= 0 else { return nil }
+        var now = stat()
+        guard fstat(fd, &now) == 0, now.st_dev == st.st_dev, now.st_ino == st.st_ino else { close(fd); return nil }
+        return fd
     }
 
     static func identity(in folder: Folder, _ name: String) -> FileIdentity? {
@@ -284,7 +460,12 @@ enum FileOps {
         let listing = dup(source)
         guard listing >= 0, let dir = fdopendir(listing) else { if listing >= 0 { close(listing) }; throw Failure("\(place.canonical) could not be read.") }
         var names: [String] = []
-        while let entry = readdir(dir) {
+        while true {
+            errno = 0
+            guard let entry = readdir(dir) else {
+                if errno != 0 { closedir(dir); throw Failure("\(place.canonical) could not be read to the end.") }
+                break
+            }
             let entryName = withUnsafePointer(to: &entry.pointee.d_name) { String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self)) }
             if entryName != ".", entryName != ".." { names.append(entryName) }
         }
@@ -493,6 +674,7 @@ struct Mover {
         let from = Paths.standardized(from), to = Paths.standardized(to)
         let source = try checkedSource(from, expected: expected, rule: rule)
         let (parentReal, parent, device, existingReal) = try FileOps.resolveFolder(Paths.parent(to), gate: gate)
+        if let format = FileOps.uncheckableFormat(atPath: existingReal) { throw FileOps.Failure(FileOps.uncheckableFormatRefusal(format)) }
         let dstName = Paths.lastComponent(to)
         let dstReal = Paths.join(parentReal, dstName)
         try checkDestination(to, real: dstReal, source: source)
@@ -552,7 +734,11 @@ struct Mover {
         let containment: UserFiles.Containment = rule == .granted ? .added : .trash
         let sourcePlace = srcFolder.map { UserFiles.Place(in: $0, srcName) } ?? UserFiles.Place(inTrash: srcReal)
 
+        // AS-048: refused before anything is made there (no destination folder, no copy folder).
+        let (nearest, _) = try FileOps.nearestExistingFolder(Paths.parent(to))
+        if let format = FileOps.uncheckableFormat(fd: nearest.fd) { throw FileOps.Failure(FileOps.uncheckableFormatRefusal(format)) }
         let dstFolder = try await openOrCreateFolder(Paths.parent(to), grants: grants)
+        if let format = FileOps.uncheckableFormat(fd: dstFolder.fd) { throw FileOps.Failure(FileOps.uncheckableFormatRefusal(format)) }
         let dstName = Paths.lastComponent(to)
         let dstReal = Paths.join(dstFolder.realPath, dstName)
         try checkDestination(to, real: dstReal, source: source)
@@ -587,6 +773,14 @@ struct Mover {
             do { try await UserFiles.trash(.init(in: dstFolder, temp), expected: box, contents: contents, grants: grants); return "" }
             catch { return " The folder for the copy was left at \(Paths.join(dstFolder.realPath, temp)) (\(error.localizedDescription))." }
         }
+        /// What the copy folder may hold when it goes to the Trash (AC8, narrowed): the engine's own file (identity
+        /// from its O_EXCL descriptor), or a folder or link child only if PROVED EQUAL to this step's source, decided
+        /// inside the Trash action after its grants read.
+        func ownCopy(_ child: FileIdentity) -> UserFiles.Contents {
+            child.isDirectory || child.isSymlink
+                ? .atMostCopyOf(name: dstName, identity: child, source: srcReal, original: current, sourceIn: containment)
+                : .atMost(name: dstName, identity: child)
+        }
         func failed(_ error: Error, discarding contents: UserFiles.Contents = .nothingBut([])) async -> Error {
             let note = await discardBox(contents)
             // A journal failure keeps its type, so the applier stops the run as needsRecovery (remark e); the copy
@@ -607,20 +801,20 @@ struct Mover {
                     : try await UserFiles.makeFile(dstName, in: boxFolder, grants: grants)
                 target = made
                 try await onCopyTarget(made)
-            } catch { throw await failed(error, discarding: target.map { .atMost(name: dstName, identity: $0) } ?? .nothingBut([])) }
+            } catch { throw await failed(error, discarding: target.map { ownCopy($0) } ?? .nothingBut([])) }
         }
         // AC1: the copy is an action like any other: grants read afresh, source and folder re-proved, inside UserFiles.
         let copy: FileIdentity
         do {
             copy = try await UserFiles.copy(sourcePlace, expected: current, from: containment, into: boxFolder,
                                             folderIdentity: box, name: dstName, target: target, grants: grants)
-        } catch { throw await failed(error, discarding: target.map { .atMost(name: dstName, identity: $0) } ?? .nothingBut([])) }
+        } catch { throw await failed(error, discarding: target.map { ownCopy($0) } ?? .nothingBut([])) }
         try await onCopied(copy)
         // The copy gets its name only if it is still the verified copy, inside our folder, in place (AS-030).
         do {
             try await UserFiles.rename(.init(in: boxFolder, dstName), expected: copy, from: .added,
                                        into: dstFolder, name: dstName, grants: grants)
-        } catch { throw await failed(error, discarding: .atMost(name: dstName, identity: copy)) }
+        } catch { throw await failed(error, discarding: ownCopy(copy)) }
         // Now empty; it goes to the Trash like everything else (nothing is ever deleted). If it cannot, the step's
         // message names it (F5); it stays journaled, so recovery can find it.
         let leftover = await discardBox()
