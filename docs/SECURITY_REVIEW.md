@@ -145,10 +145,10 @@ same 1,000 names were planned until the 2 s budget in a quiet run (refused at 2.
 ### SEC-045 The operation log grows without bound — Low (measured)
 Nothing in `Sources/ArborCore` deletes old runs, checkpoints the WAL on purpose or caps its size (no `DELETE FROM`,
 `VACUUM`, `wal_checkpoint` or `journal_size_limit` anywhere). Measured in the soak: 25 MB in the support folder after
-two runs of 20,000 items each (about 600 bytes per item per run, WAL included). In the same soak the second undo
-took twice as long as the first (38 s, then 79 s) and resident memory rose from 189 MB to 273 MB; two cycles cannot
-tell warm-up from a trend, so a four-cycle run is the next check. Impact is disk use and slowdown over months, not
-safety. **Fix:** keep the last N runs or N days (undo only ever needs recent ones), delete older runs in one
+two runs of 20,000 items each, and 51 MB after four (about 640 bytes per item per run, WAL included): growth is
+linear and never reclaimed. It does not slow the engine down at this size: in the four-cycle soak the fourth undo
+(21.9 s) was the fastest. Impact is disk use over months, not safety.
+**Fix:** keep the last N runs or N days (undo only ever needs recent ones), delete older runs in one
 transaction at engine start, set `PRAGMA journal_size_limit`, and run `PRAGMA wal_checkpoint(TRUNCATE)` after each
 finished run. **Check:** `SoakTests.repeatedCyclesStayFlat` (prints sizes and timings), `logGrowthIsMeasured`.
 
@@ -240,8 +240,12 @@ All retests ran inside the write jail against committed code (commit in the Stat
   Opus's performance commit 38cafdc): first level listed in 0.75 s; plan 279 s (the quadratic conflict pass that
   38cafdc replaces); apply 66.7 s (3.3 ms per file, each with fully flushed journal commits); undo 38.4 s; all
   20,000 restored; 7 open descriptors and 189 MB resident after the cycle. Second cycle: plan 284 s, apply 79.5 s,
-  undo 79.3 s, all restored, still 7 descriptors, 273 MB. Descriptors are flat; time and memory are not yet shown to
-  be (see SEC-045). A four-cycle run on the engine after 38cafdc and the 100,000-file run are still owed.
+  undo 79.3 s, all restored, still 7 descriptors, 273 MB.
+  **Four cycles on the engine after 38cafdc (tests f22359e), 20,000 files:** first level 0.38 s; plan 4.1 to 4.4 s
+  (was 279 s); apply 39.9 / 47.6 / 90.7 / 36.4 s; undo 27.6 / 32.7 / 34.4 / 21.9 s; all 20,000 restored each
+  time; descriptors 7 / 7 / 7 / 7; resident memory 94 / 99 / 78 / 98 MB. Memory and descriptors are flat and there
+  is no slowdown trend (the times vary with what the other panes were running). The 100,000-file run was started
+  after this and is not finished.
 - **A true mid-copy unmount**: in `destinationUnmountedMidCopyNeverLosesSource` the 256 MB move finished before the
   forced detach took effect on this Mac, so the test verified the completed-move outcome. The SIGKILL test covers an
   interrupted copy; a volume that disappears during the copy itself has not been observed.
