@@ -205,7 +205,7 @@ struct FolderProblemView: View {
                 Button("Open Privacy Settings") { PrivacySettings.openFilesAndFolders() }
             }
             Button("Try Again") { model.retrySelectedRoot() }
-            Button("Remove from Sidebar") { model.removeRoot(folder) }
+            Button("Remove from Sidebar") { model.requestRemoveRoot(folder) }
         }
     }
 }

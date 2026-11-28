@@ -71,6 +71,14 @@ struct RecoverySession: Identifiable {
     var phase: Phase = .loading
 }
 
+/// Removing a folder that earlier runs changed files in: the user is told first, because undo only works on folders
+/// that are still added (the engine will not touch anything outside the folders you added).
+struct PendingRootRemoval: Identifiable {
+    let id = UUID()
+    var url: URL
+    var runCount: Int
+}
+
 struct AlertInfo: Identifiable {
     let id = UUID()
     var title: String
@@ -91,6 +99,7 @@ final class AppModel {
     /// told about yet. Shown in a banner at launch with Review and Undo (AS-021).
     var interruptedRun: OperationRun?
     var recoverySession: RecoverySession?
+    var pendingRootRemoval: PendingRootRemoval?
     /// Saved rule sets that could not be loaded (for example one that no longer passes validation), with the reason.
     /// They are listed by name; the files stay on disk untouched.
     var ruleSetIssues: [RuleSetLoadIssue] = []
@@ -182,7 +191,7 @@ final class AppModel {
     /// True while any sheet is up, any request is in flight, or the app is quitting. Every command that starts
     /// something checks this first, and the buttons and menu items are disabled by it.
     var isBusy: Bool {
-        planSession != nil || undoSession != nil || editingRuleSet != nil || recoverySession != nil || pending != nil || isShuttingDown
+        planSession != nil || undoSession != nil || editingRuleSet != nil || recoverySession != nil || pendingRootRemoval != nil || pending != nil || isShuttingDown
     }
 
     /// A run or an undo is going on right now. Quit asks before it interrupts one.
@@ -422,6 +431,33 @@ final class AppModel {
             if let last = urls.last, roots.contains(last) { select(.root(last)) }
         }
     }
+
+    /// Asks before removing a folder that a recent run changed files in. Removing only drops it from the sidebar (files
+    /// stay), but an undo of those runs then needs the folder added again.
+    func requestRemoveRoot(_ url: URL) {
+        guard !isBusy else { return }
+        Task {
+            let runs = (try? await engine.undoer.recentRuns(limit: 25)) ?? []
+            let base = url.standardizedFileURL.path.lowercased()
+            func inside(_ path: String?) -> Bool {
+                guard let path else { return false }
+                let p = path.lowercased()
+                return p == base || p.hasPrefix(base + "/")
+            }
+            let touched = runs.filter { run in
+                !run.isUndone && run.entries.contains { $0.outcome == .done && (inside($0.fromPath) || inside($0.toPath)) }
+            }.count
+            if touched == 0 { removeRoot(url) } else { pendingRootRemoval = PendingRootRemoval(url: url, runCount: touched) }
+        }
+    }
+
+    func confirmRootRemoval() {
+        guard let pending = pendingRootRemoval else { return }
+        pendingRootRemoval = nil
+        removeRoot(pending.url)
+    }
+
+    func cancelRootRemoval() { pendingRootRemoval = nil }
 
     func removeRoot(_ url: URL) {
         guard !isBusy else { return }

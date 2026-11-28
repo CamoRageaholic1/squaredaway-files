@@ -12,7 +12,7 @@ struct SidebarView: View {
                         .help(url.path.abbreviatedPath)
                         .tag(SidebarItem.root(url))
                         .contextMenu {
-                            Button("Remove from Sidebar (Keeps Files)") { model.removeRoot(url) }
+                            Button("Remove from Sidebar (Keeps Files)") { model.requestRemoveRoot(url) }
                         }
                         .accessibilityLabel("Folder \(url.lastPathComponent)")
                 }
@@ -60,6 +60,15 @@ struct SidebarView: View {
                 Spacer()
             }
             .padding(8)
+        }
+        .confirmationDialog("Remove \u{201C}\(model.pendingRootRemoval?.url.lastPathComponent ?? "")\u{201D} from the sidebar?",
+                            isPresented: Binding(get: { model.pendingRootRemoval != nil },
+                                                 set: { if !$0 { model.cancelRootRemoval() } }),
+                            titleVisibility: .visible) {
+            Button("Remove from Sidebar", role: .destructive) { model.confirmRootRemoval() }
+        } message: {
+            let n = model.pendingRootRemoval?.runCount ?? 0
+            Text("Your files stay where they are. But \(n) earlier \(n == 1 ? "run" : "runs") changed files in this folder, and Undo cannot reverse \(n == 1 ? "it" : "them") unless this folder is added again.")
         }
         .confirmationDialog("Delete \u{201C}\(model.pendingRuleSetDeletion?.name ?? "")\u{201D}?",
                             isPresented: Binding(get: { model.pendingRuleSetDeletion != nil },

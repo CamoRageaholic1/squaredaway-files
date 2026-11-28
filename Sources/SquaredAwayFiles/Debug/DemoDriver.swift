@@ -94,6 +94,9 @@ enum DemoDriver {
                 case "lock": chmod("/private/tmp/SquaredAwayDemo/\(arg)", 0)
                 case "unlock": chmod("/private/tmp/SquaredAwayDemo/\(arg)", 0o755)
                 case "retry": model.retrySelectedRoot()
+                case "reqremove": if let r = model.selectedRoot { model.requestRemoveRoot(r) }
+                case "confirmremove": model.confirmRootRemoval()
+                case "pendingremove": print("demo: pending removal runs=\(model.pendingRootRemoval?.runCount ?? 0) roots=\(model.roots.count)")
                 case "crash": kill(getpid(), SIGKILL)      // a hard kill: no Quit, no cleanup, like a crash or power loss
                 case "demotree": await makeDemoTree(model: model, name: arg.isEmpty ? "Downloads" : arg)
                 case "expand": model.tree.debugExpand(named: arg)
