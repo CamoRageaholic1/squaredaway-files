@@ -1,0 +1,231 @@
+# User guide
+
+SquaredAway Files shows folders you choose as a tree. You write rules that move, rename, tag, or trash items. The app lists every change and does not write until you click Apply. You can undo that run. The only removal is the Trash.
+
+This guide describes the app in this repository. It is not a published release, and it is not a download. Open the copy you build locally, as in [First run](#first-run).
+
+A release build uses the on-disk engine. A debug build does the same unless `ARBOR_MOCK=1`, which is an in-memory sample and does not change real folders. That switch is absent from a release build. When it is on, the tree header says "Demo data".
+
+## First run
+
+SquaredAway Files needs macOS 14 or later. The script in this repository compiles for Apple silicon (`arm64-apple-macosx14.0`).
+
+From the repository:
+
+```sh
+./scripts/build.sh
+./scripts/bundle.sh
+open ".build/local/SquaredAway Files.app"
+```
+
+The bundle identifier is `dev.camozeroday.squaredawayfiles`. The script signs the app ad hoc, with the hardened runtime. That is not a Developer ID signature, and it is not notarization. macOS may refuse to open it. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+
+The window title is SquaredAway Files until you select a folder. Then the title is that folder's name. The window has three columns: folders and rule sets on the left, the tree in the middle, and an inspector on the right.
+
+The first tree is empty. It says "No Folder" and "Add a folder to see it as a tree. Downloads is a good first one."
+
+Settings (the standard Settings window) has two tabs, General and About. About shows the name, a version and build taken from the app bundle, and the line "A local-only file organizer built around a file tree." The `0.1.0` baked into `scripts/bundle.sh` is that script's default. It is not a published version.
+
+General lists four statements the app is built around: a preview before anything moves, Trash instead of delete, undo from the operation log, and no network and no telemetry.
+
+## Adding a folder
+
+Click Add Folder, or choose Add Folder… (Command-O). The open panel says: "Choose folders for SquaredAway Files to organize. Nothing changes until you apply a preview." You can pick more than one folder. You cannot pick a file.
+
+Each folder appears under Folders in the sidebar. Select one to load its tree. The tree loads one level at a time. Expand a folder to load the level inside it.
+
+A package (an `.app`, a `.photoslibrary`, an `.xcodeproj`, and the same kind of bundle) is one row. The tree does not open it. A symlink is listed as "Alias (not followed)" and is not followed. An iCloud file that is not downloaded is marked. The inspector says "Not downloaded; never read by SquaredAway Files." SquaredAway Files does not read it, because reading it would start a download.
+
+`.DS_Store`, files whose names start with `._`, and Time Machine backup folders are not shown and are not planned.
+
+Your home folder itself cannot be added. Neither can `~/Library`, `/`, `/System`, `/Library`, `/Applications`, `/usr`, `/bin`, or `/private`. Pick a folder inside one of those, such as Downloads. The alert starts "Could not add" and then the folder name. Details are in [PERMISSIONS.md](PERMISSIONS.md).
+
+Removing a folder uses the sidebar context menu, Remove from Sidebar. That drops SquaredAway Files's permit for the folder. It does not move or delete the folder.
+
+The next launch brings the same folders back from saved bookmarks. If one cannot be brought back, an orange banner lists it. Dismiss hides the banner. The two reasons the app shows are in [Warnings and banners](#warnings-and-banners).
+
+## The tree
+
+Each row can show a name, a size, an item count, and a modified date. A size that is not ready yet shows "--". A size of zero shows "0 bytes". Sort by Name, Size, or Date Modified, and flip the direction with the arrow button. Settings has "Sort new windows by" and "Compute folder sizes as folders appear" (on by default).
+
+The inspector shows Kind, Size, Contains (folders only), Modified, Where, iCloud when the file is not downloaded, and Tags. With nothing selected it says "No Selection".
+
+Quick Look: select an item and press Space, or click Show Preview in the inspector. Settings has "Preview files in the inspector as I select them", off by default. An iCloud file that is not downloaded is not previewed, and neither is a symlink.
+
+Shortcuts are in [KEYBOARD.md](KEYBOARD.md). Arrow keys move in the tree. Return renames in place. Command-Delete moves the selection to the Trash, after a preview. Type the start of a name to jump to that row. Double-click a folder to expand or collapse it. Double-click a file for Quick Look.
+
+Drag stays inside this tree. Drop a row onto a folder to raise a move preview. A drop onto the item itself, onto its current parent, or into its own descendant is refused, and no preview appears.
+
+## Writing a rule
+
+A rule set is an ordered list of rules. The sidebar shows each set and how many of its rules are enabled. The check mark is the set the toolbar will preview. Choose a set in the Rule Set menu, or click the row.
+
+New Rule Set opens the editor with the name "New Rule Set" and one rule named "New Rule": extension `pdf`, move to `Documents`. Nothing is stored until you click Save. Cancel discards the editor.
+
+Edit Rules… (Command-Shift-E) opens the active set. The editor says "First matching rule wins for each item" and "Rules act on items directly inside a folder; subfolders are not searched." Saving a rule does not move any files.
+
+Each rule has:
+
+- A name. An empty name shows "Untitled" in the list and "Give the rule a name."
+- An enable switch. A disabled rule is skipped.
+- Match mode: "All conditions" (every condition must match) or "Any condition" (one is enough).
+- One or more conditions. "Add at least one condition" if there are none.
+- One action.
+
+Conditions in the editor:
+
+| Condition | What you enter |
+|---|---|
+| Extension is one of | Extensions separated by commas or spaces, such as `pdf, jpg, png`. A leading dot is dropped. The app stores them in lowercase. |
+| Name contains | Text. Matching ignores case. |
+| Name matches pattern | An fnmatch pattern. `*` is any run of characters, `?` is one character. Matching ignores case. The field's example is `Screenshot *`. |
+| Name matches regex | A regular expression. An invalid pattern says "Invalid regular expression." The field's example is `^IMG_\d+`. |
+| Size is at least, Size is at most | A number and a unit: bytes, KB, MB, or GB. Those units are 1, 1,000, 1,000,000, and 1,000,000,000 bytes. A negative size is refused. |
+| Modified more than | Whole days. The label continues "days ago". |
+| Modified within | Whole days. The label continues "days". |
+| Has Finder tag | The tag name. |
+| Kind is | File, Folder, Package, or Alias. |
+
+Actions:
+
+| Action | What you enter |
+|---|---|
+| Move to folder | A folder path. The caption says it is relative to the folder being organized, or an absolute path. `~` at the start is your home folder. |
+| Rename | The whole new name. A slash is refused. |
+| Add Finder tag | A tag name. Tags already on the item stay. |
+| Move to Trash | No extra field. The editor says items go to the Trash and can be restored with Undo, and that nothing is deleted outright. |
+
+Buttons under a move or rename insert tokens. Move offers `{year}`, `{month}`, `{day}`, `{ext}`, and `{parent}`. Rename offers those plus `{name}` and `{seq}`. An unknown token is refused.
+
+The tokens expand like this. `{name}` is the name without its extension. `{ext}` is the extension in lowercase, so `Report.PDF` contributes `pdf`. `{year}`, `{month}`, and `{day}` come from the item's modification date, in the local calendar, as four digits, two digits, and two digits. If there is no modification date, the creation date is used, and if that is missing too, the current date. `{parent}` is the name of the folder the item is in now. `{seq}` starts at 1 and counts items that matched that rule, in the order the folder was read (name order). A rename of `{name}.{ext}` on a file with no extension does not leave a trailing dot.
+
+A move path such as `Documents/PDFs` is inside the folder you are organizing, so a file in Downloads lands in `Downloads/Documents/PDFs/`. Use an absolute path when the destination is somewhere else. A move to another disk is warned about in the preview. See [Warnings and banners](#warnings-and-banners).
+
+Save stays off while anything is invalid. The editor says "Fix the highlighted problems to save." A blank rule-set name also keeps Save off.
+
+Delete Rule Set… asks you to confirm. The message is "This deletes the rules only. No files are touched."
+
+Import Rule Set… reads a JSON file. Export… writes one and will not replace a file that is already there; the alert tells you to choose a new name. Import always stores a new copy. It does not replace a rule set you already have.
+
+The file the app writes looks like `{"formatVersion": 1, "ruleSet": { ... }}`. A file with no format version is refused. The alert says to export it again from a current version of the app. [RULES.md](RULES.md) still describes an older file with no version field. Do not import that shape. This guide does not include starter files. Those are a later pass.
+
+## Reading a preview
+
+Preview (Command-R) runs the active rule set against the selected folder. With no rule set, the alert is "No rule set" / "Create a rule set first." With no folder, it is "No folder" / "Add or select a folder first."
+
+The sheet title is "Preview:" plus the rule set name, and "in" plus the folder name. Under that, a rule preview says: "Rules act on items directly inside [folder]. Subfolders are not searched." Expanding the tree does not change that. Rules do not look inside subfolders, and they do not read what is inside a file.
+
+The header counts three things:
+
+- "N will change" — items Apply will act on.
+- "N with warnings" — items that are not blocked but carry an orange note. A case-only rename and a move to another disk are warnings. So is "Already in place".
+- "N blocked, will be skipped" — red rows. Apply will not change them.
+
+Rows are grouped by rule, in rule order. Each row names the action (Move, Rename, Tag "…", or Move to Trash), the item, and the destination when there is one. A blocked row is struck through and ends with "Skipped".
+
+If no enabled rule matches, the sheet says "Nothing to Change".
+
+The footer says "Nothing changes until you click Apply. Every run can be undone." Cancel closes the sheet and writes nothing. Apply N Changes is the count of items that will change. It does not include blocked rows or rows that are already in place. When that count is zero, Apply stays off.
+
+While the sheet is open, the tree marks planned rows and blocked rows.
+
+Rename (Return), Move to Trash… (Command-Delete), and a drag use the same sheet. Their titles are "Rename", "Move to Trash", and "Move". They do not show the subfolder sentence, because they are the one item you asked for, not a rule sweep. They still write nothing until Apply.
+
+## Applying
+
+Click Apply. The sheet says "Applying…" and shows how far the run has got. Cancel stops before the next item. Items already changed stay changed. The sheet then says "Cancelled" and "The run stopped early. Completed changes stay in place; Undo Last Run reverses them."
+
+When the run finishes normally, the title is "Applied". The counts are "done", "skipped", and "failed". A line can also say "unresolved" when an entry is unfinished or needs recovery.
+
+Each line is one item: Done, Skipped, Failed, Undone, Unfinished, or Needs recovery, plus a short summary ("Moved …", "Renamed …", "Tagged …", "Moved … to the Trash"). A skipped or failed line can include a reason under the summary.
+
+"Needs recovery" means SquaredAway Files could not prove the state of some items and stopped. The sheet tells you to check the items marked "Needs recovery" in Finder before doing anything else. The run stays in the log.
+
+Undo This Run… on that sheet reverses the run the sheet is showing. Done closes the sheet.
+
+Only one apply or undo runs at a time. If another is still going, the message is "Another apply or undo is still running. Wait for it to finish."
+
+Quitting while a change is in progress shows "Finishing the current change before quitting…". The app finishes or cancels that work before it releases the folders.
+
+A preview can be used once. Applying it again, or applying one that was edited, fails. The message says the preview cannot be applied and tells you to make a new one.
+
+## Undoing
+
+Undo Last Run (the toolbar, or Command-Z when you are not typing in a text field) looks up the newest run. If that run was already undone, or it has no completed change, the alert is "Nothing to undo" / "There is no applied run to reverse." The menu does not list older runs. To reverse the run you just finished, use Undo This Run… on its result sheet before you start another one.
+
+The confirmation names the run, shows when it was applied, and lists each change in reverse. It says nothing is overwritten: if an original spot is taken, that item is skipped. A cancelled run says only the finished part is listed. A run that needs recovery says only changes the app can prove are listed.
+
+Undo N Changes starts the restore. The sheet then says "Restoring…". When it finishes, it counts how many were restored and how many could not be restored. A full restore says "Everything Was Restored". A skip includes the reason under that row.
+
+Folders the run created are moved to the Trash afterward only if they are still the same folders and empty apart from `.DS_Store`. They are not deleted outright. A folder that still holds something else is left in place.
+
+Command-Z while a text field is active is ordinary text undo. Command-Shift-Z is text redo. It does not run the organize action again.
+
+## Warnings and banners
+
+Red notes block the item. Apply skips it. Orange notes do not block it. The words below are the ones on the preview row. A skipped result can add a second sentence. Where that sentence still says "Arbor", that is the text the engine shows.
+
+| Preview row | Blocks | What it means |
+|---|---|---|
+| "[name]" already exists there | Yes | The destination is already taken. Nothing is overwritten. The result can say the path already exists and "Arbor never overwrites." |
+| Would move a folder into itself | Yes | A folder cannot be moved into itself. |
+| Outside the folders SquaredAway Files can access | Yes | The destination is not in a folder you added. |
+| Protected system or home location | Yes | The path is one of the places listed under [Adding a folder](#adding-a-folder). |
+| iCloud item not downloaded | Yes | The file is still in iCloud. Download it in Finder first if you want the rule to move it. |
+| Item no longer exists | Yes | The item was gone when the plan was checked. |
+| Item changed since the preview; run the preview again | Yes | The file at that path is not the one that was previewed. |
+| This preview is no longer valid; run the preview again | Yes | The preview was not issued for this apply, was edited, was already used, or is too old. |
+| Case-only rename (done in two steps) | No | Only the letter case changes. The rename goes through a temporary name, because the disk may treat the two names as the same file. |
+| Different disk: copied, verified, then source trashed | No | The item is copied, the copy is checked, and then the original goes to the Trash. The original is not erased in place. A large copy can take a long time, and it can fail with the original still in place. |
+| Already in place | No | The action would not change the item. It is not counted on the Apply button. |
+
+Two items that would land on the same path are a conflict. The earlier one in the plan keeps the destination. The later one is blocked. The preview does not overwrite.
+
+### Out of date
+
+An open preview can grow an orange banner: "Out of date: [reason] Make a fresh preview before applying." Apply is off until you click Refresh Preview. The reasons the app sets are:
+
+- "The selected folder changed."
+- "Folder access changed." (a folder was removed from the sidebar)
+- "Files changed since this preview was made." (the app came back to the front and a new plan differed)
+- "This preview could not be re-checked."
+
+If Refresh Preview cannot rebuild it, the alert is "Could not refresh the preview" / "Close this preview and make a new one."
+
+### Saved folders
+
+At launch, a banner says "A saved folder could not be restored" or "N saved folders could not be restored", then one line per folder:
+
+- "It could not be found. Its disk may be disconnected, or the folder was moved or deleted." The folder stays in the saved list so a disconnected disk can come back. A bookmark that cannot be resolved uses this same sentence.
+- "It is now a protected place or no longer a folder, so it was removed from your folders."
+
+Dismiss hides the banner. It does not fix the folder. Add the folder again if you still want it.
+
+### Other alerts
+
+| Title | When |
+|---|---|
+| Could not read folder | The tree could not list a folder. |
+| Could not restore folders | The saved folder list could not be read at launch. |
+| Could not add [name] | The folder was refused or the bookmark could not be saved. More than 256 folders is refused. |
+| Could not remove folder | The sidebar entry could not be dropped. |
+| Could not save rules | Save failed. The message says why. |
+| Could not delete rule set | Delete failed. |
+| Could not import rule set | The file was refused. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md). |
+| Could not export rule set | Export failed, including when the chosen name already exists. |
+| Could not build the preview | Planning failed. The message names the rule when a rule itself is invalid. |
+| Invalid name | A typed rename contains `/` or `:`. |
+| Could not read the operation log | Undo could not read the log. |
+| Apply failed | The apply sheet's title when the run throws. The note is the error text. |
+| Undo failed | The undo sheet's title when undo throws. |
+
+## What this build does not do
+
+- It does not watch folders. Rules run when you click Preview, not when a file arrives.
+- It does not search subfolders, and it does not match on the words inside a file, on OCR, or on EXIF.
+- It has no duplicate finder and no disk-usage view.
+- It will not permanently delete, and it will not replace a file that is already at the destination.
+- Undo Last Run reaches the newest run only.
+- The local bundle is ad hoc. It is not notarized. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+
+Privacy, including the support folder, is in [PRIVACY.md](PRIVACY.md). The app keeps its own data under `~/Library/Application Support/SquaredAway Files/` (a sandboxed bundle uses the container path in that note). Inside it, `Journal` is the operation log, `roots.plist` is the saved folders, and `rulesets/` holds the rule sets. Those files are not your documents. The log does not store file contents.

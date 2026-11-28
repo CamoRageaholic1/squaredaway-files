@@ -1,0 +1,168 @@
+# Troubleshooting
+
+These are the messages the app shows, and what to do next. The steps match the code and the notes in [USER_GUIDE.md](USER_GUIDE.md) and [PERMISSIONS.md](PERMISSIONS.md). This is not a published release. Do not look for a download.
+
+## macOS will not open the app
+
+The bundle from `scripts/bundle.sh` is signed ad hoc (`codesign --sign -`) with the hardened runtime. That is not a Developer ID signature, and the app is not notarized.
+
+Apple's support page [Safely open apps on your Mac](https://support.apple.com/en-us/102445) (opened 2026-11-28, page date May 27, 2026) says macOS checks a Developer ID signature and, since Catalina, expects notarization. If Apple cannot check an app for malicious software, the alert on that page offers "Move to Trash" or "Done". If the developer cannot be verified and the app has not been notarized, the page says macOS cannot verify that the app is free of malware. If macOS decides the app was modified or damaged, it says the app cannot be opened. Which of those alerts this binary produces was not checked by downloading it through a browser.
+
+Do not treat a Gatekeeper bypass as a way to hand the app to someone else. Developer ID signing and notarization need a paid Apple Developer Program membership, and they are not done by the bundle script.
+
+Build and open the local bundle from the repository:
+
+```sh
+./scripts/build.sh
+./scripts/bundle.sh
+open ".build/local/SquaredAway Files.app"
+```
+
+`./scripts/build.sh` compiles for Apple silicon only (`arm64-apple-macosx14.0`). The system is macOS 14 or later. `swift build` (Xcode) produces `.build/debug/Arbor`, which is the bare executable, not the app bundle.
+
+## The window says "No Folder"
+
+You have not added a folder, or the one you had selected was removed. Click Add Folder…. The panel accepts folders only. Downloads is the example the empty state names.
+
+## "Could not add [name]"
+
+The message starts "Folder access could not be saved or restored:" and then a reason.
+
+- "is protected or too broad; choose a folder inside it" — you picked your home folder, `~/Library`, or a system location (`/`, `/System`, `/Library`, `/Applications`, `/usr`, `/bin`, `/private`). Pick a folder inside it.
+- "only folders on this Mac can be added" — the panel returned something that is not a file URL.
+- "more than 256 folders" — that is the stored limit.
+- "the system could not create a bookmark" — macOS did not issue a permit. Try the folder again. If macOS is blocking Desktop, Documents, Downloads, or iCloud Drive, allow SquaredAway Files under System Settings, Privacy & Security, Files and Folders. Full Disk Access is the wider grant, for when that is not enough. Quit and open the app again after changing it. Full Disk Access does not add folders by itself.
+
+## The tree is empty, or a folder will not list
+
+"Could not read folder" means the tree could not list that folder. Check that the disk is mounted and that macOS still allows SquaredAway Files to read it. Remove the sidebar entry and add the folder again.
+
+An iCloud file with a cloud badge is listed, then blocked if a plan would touch it. Download it in Finder first. The inspector line is "Not downloaded; never read by SquaredAway Files."
+
+## A saved folder did not come back
+
+The orange banner is "A saved folder could not be restored" or "N saved folders could not be restored."
+
+- "It could not be found. Its disk may be disconnected, or the folder was moved or deleted." Connect the disk, or add the folder from its new place. This same sentence is used when the saved bookmark cannot be resolved. The entry is kept so a missing disk can return.
+- "It is now a protected place or no longer a folder, so it was removed from your folders." It was dropped on purpose. Add a different folder if you still want one.
+
+Dismiss only hides the banner.
+
+"Could not restore folders" means the saved list itself could not be read. The message is the error text.
+
+## "Demo data" is showing, and Apply does not touch real files
+
+That label is the in-memory engine. It is compiled only into a debug build, and only when `ARBOR_MOCK=1`. Settings says real files are only read, never changed. A release build does not read `ARBOR_MOCK` or `ARBOR_SUPPORT_DIR`. Rebuild with `./scripts/bundle.sh` and open `SquaredAway Files.app` if you meant to organize real folders.
+
+`ARBOR_SUPPORT_DIR`, in a debug build that is not on the mock, points the log and the rule store at another folder. A release build always uses `~/Library/Application Support/SquaredAway Files/`.
+
+## The editor will not save
+
+The line is "Fix the highlighted problems to save." Save stays off until the rule set has a name and every rule is valid. The messages on a rule are:
+
+- "Give the rule a name."
+- "Add at least one condition."
+- "Enter at least one extension."
+- "Enter some text to match."
+- "Enter a tag name."
+- "Enter a regular expression." or "Invalid regular expression."
+- "Size cannot be negative."
+- "Days cannot be negative." or "Use whole days."
+- "Enter a destination folder." or "Enter a name template."
+- "A name cannot contain "/"." on a rename template.
+- "Unknown token {…}."
+
+KB, MB, and GB in the size fields are multiples of 1,000, not 1,024.
+
+A rule with no condition is refused. Add one before Save.
+
+## Preview will not open
+
+- "No rule set" / "Create a rule set first."
+- "No folder" / "Add or select a folder first."
+- "Could not build the preview" — the message quotes the rule name when a saved rule is invalid, or it says another apply or undo is still running.
+
+The toolbar Preview button is off while the app is busy, or when no folder or no rule set is selected.
+
+## The preview does not mention files I can see
+
+Rules match only the direct children of the folder in the sidebar. The sheet says subfolders are not searched. Open the subfolder as its own sidebar folder if you want rules there.
+
+A package is one item. Files inside it are not listed for rules.
+
+Name patterns and "name contains" ignore case. The regex condition does not promise that. Anchor a regex with `^` and `$` when you need the whole name.
+
+## Apply is disabled
+
+- The banner starts "Out of date". Click Refresh Preview. If that fails, the alert says "Close this preview and make a new one."
+- The count on the button is zero. Every row is blocked, already in place, or the sheet says "Nothing to Change".
+- Another request is in flight. Wait, or quit and let "Finishing the current change before quitting…" clear.
+
+## A row says Skipped, or the result says Failed
+
+Read the note on the row. Red notes are skipped on purpose:
+
+- The destination already exists. Rename or move the other item, or change the rule. SquaredAway Files will not overwrite. The result line can say "Arbor never overwrites."
+- "Would move a folder into itself."
+- "Outside the folders SquaredAway Files can access." Add that folder first, or point the rule inside a folder you already added.
+- "Protected system or home location."
+- "iCloud item not downloaded." Download it in Finder.
+- "Item no longer exists."
+- "Item changed since the preview; run the preview again."
+- "This preview is no longer valid; run the preview again." Close the sheet and preview again. A preview works once.
+
+Orange notes still run:
+
+- "Case-only rename (done in two steps)." Let it run. It uses a temporary name.
+- "Different disk: copied, verified, then source trashed." Wait for the copy. If it fails, the original should still be where it started. This path was not retested on a second disk for this note.
+- "Already in place." Nothing will change. It is not counted on Apply.
+
+"Needs recovery" means the app stopped because it could not prove some items. Check those items in Finder before you preview again. The run stays in the log. Undo offers only the changes it can prove.
+
+"Cancelled" means you stopped the run or quit during it. Changes that finished stay. Undo Last Run reverses those.
+
+Removing a folder from the sidebar during a run makes the next step read the folders you still have. A step whose folder was removed is not supposed to run. This note describes that check. It is not a new test result.
+
+## Undo did nothing, or skipped items
+
+"Nothing to undo" / "There is no applied run to reverse." The newest run is already undone, or it has no completed change. Undo Last Run does not walk back to an older run. If the result sheet is still open, Undo This Run… reverses that sheet's run.
+
+"Undo failed" shows the error under the title. "Could not read the operation log" means the log could not be opened. One reason the engine gives is that the log was written by a newer version. That sentence says "Arbor". Use the version that wrote it. Do not delete the log to force a retry if you still want the run reversed.
+
+On the finished sheet, "could not be restored" lists each skip and its reason. A taken original place says the path "already exists; Arbor never overwrites." Other reasons include "It is no longer at [path].", "The item at [path] is not the one Arbor moved there; it was left alone.", "It is no longer in the Trash.", and "The tag was there before the run (or the record cannot show it was not), so it stays." Those sentences say "Arbor" where the engine wrote them.
+
+A step that could not be restored is left as a completed change, so Undo Last Run can offer that same run again and try the remaining steps. Steps that did restore are not repeated. When every completed step has been restored, the run is marked undone, and the next Undo Last Run says "Nothing to undo" if that run is still the newest.
+
+## Import, export, and hand-written JSON
+
+"Could not import rule set" shows the error text. A file this version does not know says "This rule set uses format version N, which this version of Arbor cannot read." The word "Arbor" is in that sentence. Other refusals start "The rule set was refused:" and then a reason:
+
+- "the file has no format version, so it cannot be trusted as a rule set; export it again from a current version of the app." [RULES.md](RULES.md) still shows a file with no version field. The app refuses that file. Export from the editor instead.
+- "it is not a rule set file", "the rule set inside the file is malformed", "the JSON is nested more than 32 levels deep", or "the file is larger than 1024 KB".
+- "it is not a plain file" or "it could not be read".
+
+Import keeps your existing sets. The imported set gets new ids.
+
+"Could not export rule set": "a file named [name] is already there; choose a new name." Pick a name that is not in use. The save panel's own replace prompt still ends in that error.
+
+"Could not save rules" and "Could not delete rule set" use the same style of reason. A rule set name longer than 255 bytes, more than 1,000 rules, or two rules with the same id are refused at save.
+
+## Rename from the keyboard
+
+Return or Enter starts an in-place rename. Escape cancels it. The new name is not written until the preview's Apply. "Invalid name" / "A name cannot contain "/" or ":"." appears before a preview if the typed name has those characters.
+
+Command-Delete while a text field is active deletes back to the start of the line. It moves the selected item to the Trash only when you are not typing.
+
+## Drag does nothing
+
+Drag works inside this tree, onto a folder. A drop on the item itself, on the folder that already contains it, or into its own descendant is refused with no alert. A drop the app accepts opens a Move preview. Nothing moves until Apply.
+
+## The app is slow on a large folder
+
+Folder sizes are filled in as folders appear when "Compute folder sizes as folders appear" is on. Turn that off in Settings if you do not need the counts. A move to another disk copies the whole item. The preview warns you before that starts.
+
+## You removed the support folder and want the files back
+
+Undo is what puts items back, and it needs the log. If `~/Library/Application Support/SquaredAway Files/` is already gone, the app cannot undo from it. Files that were moved are at the destination the preview showed, or in the Trash if the action was Move to Trash or a cross-disk move that finished. Putting the support folder in the Trash does not put your documents in the Trash.
+
+Quit SquaredAway Files before deleting that folder.
