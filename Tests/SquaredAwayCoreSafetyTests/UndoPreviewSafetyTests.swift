@@ -260,6 +260,50 @@ struct UndoPreviewSafetyTests {
         await e.roots.stopAccessingAll()
     }
 
+    /// The other side of AS-025's fix (chief, 07:45): a step may count on an earlier reversal only if
+    /// that reversal is itself expected to happen. Here the reversal it depends on is blocked, so the
+    /// dependent step must stay blocked too. A preview that carried the change forward anyway would
+    /// promise more than undo does.
+    @Test func aStepThatDependsOnABlockedReversalStaysBlocked() async throws {
+        let f = try SafetyFixture(); let e = try await f.live()
+        let a = try f.file("a.txt", "A")
+        let b = f.root.appendingPathComponent("b.txt")
+        let plan = try await e.planner.plan(manual: [.addTag(url: a, tag: "Preview"), .rename(from: a, to: b)], roots: [f.root])
+        let run = try await e.applier.apply(plan, progress: { _ in })
+        try #require(run.entries.filter { $0.outcome == .done }.count == 2)
+        _ = try f.file("a.txt", "someone else's file")   // the rename can no longer be reversed
+        let (preview, report) = try await previewThenUndo(f, e, run)
+        #expect(preview.blocked.count == 2, "blocked: \(preview.blocked.values.sorted())")
+        #expect(report.restored == 0)
+        #expect(try f.content(a) == "someone else's file" && f.content(b) == "A")
+        await e.roots.stopAccessingAll()
+    }
+
+    @Test func aStepInsideAFolderWhoseRenameCannotBeReversedStaysBlocked() async throws {
+        let f = try SafetyFixture(); let e = try await f.live()
+        let docs = f.root.appendingPathComponent("Docs")
+        try f.fm.createDirectory(at: docs, withIntermediateDirectories: false)
+        try Data("N".utf8).write(to: docs.appendingPathComponent("note.txt"))
+        try await e.roots.addRoot(docs)
+        let rules = RuleSet(name: "Nested", rules: [
+            Rule(name: "Tag notes", conditions: [.extensionIn(["txt"])], action: .addTag("Preview")),
+            Rule(name: "Rename the folder", conditions: [.nameContains("Docs")], action: .rename(template: "{name}-renamed")),
+        ])
+        let plan = try await e.planner.plan(ruleSet: rules, roots: [docs, f.root])
+        let run = try await e.applier.apply(plan, progress: { _ in })
+        try #require(run.entries.filter { $0.outcome == .done }.count == 2)
+        // The user makes a new "Docs" with its own note.txt: the folder cannot go back, and the file
+        // now at Docs/note.txt is not the one that was tagged.
+        try f.fm.createDirectory(at: docs, withIntermediateDirectories: false)
+        try Data("another note".utf8).write(to: docs.appendingPathComponent("note.txt"))
+        let (preview, report) = try await previewThenUndo(f, e, run)
+        #expect(preview.blocked.count == 2, "blocked: \(preview.blocked.values.sorted())")
+        #expect(report.restored == 0)
+        #expect(try f.content(docs.appendingPathComponent("note.txt")) == "another note")
+        #expect(try f.content(f.root.appendingPathComponent("Docs-renamed/note.txt")) == "N")
+        await e.roots.stopAccessingAll()
+    }
+
     @Test func stepsThatWereSkippedAtApplyAreNotInThePreview() async throws {
         let f = try SafetyFixture(); let e = try await f.live()
         let a = try f.file("a.txt", "A"); let b = try f.file("b.txt", "B")
