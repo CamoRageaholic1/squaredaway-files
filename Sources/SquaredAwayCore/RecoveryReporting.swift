@@ -23,8 +23,10 @@ extension OperationUndoer {
             case .original:
                 try await log.finish(entry.id, .skipped, message: "Checked again: it is still where it was; this step did not happen.")
             case .destination(let path), .temporary(let path), .trash(let path):
-                try await log.finish(entry.id, .done, toPath: path, message: "Checked again: found at \(path).",
-                                     result: FileSnapshot.of(Paths.standardized(path)))
+                // R11: re-proved right before it is recorded: the snapshot written is of the original itself.
+                guard let original = entry.original, let snapshot = FileSnapshot.of(Paths.standardized(path)),
+                      snapshot.device == original.device, snapshot.fileID == original.inode else { continue }
+                try await log.finish(entry.id, .done, toPath: path, message: "Checked again: found at \(path).", result: snapshot)
             case .notFound:
                 continue
             }

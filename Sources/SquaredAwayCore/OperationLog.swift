@@ -344,13 +344,23 @@ actor OperationLog {
     /// AS-026: a look creates and repairs nothing. With no connection open yet, a journal that does not exist
     /// means there is no such run (no folder or file is made), and a damaged one is reported, not set aside
     /// (undo and apply do that, under the lease).
+    /// With no connection open yet, the existing file is opened READ-ONLY (AS-026 follow-up): no permission fix,
+    /// no journal mode, no schema change or upgrade; an older schema is read as it is.
     func peekRun(id: UUID) throws -> Run? {
-        if db == nil {
-            let path = Paths.join(Paths.canonicalFolder(folder.path), "operations.sqlite")
-            guard FileIdentity.exists(path) else { return nil }
-            _ = try database(setAsideDamaged: false)
+        if let db { return try loadRun(id: id, in: db) }
+        let path = Paths.join(Paths.canonicalFolder(folder.path), "operations.sqlite")
+        guard FileIdentity.exists(path) else { return nil }
+        do {
+            let look = try SQLiteDatabase(path: path, readOnly: true)
+            let version = Int(try look.rows("PRAGMA user_version").first?.first?.int ?? 0)   // squaredaway:sql-literal-ok
+            guard version <= Self.schemaVersion else {
+                throw SquaredAwayError.operationLog(reason: "the operation log was written by a newer version of the app (schema \(version))")
+            }
+            guard version > 0 else { return nil }
+            return try loadRun(id: id, in: look, schema: version)
+        } catch let e as SQLiteDatabase.Failure {
+            throw SquaredAwayError.operationLog(reason: e.isDamaged ? "the operation log cannot be read (it was left as it is)" : e.message)
         }
-        return try loadRun(id: id)
     }
 
     func recentRuns(limit: Int) throws -> [Run] {
@@ -360,12 +370,17 @@ actor OperationLog {
     }
 
     private func loadRun(id: UUID) throws -> Run? {
-        let db = try database()
+        try loadRun(id: id, in: try database())
+    }
+
+    /// `schema`: the journal's version; columns a step gained in a later schema read as empty.
+    private func loadRun(id: UUID, in db: SQLiteDatabase, schema: Int = schemaVersion) throws -> Run? {
+        let tempInode = schema >= 2 ? "temp_inode" : "NULL", tempDevice = schema >= 3 ? "temp_device" : "NULL"
         guard let row = try db.rows("SELECT date, rule_set_name, state, completion, is_undone FROM runs WHERE id=?",
                                     [.text(id.uuidString)]).first else { return nil }
         let entries = try db.rows("""
             SELECT id, position, kind, from_path, to_path, tag, state, message, device, inode, result_identity,
-                   temp_path, copy_inode, source_trash_path, cross_volume, tag_was_present, temp_inode, temp_device
+                   temp_path, copy_inode, source_trash_path, cross_volume, tag_was_present, \(tempInode), \(tempDevice)
             FROM entries WHERE run_id=? ORDER BY position
             """, [.text(id.uuidString)]).map { r -> Entry in
             // An unreadable record must never look like something undo may act on.
