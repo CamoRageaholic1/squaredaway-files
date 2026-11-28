@@ -11,12 +11,18 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet.** Nothing is open in this review as of 09:45, but an hour ago that sentence would
-have been wrong while I believed it: a High (SEC-053: recovery sent whatever the journal named as its temporary copy
+**Would I ship today? Not yet.** As of 11:15 one finding is open in this review, a Low (SEC-054: a folder move
+killed during its copy leaves a hidden copy folder for good; the original is intact). Nothing above Low is open
+here. Since 09:45 the kind of bug behind SEC-052 and SEC-053 (a fact is checked, the world changes, the action
+relies on the old fact) was closed by construction: one place, `UserFiles`, makes every change to a user's file
+(`e90f3e5`, completed in `5f75484`), and the acceptance read of `5f75484` by a second reader calls the class closed.
+That verdict is theirs; mine is the fence that keeps it closed and the runs (see Checked and found clean): 139
+tests in 31 suites pass on `5f75484`. Open beside this review and not mine: one Low from that read (a file
+stranded under a temporary name is recorded where it is, but Check Again cannot settle it), with the engine lead.
+Keep the lesson of the morning: a High (SEC-053: recovery sent whatever the journal named as its temporary copy
 to the Trash, so a forged journal entry got a never-added folder trashed at the next launch, with no click) and a
 Medium (SEC-052) were found after three full greens of the release gate, the Medium by a second reader. Both are
-fixed and retested. The safety audit still has findings open from that second read (`docs/SAFETY_AUDIT.md`), and
-the second reader's source-side sweep is not finished. Read "nothing open" as "nothing found yet", not as clean. Before that, every engine
+fixed and retested. Read "nothing above Low open" as "nothing found yet", not as clean. Before that, every engine
 finding in this review was fixed and retested, the last of them (SEC-048, Medium, found and fixed after 02:00)
 against engine `694889c`, where the whole suite passed again: 116 tests in 25 suites. In Phase D, on the renamed tree with
 the engine of 07:05 (`b216644`: the SEC-049 fix, the release pools and the one-transaction cancel), it is 126 tests
@@ -51,6 +57,7 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
+| SEC-054 | A cross-volume move of a FOLDER killed during the copy leaves its hidden copy folder (up to the full size of the folder) in the destination for good: recovery cannot prove what is inside is its own, leaves it, and no later launch looks again. The original is intact and the step names the place | Low | opus | **open**, found 11:05 at `5f75484` (4 of 4 kills: 44 to 96 MB left; `killMidFolderCopyKeepsTheOriginalAndTheStepNamesWhatIsLeft`, known issue) |
 | SEC-053 | Recovery sends whatever exists at the journal's `temp_path` to the Trash, with no identity, containment or name check: a forged interrupted entry gets a never-added file or folder trashed when the journal is next read (at launch) | **High** | opus | **fixed** 38bda54, retested 09:45 (the forged entry gets nothing trashed, outside or inside the added folders; found 09:24 in the journal-side sweep, and independently by astra as R5) |
 | SEC-052 | Undo's cross-volume cleanup sends the "verified copy" to the Trash without asking whether it is inside the added folders: a forged journal entry gets a never-added file trashed (the tampered-journal side of AS-028) | Medium | opus | **fixed** a07ce18, retested 09:30 (preview promises 0, undo restores 0 and says why, the never-added file stays) |
 | SEC-051 | The undo preview promises a step that undo then skips when the item is locked or a folder is read-only (the shared check does not look at whether a place may be changed) | Low | opus | **fixed** 64e523c + d6c82aa, retested 08:25 (all 5 cases blocked in the preview; fuzzer with locks and read-only folders: about 900 runs, 0 over-promises; read-only but movable things still put back) |
@@ -87,6 +94,56 @@ owner's trial would be well spent.
 | C-001 | Debug driver / mock env switches in release | (High) | sonnet | **verified fixed** 9134303 |
 
 ## Open findings
+
+### SEC-054 A killed folder copy leaves its hidden copy folder for good — Low (OPEN, found 11:05 at `5f75484`)
+**What.** A FOLDER being moved to another volume is copied into the engine's own hidden folder,
+`.squaredaway-partial-<run>-<step>`, in the destination folder. If the app dies during the copy, the flush or the
+compare (force quit, crash, power), that hidden folder stays, holding the part or the whole of the copy. At the
+next launch recovery settles the step correctly ("skipped: Interrupted while copying; the original was not moved"),
+asks the choke point to send the copy folder to the Trash under the rule "only if it holds nothing", is refused
+because the copied tree is inside, and leaves it. Nothing removes it later: the step is settled, so no later launch
+looks again, and undoing a skipped step does nothing.
+
+**Why folders and not files.** Since `5f75484` a regular file is copied into an empty file that the choke point
+makes first and whose inode is journaled before any byte is written, so recovery can prove a half-written file is
+the engine's own and send it and its folder to the Trash (`Recovery.swift:102`, `.atMost`). A folder or a link is
+copied whole and journaled only once verified, so until then the journal holds no identity for what is inside and
+the rule is "nothing" (`.nothingBut([])`). The same holds for a copy that fails without a kill (disk full).
+
+**Shown** on committed sources at `5f75484`, jailed, on test-owned disk images
+(`killMidFolderCopyKeepsTheOriginalAndTheStepNamesWhatIsLeft`): a folder of 12 files, 96 MB, with one inner folder,
+moved to a second volume by a child process that is killed at a random moment in the first 70% of the move (the
+whole move takes 0.36 s). Four kills, four leftovers: once 6 of the 12 files (44 MB), three times all 12 (96 MB:
+the kill fell in the flush or the compare, after the last byte). Each time the original was intact at its place,
+nothing carried the final name, nothing went to any Trash, and the step said: "Interrupted while copying; the
+original was not moved. Something is left at <full path of the copy folder>; it was not removed (<that path> holds
+something this step did not put there, so it was left where it is.)". After Undo and one more launch the folder was
+still there, every time.
+
+**What is right, and required by the test:** the original is intact, no partial copy carries the final name,
+nothing is sent to the Trash without proof, and the step's message names the leftover by its full path.
+
+**What is wrong.** (1) The leftover is hidden (its name starts with a dot, so Finder does not show it), as large
+as the folder being moved, and stays until the user finds it and removes it by hand. Trying the same move again
+makes a new copy folder beside it, so on a nearly full disk the second try can fail for want of the space the first
+one still holds. (2) The reason is not true as written: the folder holds exactly what this step put there; the
+engine cannot prove it, which is a different sentence.
+
+**Changed by.** At `1850f30` recovery sent its own proven copy folder to the Trash whatever it held (the SEC-053
+fix). `5f75484` narrowed that on purpose (F2, AS-030: a folder holding something the engine cannot prove is left
+alone), which is the safe side; this is the cost for folders. For a regular file nothing changed: the file kill
+test still requires no hidden leftover and finds none.
+
+**Severity: Low.** Nothing is lost and nothing is acted on without proof. The cost is disk space, a hidden folder
+and one misleading sentence. It is not part of the "acts on a path" class and does not reopen it.
+
+**Fix direction (the engine lead's choice).** Give recovery the same proof it has for a file: make the top of the
+copy through the choke point first and journal its identity before anything is copied into it, so a partial tree is
+provably the engine's own and can go to the Trash with its folder. Say "this app cannot prove it is its own
+unfinished copy" where that is the reason. Second best: keep leaving it, and show the leftover and its size where
+the user will see it. **Check:** the test above. Its last expectation (nothing hidden is left) is recorded as a
+known issue, marked intermittent because a kill can also land before the copy folder exists; remove the wrapper
+when it is fixed.
 
 ### SEC-053 Recovery trashes whatever the journal calls its temporary copy — High (FIXED 38bda54, retested)
 **Fix and retest (09:45 local, engine `38bda54`).** Recovery now removes a leftover only when all of this holds:
@@ -580,6 +637,44 @@ All retests ran inside the write jail against committed code (commit in the Stat
   without a trap, 5,000 tags and a 1 MB xattr do not slow the scan.
 - **Concurrency**: two applies of one plan, two engines on one support directory, a second instance refused as busy,
   cancel mid-run returns the partial run and the log matches the disk.
+- **One place changes a user's file, and a fence keeps it that way (`e90f3e5`, completed in `5f75484`).** Since the
+  chief's decision of 09:55 every change to a user's file (Trash, rename, publish, the two-step case-only rename,
+  creating a folder or a file, and the cross-volume copy) is made in `Sources/SquaredAwayCore/UserFiles.swift`,
+  which reads the added folders inside the action and proves place, containment and identity as its last step
+  before the system call. Whether that closes the class is a source judgement, and it is not mine: astra's read of
+  `e90f3e5` said NOT closed and named the cases, the second reader bounded them at five (F1 to F5), and the
+  acceptance read of `5f75484` (10:53) says closed. My part is that it stays closed. Four source tripwires, run with
+  every pass of the suite, each first shown to catch sample breaches and to pass sample legitimate lines:
+  - `userFilesAreChangedOnlyInTheChokePoint`: the raw calls (trashItem, the rename family, mkdir, createDirectory,
+    the attribute writes, copyfile, fcopyfile) appear only in `UserFiles.swift` or on reviewed lines: six lines of
+    the four primitives in `FileOps.swift`, two in `TagStore.swift`, and seven for the app's own files. Those four
+    primitives are called only from `UserFiles.swift`. copyItem, clonefile, link, symlink and createFile appear
+    nowhere. The copy's flags (`COPYFILE_EXCL | COPYFILE_NOFOLLOW`) and the exclusive, no-follow creation of the
+    file a copy is written into are pinned as text, which until now was "checked by review" (SR-C5).
+    On `5f75484`: "calls outside it: 0".
+  - `filesAreOpenedForWritingOnlyOnReviewedLines`: outside the choke point a file is opened with a write flag on
+    five reviewed lines only (the copy's target, the run lock, the journal file twice, a support-store temporary),
+    each with a fixed set of write flags, so a later `O_TRUNC` or `O_CREAT` there fails; no FileHandle for writing,
+    no `Data.write(to:)`, no fopen, no mkstemp anywhere in the engine. On `5f75484`: 0.
+  - `ownFileHelpersAndPermissionChangesStayInTheSupportStores`: the support stores' helpers replace or delete at
+    whatever path they are handed, so only the stores may call them; permissions and file flags are changed on four
+    reviewed lines, all on the app's own files. On `5f75484`: 0.
+  - `engineHasNoDeletionOrTruncation` now also refuses `COPYFILE_MOVE`, `COPYFILE_UNLINK` and `O_TRUNC`.
+  Limits, stated plainly: these are scans of source text by name. They do not see a call made through a function
+  value or a system call I did not list, they read the working tree (so they see uncommitted edits, while the
+  engine under test in my runs is built from a commit), and a reviewed line that changes fails the test on
+  purpose until someone looks at it again. One thing I had written wrongly in the first version of the fence: the
+  support-store writers are not only for the app's support folder. `PrivateFiles.writeNew` also writes the one
+  rule-set export, at the place the user names in a save panel, created new and never replacing
+  (`RuleSetStore.swift:147`).
+- **The choke-point engine under the suite and both sanitizers.** `1850f30` (10:45, committed sources, jailed):
+  138 tests in 31 suites pass, no known issue; ThreadSanitizer 138, no reports; AddressSanitizer 138, no reports.
+  `4af37b7` (09:55): ThreadSanitizer 138, no reports; AddressSanitizer no reports, 137 of 138, the one failure my
+  own tripwire reading a declaration as a call (fixed `b00e67a`). `5f75484` (11:10): plain build, 139 tests in 31
+  suites pass, 1 known issue (SEC-054).
+- **A folder killed while being copied to another volume (`5f75484`).** Eight kills over two runs: the original
+  intact at its place every time, nothing under the final name, nothing in any Trash, and the leftover named in the
+  step's message. What is not clean is the leftover itself: SEC-054.
 - **Sanitizers on the final engine of the night (`d6c82aa`, 08:30 local, whole suite, jailed):** ThreadSanitizer
   134 tests in 31 suites, all pass, no reports; AddressSanitizer 134 tests, all pass, no reports. The same two runs
   were also clean on `bfe4f63` (131 tests) and `de02c94` (133 tests), the commits that reworked undo for the preview.

@@ -19,8 +19,9 @@ struct CrossVolumeChildEntryPoints {
         let f = SecFixture(existingBase: Env.childArg)
         let dest = URL(fileURLWithPath: try #require(Env.string("SQUAREDAWAY_SEC_DEST")), isDirectory: true)
         let e = try await f.relaunch()
-        let source = f.root.appendingPathComponent("big.bin")
-        let plan = try await e.planner.plan(manual: [.move(from: source, to: dest.appendingPathComponent("big.bin"))],
+        let item = Env.string("SQUAREDAWAY_SEC_ITEM") ?? "big.bin"      // a file by default; the folder test names a folder
+        let source = f.root.appendingPathComponent(item)
+        let plan = try await e.planner.plan(manual: [.move(from: source, to: dest.appendingPathComponent(item))],
                                             roots: [f.root, dest])
         childMark("apply-start")
         _ = try await e.applier.apply(plan, progress: { _ in })
@@ -90,5 +91,109 @@ struct CrossVolumeKillTests {
             await fresh.roots.stopAccessingAll()
         }
         print("note: cross-volume kill outcomes: \(outcomes.sorted { $0.key < $1.key }.map { "\($0.value)x \($0.key)" }.joined(separator: "; "))")
+    }
+
+    // The same kill, on a FOLDER (fable-review's remark (c) on 5f75484; chief 10:53). A regular file is copied into an
+    // empty file whose inode is journaled before any byte is written, so recovery can prove a half-written copy is the
+    // engine's own and sends it to the Trash with its folder (the test above). A folder is copied whole and journaled
+    // only once verified. Killed during the copy, the flush or the compare, it leaves the engine's copy folder holding a
+    // tree the journal has no record of, and recovery leaves that alone: it cannot prove whose it is.
+    // Required here: the original intact, no partial under the final name, and whatever is left NAMED in the step's
+    // message. That it is left at all is SEC-054 (Low), a known issue; this test prints what is left each time.
+    // Knobs: SQUAREDAWAY_SEC_XKILL_FOLDER_ITERATIONS (default 4), SQUAREDAWAY_SEC_XKILL_FOLDER_FILE_MB (default 8, twelve files).
+    @Test(.timeLimit(.minutes(20)))
+    func killMidFolderCopyKeepsTheOriginalAndTheStepNamesWhatIsLeft() async throws {
+        let iterations = Env.int("SQUAREDAWAY_SEC_XKILL_FOLDER_ITERATIONS", 4)
+        let fileBytes = Env.int("SQUAREDAWAY_SEC_XKILL_FOLDER_FILE_MB", 8) << 20
+        func build(_ folder: URL) throws {
+            try FileManager.default.createDirectory(at: folder.appendingPathComponent("inner"), withIntermediateDirectories: true)
+            for i in 0..<12 {
+                let home = i % 3 == 0 ? folder.appendingPathComponent("inner") : folder
+                try Data(repeating: UInt8(0x30 + i), count: fileBytes).write(to: home.appendingPathComponent(String(format: "f%02d.bin", i)))
+            }
+        }
+        /// Same names, same kinds, same bytes (times and modes are not the point here).
+        func sameTree(_ a: [String: SecEntry], _ b: [String: SecEntry]?) -> Bool {
+            guard let b, a.count == b.count else { return false }
+            return a.allSatisfy { name, entry in b[name].map { $0.type == entry.type && $0.bytes == entry.bytes } ?? false }
+        }
+        var duration = 1.0
+        var outcomes: [String: Int] = [:]
+        var leftBehind = 0
+
+        for i in -1..<iterations {
+            let (f, _, dest, e) = try await twoVolumeFixture("xkillf", megabytes: 400)
+            await e.roots.stopAccessingAll()                       // the child is the only writer
+            let source = f.root.appendingPathComponent("album"), target = dest.appendingPathComponent("album")
+            try build(source)
+            let before = try f.snapshot(source)
+            let env = ["SQUAREDAWAY_SEC_DEST": dest.path, "SQUAREDAWAY_SEC_ITEM": "album"]
+            func intact(_ url: URL) -> Bool { f.exists(url) && sameTree(before, try? f.snapshot(url)) }
+
+            if i < 0 {   // calibration: an uninterrupted move, to learn how long the window is
+                let full = try Child.run("childCrossVolumeMove", arg: f.base.path, timeout: 300, marker: "apply-start", env: env)
+                #expect(full.cleanExit, "uninterrupted cross-volume move of a folder failed in the child: \(full)")
+                #expect(intact(target), "uninterrupted move did not produce a complete copy of the folder")
+                duration = max(full.elapsedAfterMarker, 0.05)
+                print("note: uninterrupted cross-volume move of a folder (12 files, \(12 * fileBytes >> 20) MB) took \(String(format: "%.2f", duration))s")
+                continue
+            }
+
+            // The first 70% of the window: the copy, the flush and the compare, before the copy is journaled.
+            let delay = Double.random(in: 0...(duration * 0.7))
+            let label = "folder kill \(i) at +\(String(format: "%.3f", delay))s"
+            let outcome = try Child.run("childCrossVolumeMove", arg: f.base.path, timeout: 300, marker: "apply-start",
+                                        killAfter: delay, env: env)
+            #expect(!outcome.timedOut, "\(label): child hung")
+
+            let sourceIntact = intact(source)
+            let destination = f.exists(target) ? (intact(target) ? "complete" : "PARTIAL") : "absent"
+            #expect(destination != "PARTIAL", "\(label): a partial copy carries the final name")
+            #expect(sourceIntact || destination == "complete", "\(label): the original is gone and there is no complete copy")
+
+            let fresh = try await f.relaunch()
+            let run = try await fresh.undoer.lastRun()             // the launch that settles the interrupted step
+            let entry = run?.entries.first
+            if !sourceIntact || destination == "complete" {
+                #expect(run != nil, "\(label): the disk changed but the log has no run (intent not written first)")
+            }
+            if !sourceIntact, let entry {
+                let trashed = try #require(entry.sourceTrashPath, "\(label): the original left its place and the log does not say where it is (\(entry.outcome), \(entry.message ?? ""))")
+                #expect(TrashVolume.owns(trashed), "\(label): the original went to a Trash the test does not own: \(trashed)")
+                #expect(intact(URL(fileURLWithPath: trashed)), "\(label): the original in the Trash is not intact")
+            }
+
+            // What the settled step left in the destination folder, and what it says about it.
+            let hidden = ((try? f.fm.contentsOfDirectory(atPath: dest.path)) ?? [])
+                .filter { $0.utf8.first == UInt8(ascii: ".") && $0 != ".DS_Store" }
+            let message = entry?.message ?? ""
+            for name in hidden {
+                let inside = (try? f.snapshot(dest.appendingPathComponent(name))) ?? [:]
+                let fileCount = inside.values.filter { $0.type == "file" }.count
+                let byteCount = inside.values.reduce(0) { $0 + ($1.bytes?.count ?? 0) }
+                print("note: \(label): LEFT \(name) holding \(fileCount) of 12 files, \(byteCount >> 20) MB; step \(entry.map { "\($0.outcome)" } ?? "none") says: \(message)")
+                #expect(name.hasPrefix(".squaredaway-partial-"), "\(label): a hidden leftover that is not the engine's copy folder: \(name)")
+                #expect(message.contains(name), "\(label): \(name) is left in \(dest.path) and the step's message does not name it: \(message)")
+            }
+            if !hidden.isEmpty { leftBehind += 1 }
+            outcomes["source \(sourceIntact ? "in place" : "moved"), destination \(destination), \(hidden.isEmpty ? "nothing hidden left" : "copy folder LEFT")", default: 0] += 1
+            withKnownIssue("SEC-054 (Low): a killed FOLDER copy leaves its hidden copy folder, and nothing removes it later", isIntermittent: true) {
+                #expect(hidden.isEmpty, "\(label): the interrupted copy left hidden partial files in the destination: \(hidden)")
+            }
+
+            if let run {
+                _ = try await fresh.undoer.undo(run)
+                #expect(intact(source), "\(label): after undo the original is not back at its place (run \(run.completion), entry \(entry.map { "\($0.outcome) \($0.message ?? "")" } ?? "none"))")
+            }
+            await fresh.roots.stopAccessingAll()
+            if !hidden.isEmpty {   // does a later launch come back for it?
+                let again = try await f.relaunch()
+                _ = try await again.undoer.lastRun()
+                let still = hidden.filter { f.exists(dest.appendingPathComponent($0)) }
+                print("note: \(label): after undo and one more launch, still there: \(still.isEmpty ? "nothing" : still.joined(separator: ", "))")
+                await again.roots.stopAccessingAll()
+            }
+        }
+        print("note: folder kill outcomes: \(outcomes.sorted { $0.key < $1.key }.map { "\($0.value)x \($0.key)" }.joined(separator: "; ")); copy folder left in \(leftBehind) of \(iterations)")
     }
 }
