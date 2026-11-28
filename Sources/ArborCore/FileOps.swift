@@ -229,10 +229,28 @@ struct Mover {
     /// Current grants, read again after every journal write (the write can block while a folder is removed).
     var currentGrants: (@Sendable () async -> [URL])?
 
-    /// `expected` is the identity the caller verified; `checkSource` is false only for undo, whose
+    /// Where a move may take its source from. Every move checks it (SEC-048: undo once did not, so a
+    /// forged journal entry could pull an outside file into a root).
+    enum SourceRule: Sendable {
+        /// Inside a granted root and not protected: apply, and undo of a move or rename.
+        case granted
+        /// Directly inside the Trash folder of the item's own volume: undo putting a trashed item back.
+        case trash
+    }
+
+    /// `expected` is the identity the caller verified; `source` says where the source may be (undo's
     /// source may sit in the Trash and is vouched for by its recorded identity instead.
+    /// The item sits at the top level of the Trash folder of its own volume (canonical, byte-wise).
+    static func isDirectlyInTrash(_ canonicalPath: String) -> Bool {
+        guard let trash = try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask,
+                                                       appropriateFor: URL(fileURLWithPath: canonicalPath), create: false)
+        else { return false }
+        return Paths.sameKey(Paths.parent(canonicalPath), Paths.canonicalFolder(trash.path))
+    }
+
     @discardableResult
-    func move(from: String, to: String, expected: FileIdentity, checkSource: Bool) async throws -> String? {
+    func move(from: String, to: String, expected: FileIdentity, source rule: SourceRule) async throws -> String? {
+        let checkSource = rule == .granted
         let from = Paths.standardized(from), to = Paths.standardized(to)
         let srcName = Paths.lastComponent(from)
         // Undo may restore out of the Trash, which can be renamed out of but not opened.
@@ -244,8 +262,15 @@ struct Mover {
         guard let current = found, current.isSameItem(expected) else {
             throw FileOps.Failure("The item at \(from) is not the one that was expected; it was left alone.")
         }
-        if checkSource, !gate.isGranted(canonical: srcReal) || ProtectedPaths.isProtectedItem(srcReal) {
-            throw FileOps.Failure("\(from) is outside the added folders or protected.")
+        switch rule {
+        case .granted:
+            guard gate.isGranted(canonical: srcReal), !ProtectedPaths.isProtectedItem(srcReal) else {
+                throw FileOps.Failure("\(from) is outside the added folders or protected; it was left alone.")
+            }
+        case .trash:
+            guard Mover.isDirectlyInTrash(srcReal) else {
+                throw FileOps.Failure("\(from) is not in the Trash; it was left alone.")
+            }
         }
         /// Re-checked after every journal write, right before the syscall it guards: the journal write can
         /// block (another connection holds the lock), and meanwhile the source may be swapped or its folder

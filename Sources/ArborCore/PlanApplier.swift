@@ -141,7 +141,7 @@ public struct PlanApplier: PlanApplying {
                 mover.onCopied = { inode in try await log.recordCopy(entry.id, copyInode: inode) }
                 mover.onSourceTrashed = { path in try await log.recordSourceTrash(entry.id, path: path) }
                 let note = try await mover.move(from: Paths.standardized(from), to: Paths.standardized(to),
-                                                expected: source.identity, checkSource: true)
+                                                expected: source.identity, source: .granted)
                 try await finish(entry.id, .done, message: note, result: FileSnapshot.of(Paths.standardized(to)))
 
             case .trash:

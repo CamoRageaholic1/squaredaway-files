@@ -87,7 +87,7 @@ public struct OperationUndoer: OperationUndoing {
             if entry.crossVolume { return try await reverseCrossVolume(entry, mover: mover) }
             guard let toPath = entry.toPath else { throw Skip("The record has no destination.") }
             let current = try located(toPath, as: entry.resultIdentity, or: entry.original, what: "moved there")
-            try await mover.move(from: toPath, to: entry.fromPath, expected: current, checkSource: false)
+            try await mover.move(from: toPath, to: entry.fromPath, expected: current, source: .granted)
 
         case "trash":
             guard let original = entry.original else { throw Skip("The record has no identity for this item.") }
@@ -96,7 +96,7 @@ public struct OperationUndoer: OperationUndoing {
             guard let location, let current = FileIdentity.of(Paths.standardized(location)), current.isSameItem(original) else {
                 throw Skip("It is no longer in the Trash.")
             }
-            try await mover.move(from: location, to: entry.fromPath, expected: current, checkSource: false)
+            try await mover.move(from: location, to: entry.fromPath, expected: current, source: .trash)
 
         case "addTag":
             guard entry.tagWasPresent == false, let tag = entry.tag else {
@@ -119,7 +119,7 @@ public struct OperationUndoer: OperationUndoing {
     private func reverseCrossVolume(_ entry: OperationLog.Entry, mover: Mover) async throws {
         guard let original = entry.original else { throw Skip("The record has no identity for the original.") }
         if let trashed = entry.sourceTrashPath, let t = FileIdentity.of(Paths.standardized(trashed)), t.isSameItem(original) {
-            try await mover.move(from: trashed, to: entry.fromPath, expected: t, checkSource: false)
+            try await mover.move(from: trashed, to: entry.fromPath, expected: t, source: .trash)
             try trashCopyIfOurs(entry)
             return
         }
@@ -129,7 +129,7 @@ public struct OperationUndoer: OperationUndoing {
         }
         guard let toPath = entry.toPath else { throw Skip("The record has no destination.") }
         let copy = try located(toPath, as: entry.resultIdentity, or: nil, what: "copied there")
-        try await mover.move(from: toPath, to: entry.fromPath, expected: copy, checkSource: false)
+        try await mover.move(from: toPath, to: entry.fromPath, expected: copy, source: .granted)
     }
 
     /// The verified copy goes to the Trash. If that fails the entry stays undoable (the original is

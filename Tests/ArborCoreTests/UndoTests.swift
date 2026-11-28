@@ -152,3 +152,23 @@ import Testing
         #expect(undo.restored == 1 && d.read("moved") == "M" && d.read("stayed") == "S")
     }
 }
+
+@Suite(.serialized) struct ForgedUndoTests {
+    @Test func forgedTrashEntryCannotPullAFileThatIsNotInTheTrash() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let outside = try TempDir("outside"); defer { outside.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        try outside.file("victim", "never granted")
+        let victim = try #require(FileIdentity.of(outside.p("victim")))
+        let run = UUID(), id = UUID()
+        try await r.log.beginRun(id: run, date: Date(), ruleSetName: "forged", entries: [
+            OperationLog.Entry(id: id, position: 0, kind: "trash", fromPath: d.p("pulled-in"), state: .pending, crossVolume: false)])
+        try await r.log.markStarted(id, original: victim)
+        try await r.log.finish(id, .done, toPath: outside.p("victim"), result: FileSnapshot.of(outside.p("victim")))
+        try await r.log.finishRun(run, completion: .completed)
+        let stored = try #require(try await r.undoer.lastRun())
+        let report = try await r.undoer.undo(stored)
+        #expect(report.restored == 0 && report.skipped.count == 1)
+        #expect(outside.read("victim") == "never granted" && !d.exists("pulled-in"))
+    }
+}
