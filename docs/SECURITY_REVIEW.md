@@ -1,7 +1,7 @@
 # Security and durability review (SquaredAway Files, internal name Arbor)
 
-Reviewer: Mythos. **Pass 2**, 2026-11-28 01:00 local, engine at `9e290eb` (tests at `99a49e5`); SEC-044 added at
-01:35 against engine `d5bac42` (tests `b78cd87`). Pass 1 was written
+Reviewer: Mythos. **Pass 2**, 2026-11-28 00:58 local, engine at `9e290eb` (tests at `99a49e5`); SEC-044 added at
+01:07 against engine `d5bac42` (tests `b78cd87`). Pass 1 (00:02) was written
 before the engine could run; this pass has run it. Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat
 model: `docs/THREAT_MODEL.md`. Tests: `Tests/ArborSecurityTests/` (run with `./scripts/test.sh
 Tests/ArborSecurityTests`, inside the write jail).
@@ -212,9 +212,11 @@ All retests ran inside the write jail against committed code (commit in the Stat
 ## Not checked yet (do not assume)
 - **The sandboxed build has never been launched.** Bookmark scope, Trash and `renameatx_np` behavior under the App
   Sandbox are untested. Notarization is out of reach here (no Developer ID).
-- **Soak** (100,000 files, repeated cycles, memory and descriptor counts): written, not yet run on the live engine.
-  Expect it to be slow: the crash harness measured about 9 ms per moved file (two fully flushed journal commits per
-  item), so one apply of 100,000 files is roughly 15 minutes.
+- **Soak at 100,000 files**: not run. Measured so far at 20,000 files in one flat folder (engine `9e290eb`, before
+  Opus's performance commit 38cafdc): first level listed in 0.75 s; plan 279 s (the quadratic conflict pass that
+  38cafdc replaces); apply 66.7 s (3.3 ms per file, each with fully flushed journal commits); undo 38.4 s; all
+  20,000 restored; 7 open descriptors and 189 MB resident after the cycle. Flatness across cycles and the
+  100,000-file run are still owed, against the engine after 38cafdc.
 - **A true mid-copy unmount**: in `destinationUnmountedMidCopyNeverLosesSource` the 256 MB move finished before the
   forced detach took effect on this Mac, so the test verified the completed-move outcome. The SIGKILL test covers an
   interrupted copy; a volume that disappears during the copy itself has not been observed.
