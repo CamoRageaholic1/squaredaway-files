@@ -14,14 +14,15 @@ public struct PlanApplier: PlanApplying {
 
     public func apply(_ plan: Plan, progress: @escaping @Sendable (ApplyProgress) -> Void) async throws -> OperationRun {
         try ProcessPolicy.requireSafeProcess()
-        // Authority: an untouched preview this engine issued, used once. Checked before anything else.
+
+        // The run lease comes first: "busy" must leave the preview valid for a later try (S12.1).
+        let lease = try MutationLease.acquire(in: log.folder)
+        defer { lease.release() }
+        // Authority: an untouched preview this engine issued, used once.
         guard let issued = registry.consume(plan.id) else {
             throw ArborError.invalidPlan(reason: "it was not made by this engine, was already used, or is too old.")
         }
         let chosen = try Self.authorizedItems(plan, issued: issued)
-
-        let lease = try MutationLease.acquire(in: log.folder)
-        defer { lease.release() }
         let runID = UUID()
         OperationLog.setActive(runID, true)
         defer { OperationLog.setActive(runID, false) }
@@ -37,17 +38,22 @@ public struct PlanApplier: PlanApplying {
         try await log.beginRun(id: runID, date: Date(), ruleSetName: issued.name, entries: entries)
 
         var completion = RunCompletion.completed
+        let tracker = RunTracker()
         do {
             for (i, item) in chosen.enumerated() {
                 if Task.isCancelled {
                     completion = .cancelled
-                    for rest in entries[i...] { try await log.finish(rest.id, .skipped, message: "Cancelled before this step.") }
+                    for rest in entries[i...] {
+                        tracker.set(rest.id, .skipped)
+                        try await log.finish(rest.id, .skipped, message: "Cancelled before this step.")
+                    }
                     break
                 }
                 progress(ApplyProgress(completed: i, total: chosen.count, current: item))
                 // Grants are read again for every step: a folder removed mid-run is not acted on (AS-008).
                 let gate = SafetyGate(grantedRoots: await grantedRoots())
-                try await step(item, entry: entries[i], gate: gate, runID: runID)
+                tracker.set(entries[i].id, .started)   // until the step records otherwise, its state is unknown
+                try await step(item, entry: entries[i], gate: gate, runID: runID, tracker: tracker)
             }
             try await log.finishRun(runID, completion: completion)
         } catch let error as ArborError {
@@ -59,8 +65,20 @@ public struct PlanApplier: PlanApplying {
         }
         progress(ApplyProgress(completed: chosen.count, total: chosen.count, current: nil))
 
-        if completion != .needsRecovery, let stored = try? await log.run(id: runID) { return stored.publicRun }
-        return OperationRun(id: runID, ruleSetName: issued.name, entries: entries.map(\.publicEntry), completion: .needsRecovery)
+        if let stored = try? await log.run(id: runID) {
+            var run = stored.publicRun
+            if completion == .needsRecovery { run.completion = .needsRecovery }
+            return run
+        }
+        // The journal cannot even be read back: report what this process knows happened (S12.2). A step
+        // that started but never recorded its end is unknown, so it reads needsRecovery, not done.
+        let known = entries.map { e -> OperationEntry in
+            var e = e
+            let state = tracker.get(e.id) ?? .pending
+            e.state = state == .started ? .needsRecovery : state
+            return e.publicEntry
+        }
+        return OperationRun(id: runID, ruleSetName: issued.name, entries: known, completion: .needsRecovery)
     }
 
     /// The caller's items must be issued items, unchanged (operation, rule, issues, snapshot). Leaving
@@ -80,24 +98,30 @@ public struct PlanApplier: PlanApplying {
     }
 
     /// Runs one item. Per-item problems are recorded on the entry; only a log failure throws.
-    private func step(_ item: PlanItem, entry: OperationLog.Entry, gate: SafetyGate, runID: UUID) async throws {
+    private func step(_ item: PlanItem, entry: OperationLog.Entry, gate: SafetyGate, runID: UUID, tracker: RunTracker) async throws {
+        /// Records the outcome in memory first (it is what happened on disk), then in the journal.
+        func finish(_ id: UUID, _ state: OperationLog.State, toPath: String? = nil, message: String? = nil,
+                    result: FileSnapshot? = nil, tagWasPresent: Bool? = nil) async throws {
+            tracker.set(id, state)
+            try await log.finish(id, state, toPath: toPath, message: message, result: result, tagWasPresent: tagWasPresent)
+        }
         let previewBlockers = item.issues.filter(\.isBlocking)
         if !previewBlockers.isEmpty {
-            return try await log.finish(entry.id, .skipped, message: IssueText.describe(previewBlockers))
+            return try await finish(entry.id, .skipped, message: IssueText.describe(previewBlockers))
         }
         guard let expected = item.expectedSource else {
-            return try await log.finish(entry.id, .skipped, message: "The preview did not see this item, so it was not changed.")
+            return try await finish(entry.id, .skipped, message: "The preview did not see this item, so it was not changed.")
         }
         let verdict = gate.check(item.op, expectedSource: expected)
         if verdict.isBlocked {
             let reason = verdict.refusal ?? IssueText.describe(verdict.issues.filter(\.isBlocking))
-            return try await log.finish(entry.id, .skipped, message: reason)
+            return try await finish(entry.id, .skipped, message: reason)
         }
         if verdict.isNoChange {
-            return try await log.finish(entry.id, .skipped, message: "Nothing to change.", tagWasPresent: item.op.tag != nil ? true : nil)
+            return try await finish(entry.id, .skipped, message: "Nothing to change.", tagWasPresent: item.op.tag != nil ? true : nil)
         }
         guard let source = verdict.source else {
-            return try await log.finish(entry.id, .skipped, message: IssueText.describe([.sourceMissing]))
+            return try await finish(entry.id, .skipped, message: IssueText.describe([.sourceMissing]))
         }
 
         do {
@@ -114,7 +138,7 @@ public struct PlanApplier: PlanApplying {
                 mover.onSourceTrashed = { path in try await log.recordSourceTrash(entry.id, path: path) }
                 let note = try await mover.move(from: Paths.standardized(from), to: Paths.standardized(to),
                                                 expected: source.identity, checkSource: true)
-                try await log.finish(entry.id, .done, message: note, result: FileSnapshot.of(Paths.standardized(to)))
+                try await finish(entry.id, .done, message: note, result: FileSnapshot.of(Paths.standardized(to)))
 
             case .trash:
                 _ = try verifiedTarget(source, gate: gate)
@@ -126,10 +150,10 @@ public struct PlanApplier: PlanApplying {
                 // SR-C4: the item the Trash reports must be the item that was trashed, or the record is unproven.
                 guard let trashed, let landed = FileSnapshot.of(trashed),
                       landed.device == source.identity.device, landed.fileID == source.identity.inode else {
-                    return try await log.finish(entry.id, .needsRecovery, toPath: trashed,
-                                                message: "Moved to the Trash, but Arbor could not confirm which item is there, so undo leaves it alone.")
+                    return try await finish(entry.id, .needsRecovery, toPath: trashed,
+                                                message: "Moved to the Trash, but which item is there could not be confirmed, so undo leaves it alone.")
                 }
-                try await log.finish(entry.id, .done, toPath: trashed, result: landed)
+                try await finish(entry.id, .done, toPath: trashed, result: landed)
 
             case .addTag(_, let tag):
                 _ = try verifiedTarget(source, gate: gate)
@@ -138,14 +162,14 @@ public struct PlanApplier: PlanApplying {
                 // grants are read afresh after the journal write.
                 let target = try verifiedTarget(source, gate: SafetyGate(grantedRoots: await grantedRoots()))
                 let added = try TagStore.add(tag, to: target, expected: source.identity)
-                try await log.finish(entry.id, added ? .done : .skipped, message: added ? nil : "Nothing to change.",
+                try await finish(entry.id, added ? .done : .skipped, message: added ? nil : "Nothing to change.",
                                      result: FileSnapshot.of(target), tagWasPresent: !added)
             }
         } catch let error as ArborError {
             if case .operationLog = error { throw error }
-            try await log.finish(entry.id, .failed, message: error.localizedDescription)
+            try await finish(entry.id, .failed, message: error.localizedDescription)
         } catch {
-            try await log.finish(entry.id, .failed, message: error.localizedDescription)
+            try await finish(entry.id, .failed, message: error.localizedDescription)
         }
     }
 
@@ -164,6 +188,14 @@ public struct PlanApplier: PlanApplying {
     }
 }
 
+/// What each step of the current run ended as, kept in memory beside the journal.
+final class RunTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var states: [UUID: OperationLog.State] = [:]
+    func set(_ id: UUID, _ state: OperationLog.State) { lock.lock(); states[id] = state; lock.unlock() }
+    func get(_ id: UUID) -> OperationLog.State? { lock.lock(); defer { lock.unlock() }; return states[id] }
+}
+
 extension PlanItem.Op {
     var tag: String? { if case .addTag(_, let tag) = self { return tag } else { return nil } }
 }
@@ -176,7 +208,7 @@ enum IssueText {
 
     static func text(_ issue: PlanItem.Issue) -> String {
         switch issue {
-        case .destinationExists(let url): return "\(url.path) already exists; Arbor never overwrites."
+        case .destinationExists(let url): return "\(url.path) already exists, and nothing is ever overwritten."
         case .destinationInsideSource: return "A folder cannot be moved into itself."
         case .outsideGrantedRoot: return "It is outside the folders you added."
         case .protectedPath: return "It is a protected system or home location."
