@@ -1,10 +1,84 @@
-import SwiftUI
+import AppKit
 import ArborCore
+import SwiftUI
 
-// Placeholder so the package builds. Sonnet replaces this with the real app.
 @main
 struct ArborApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
     var body: some Scene {
-        WindowGroup { Text("Arbor") }
+        Window(AppInfo.name, id: "main") {
+            ContentView(model: appDelegate.model)
+                .frame(minWidth: 960, minHeight: 540)
+        }
+        .commands { ArborCommands(model: appDelegate.model) }
+
+        Settings { SettingsView() }
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    static private(set) weak var shared: AppDelegate?
+    let model = AppModel()
+
+    override init() {
+        super.init()
+        AppDelegate.shared = self
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // The bare .build/local/Arbor binary has no bundle; make it a normal foreground app anyway.
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// Release security-scoped access before quitting.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task {
+            await model.shutdown()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
+
+struct ArborCommands: Commands {
+    let model: AppModel
+
+    var body: some Commands {
+        CommandGroup(replacing: .undoRedo) {
+            Button("Undo") { model.undoCommand() }
+                .keyboardShortcut("z")
+            Button("Redo") { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil) }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+        }
+        CommandGroup(after: .newItem) {
+            Button("Add Folder\u{2026}") { model.addFolders() }
+                .keyboardShortcut("o")
+            Button("New Rule Set") { model.newRuleSet() }
+            Button("Import Rule Set\u{2026}") { model.importRuleSet() }
+        }
+        CommandMenu("Organize") {
+            Button("Preview Rules") { model.previewActiveRuleSet() }
+                .keyboardShortcut("r")
+            Button("Edit Rules\u{2026}") { model.editActiveRuleSet() }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+            Divider()
+            Button("Rename Selected Item") { model.tree.beginRename() }
+            Button("Move to Trash\u{2026}") { model.trashCommand() }
+                .keyboardShortcut(.delete, modifiers: .command)
+            Divider()
+            Button("Undo Last Run\u{2026}") { model.requestUndoLastRun() }
+        }
+        CommandGroup(after: .toolbar) {
+            Picker("Sort By", selection: Binding(get: { model.sort }, set: { model.sort = $0 })) {
+                ForEach(TreeSort.allCases) { Text($0.label).tag($0) }
+            }
+            Toggle("Ascending", isOn: Binding(get: { model.sortAscending }, set: { model.sortAscending = $0 }))
+            Divider()
+        }
     }
 }

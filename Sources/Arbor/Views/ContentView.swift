@@ -1,0 +1,102 @@
+import ArborCore
+import SwiftUI
+
+struct ContentView: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        NavigationSplitView {
+            SidebarView(model: model)
+                .navigationSplitViewColumnWidth(min: 180, ideal: 220, max: 320)
+        } content: {
+            TreePane(model: model)
+                .navigationSplitViewColumnWidth(min: 440, ideal: 640)
+        } detail: {
+            InspectorView(model: model)
+                .navigationSplitViewColumnWidth(min: 240, ideal: 300)
+        }
+        .navigationTitle(model.selectedRoot?.lastPathComponent ?? AppInfo.name)
+        .toolbar { toolbar }
+        .sheet(item: $model.planSession) { _ in PlanSheet(model: model) }
+        .sheet(item: $model.undoSession) { _ in UndoSheet(model: model) }
+        .sheet(item: $model.editingRuleSet) { set in RuleEditorView(model: model, original: set) }
+        .alert(item: $model.alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
+        .task { await model.start() }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            Button { model.addFolders() } label: { Label("Add Folder", systemImage: "folder.badge.plus") }
+                .help("Add a folder to organize")
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            Picker("Rule Set", selection: Binding(get: { model.activeRuleSetID }, set: { model.activeRuleSetID = $0 })) {
+                ForEach(model.ruleSets) { Text($0.name).tag(Optional($0.id)) }
+            }
+            .frame(minWidth: 150)
+            .help("Rule set to preview")
+            Button { model.editActiveRuleSet() } label: { Label("Edit Rules", systemImage: "slider.horizontal.3") }
+                .help("Edit the rules in this rule set")
+            Button { model.previewActiveRuleSet() } label: { Label("Preview", systemImage: "eye") }
+                .help("Dry run: show every change before anything moves")
+                .disabled(model.selectedRoot == nil || model.activeRuleSet == nil || model.isPlanning)
+            Button { model.requestUndoLastRun() } label: { Label("Undo Last Run", systemImage: "arrow.uturn.backward") }
+                .help("Reverse the last applied run")
+        }
+    }
+}
+
+struct TreePane: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if model.selectedRoot == nil {
+                ContentUnavailableView {
+                    Label("No Folder", systemImage: "folder")
+                } description: {
+                    Text("Add a folder to see it as a tree. Downloads is a good first one.")
+                } actions: {
+                    Button("Add Folder\u{2026}") { model.addFolders() }
+                }
+            } else {
+                header
+                Divider()
+                TreeView(controller: model.tree)
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "folder.fill").foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(model.selectedRoot?.path.abbreviatedPath ?? "")
+                .lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(.secondary)
+            if model.isLoadingTree || model.isPlanning {
+                ProgressView().controlSize(.small)
+                    .accessibilityLabel(model.isPlanning ? "Building preview" : "Loading")
+            }
+            Spacer()
+            if model.isMockEngine {
+                Label("Demo data", systemImage: "testtube.2")
+                    .font(.caption).foregroundStyle(.orange)
+                    .help("Running on the in-memory mock engine. Nothing on disk changes.")
+            }
+            Picker("Sort", selection: $model.sort) {
+                ForEach(TreeSort.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.menu).fixedSize()
+            Button {
+                model.sortAscending.toggle()
+            } label: {
+                Image(systemName: model.sortAscending ? "arrow.up" : "arrow.down")
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(model.sortAscending ? "Ascending" : "Descending")
+            .help("Toggle sort direction")
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+    }
+}

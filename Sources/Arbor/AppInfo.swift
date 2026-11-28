@@ -1,0 +1,57 @@
+import Foundation
+import ArborCore
+
+/// The one place the app's name and identity live. Rename the app here.
+enum AppInfo {
+    static let name = "Arbor"
+    static let bundleID = "dev.camozeroday.arbor"
+    static let fallbackVersion = "0.1.0"
+    static let tagline = "A local-only file organizer built around a file tree."
+    static let makersMarkResource = "CamoZeroDay_Makers_Mark_Transparent"
+    static let makersMarkLabel = "Engineered by CamoZeroDay. Engineered with intent."
+
+    static var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? fallbackVersion
+    }
+    static var build: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev"
+    }
+}
+
+/// Resolves bundled resources. Order: the app bundle (scripts/bundle.sh), then SwiftPM's
+/// `Bundle.module` (only when built by SwiftPM), then the repo checkout when the bare
+/// `.build/local/Arbor` binary is run during development.
+enum AppResources {
+    static func url(_ name: String, ext: String) -> URL? {
+        if let url = Bundle.main.url(forResource: name, withExtension: ext) { return url }
+        #if SWIFT_PACKAGE
+        if let url = Bundle.module.url(forResource: name, withExtension: ext) { return url }
+        #endif
+        var dir = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent()
+        for _ in 0..<6 {
+            for sub in ["Sources/Arbor/Resources", "."] {
+                let candidate = dir.appendingPathComponent(sub).appendingPathComponent("\(name).\(ext)").standardizedFileURL
+                if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+            }
+            dir = dir.deletingLastPathComponent()
+        }
+        return nil
+    }
+}
+
+/// Chooses the engine. The app runs on the in-memory mock until Opus lands
+/// `ArborEngine.live(supportDirectory:)`; then `make()` switches to it and the mock
+/// stays available behind `ARBOR_MOCK=1` for demos and UI work.
+enum EngineFactory {
+    struct Made {
+        var engine: ArborEngine
+        var isMock: Bool
+        /// Read-only existence check used to flag issues on one-item manual plans.
+        var exists: @Sendable (URL) async -> Bool
+    }
+
+    static func make() -> Made {
+        let mock = MockEngine()
+        return Made(engine: mock.engine, isMock: true, exists: { url in await mock.fileSystem.exists(url.path) })
+    }
+}

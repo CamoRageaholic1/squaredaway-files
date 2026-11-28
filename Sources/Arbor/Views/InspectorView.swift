@@ -1,0 +1,113 @@
+import ArborCore
+import Quartz
+import SwiftUI
+
+struct InspectorView: View {
+    let model: AppModel
+
+    var body: some View {
+        if let node = model.selectedNode {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    PreviewBox(node: node)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 200)
+                    Text(node.name).font(.title3.weight(.semibold)).textSelection(.enabled)
+                    if let planned = plannedChange(for: node) { plannedView(planned) }
+                    Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+                        row("Kind", Fmt.kind(node.kind))
+                        row("Size", Fmt.bytes(node.size))
+                        if node.kind == .folder { row("Contains", Fmt.count(node.itemCount)) }
+                        row("Modified", Fmt.date(node.modified))
+                        row("Where", node.url.deletingLastPathComponent().path.abbreviatedPath)
+                        if node.isICloudPlaceholder { row("iCloud", "Not downloaded; never read by \(AppInfo.name)") }
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Tags").font(.headline)
+                        if node.tags.isEmpty {
+                            Text("No tags").foregroundStyle(.secondary)
+                        } else {
+                            FlowTags(tags: node.tags)
+                        }
+                    }
+                }
+                .padding()
+            }
+        } else {
+            ContentUnavailableView("No Selection", systemImage: "sidebar.right",
+                                   description: Text("Select an item in the tree to see its details."))
+        }
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        GridRow {
+            Text(label).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+            Text(value).textSelection(.enabled).lineLimit(3)
+        }
+    }
+
+    private func plannedChange(for node: FileNode) -> PlanItem? {
+        model.planSession?.plan.items.first { $0.op.source == node.url }
+    }
+
+    private func plannedView(_ item: PlanItem) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(item.op.verb + " (\(item.ruleName))", systemImage: item.op.symbol).font(.headline)
+            if let d = item.op.destination { Text(d.path.abbreviatedPath).font(.callout).textSelection(.enabled) }
+            ForEach(item.issues, id: \.self) { i in
+                Label(i.text, systemImage: i.symbol).foregroundStyle(i.color).font(.callout)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.1)))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct FlowTags: View {
+    let tags: [String]
+    var body: some View {
+        HStack {
+            ForEach(tags, id: \.self) { t in
+                Text(t).font(.callout)
+                    .padding(.horizontal, 8).padding(.vertical, 2)
+                    .background(Capsule().fill(Color.secondary.opacity(0.15)))
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Tags: \(tags.joined(separator: ", "))")
+    }
+}
+
+/// Quick Look thumbnail for real files; the file-type icon otherwise. Placeholders are never previewed.
+struct PreviewBox: View {
+    let node: FileNode
+    var body: some View {
+        if !node.isICloudPlaceholder, node.kind != .symlink, FileManager.default.fileExists(atPath: node.url.path) {
+            QuickLookView(url: node.url)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .accessibilityLabel("Preview of \(node.name)")
+        } else {
+            Image(nsImage: Icons.icon(for: node))
+                .resizable().scaledToFit()
+                .frame(width: 128, height: 128)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityLabel("\(Fmt.kind(node.kind)) icon")
+        }
+    }
+}
+
+struct QuickLookView: NSViewRepresentable {
+    let url: URL
+    func makeNSView(context: Context) -> QLPreviewView {
+        let v = QLPreviewView(frame: .zero, style: .compact)!
+        v.shouldCloseWithWindow = false
+        v.previewItem = url as NSURL
+        return v
+    }
+    func updateNSView(_ v: QLPreviewView, context: Context) {
+        if (v.previewItem as? NSURL) as URL? != url { v.previewItem = url as NSURL }
+    }
+    static func dismantleNSView(_ v: QLPreviewView, coordinator: ()) { v.close() }
+}

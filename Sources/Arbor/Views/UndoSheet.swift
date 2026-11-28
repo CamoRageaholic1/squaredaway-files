@@ -1,0 +1,94 @@
+import ArborCore
+import SwiftUI
+
+/// Confirmation before undo (lists exactly what will be restored), then the UndoReport.
+struct UndoSheet: View {
+    let model: AppModel
+
+    var body: some View {
+        Group {
+            if let s = model.undoSession {
+                switch s.phase {
+                case .confirm: confirm(s)
+                case .working:
+                    VStack(spacing: 12) {
+                        ProgressView().accessibilityLabel("Undoing")
+                        Text("Restoring\u{2026}")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .finished(let report): finished(report)
+                case .failed(let msg):
+                    VStack(spacing: 12) {
+                        Label("Undo failed", systemImage: "xmark.octagon.fill").font(.title2).foregroundStyle(.red)
+                        Text(msg).foregroundStyle(.secondary)
+                        Button("Close") { model.closeUndo() }.keyboardShortcut(.defaultAction)
+                    }
+                    .padding()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        }
+        .frame(minWidth: 620, idealWidth: 700, minHeight: 400, idealHeight: 480)
+    }
+
+    private func confirm(_ s: UndoSession) -> some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Undo \u{201C}\(s.run.ruleSetName)\u{201D}?").font(.title2.weight(.semibold))
+                Text("Applied \(Fmt.date(s.run.date)). These \(s.restorable.count) changes will be reversed, last first. Nothing is overwritten: if an original spot is taken, that item is skipped.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+            Divider()
+            List(s.restorable.reversed()) { e in
+                Label(e.undoSummary, systemImage: "arrow.uturn.backward").lineLimit(2)
+            }
+            .listStyle(.inset)
+            Divider()
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { model.closeUndo() }.keyboardShortcut(.cancelAction)
+                Button("Undo \(s.restorable.count) Changes") { model.confirmUndo() }.keyboardShortcut(.defaultAction)
+            }
+            .padding()
+        }
+    }
+
+    private func finished(_ r: UndoReport) -> some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Undo finished").font(.title2.weight(.semibold))
+                HStack(spacing: 14) {
+                    Label("\(r.restored) restored", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    Label("\(r.skipped.count) could not be restored", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(r.skipped.isEmpty ? Color.secondary : Color.orange)
+                }
+                .font(.callout)
+                .accessibilityElement(children: .combine)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+            Divider()
+            if r.skipped.isEmpty {
+                ContentUnavailableView("Everything Was Restored", systemImage: "checkmark.seal")
+            } else {
+                List(r.skipped) { e in
+                    VStack(alignment: .leading) {
+                        Text(e.undoSummary)
+                        if let m = e.message { Text(m).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                .listStyle(.inset)
+            }
+            Divider()
+            HStack {
+                Spacer()
+                Button("Done") { model.closeUndo() }.keyboardShortcut(.defaultAction)
+            }
+            .padding()
+        }
+    }
+}
