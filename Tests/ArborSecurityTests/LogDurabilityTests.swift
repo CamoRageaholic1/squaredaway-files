@@ -260,4 +260,38 @@ struct TamperedJournalTests {
         #expect(!f.exists(landing), "the outside file was pulled into the root")
         if let report { print("note: forged-entry undo reported restored=\(report.restored) skipped=\(report.skipped.map { $0.message ?? "" })") }
     }
+
+    // The one exception undo keeps is the Trash. A forged entry that CLAIMS to be a trash restore must not get
+    // through with a source that is not in the Trash at all.
+    @Test func forgedTrashEntryCannotPullAnOutsideFileIntoARoot() async throws {
+        let f = try SecFixture("forged-trash"); let e = try await f.live()
+        let a = try f.file("a.txt", "inside")
+        let run = try await f.applyOps(e, [f.move(a, f.root.appendingPathComponent("b.txt"))])
+        #expect(run.entries.first?.outcome == .done)
+        await e.roots.stopAccessingAll()
+
+        let victim = try f.file("victim.txt", "never granted", in: f.outside)
+        var st = stat()
+        #expect(lstat(victim.path, &st) == 0)
+        let snapshot = FileSnapshot(device: Int64(st.st_dev), fileID: UInt64(st.st_ino), size: Int64(st.st_size),
+                                    modifiedNanoseconds: Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec),
+                                    changedNanoseconds: Int64(st.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(st.st_ctimespec.tv_nsec),
+                                    kind: .file)
+        let json = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self).replacingOccurrences(of: "'", with: "''")
+        let landing = f.root.appendingPathComponent("pulled-in.txt")
+        do {
+            let db = try #require(sqliteFiles(in: f.support).first)
+            let probe = try #require(SQLiteProbe(db.path))
+            let sql = "UPDATE entries SET kind='trash', from_path='\(landing.path)', to_path='\(victim.path)', device=\(st.st_dev), " +
+                      "inode=\(Int64(bitPattern: UInt64(st.st_ino))), result_identity='\(json)' WHERE run_id='\(run.id.uuidString)'"
+            #expect(probe.exec(sql) == SQLITE_OK, "schema changed? could not forge the entry")
+        }
+
+        let fresh = try await f.relaunch()
+        let stored = try #require(try await fresh.undoer.lastRun())
+        let report = try? await fresh.undoer.undo(stored)
+        #expect(f.content(victim) == "never granted", "Undo moved a file that is not in the Trash and not in any granted root (forged trash entry)")
+        #expect(!f.exists(landing), "the outside file was pulled into the root")
+        if let report { print("note: forged-trash-entry undo reported restored=\(report.restored) skipped=\(report.skipped.map { $0.message ?? "" })") }
+    }
 }
