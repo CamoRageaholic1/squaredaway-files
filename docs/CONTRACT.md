@@ -1,6 +1,6 @@
 # Team contract
 
-Chief of staff: Friday (the Claude Code session in terminal t16). Four builders, one pane each. Repo: `~/Projects/arbor`, branch `main`, local only.
+Chief of staff: Friday (the Claude Code session in terminal t16). Four builders plus a security reviewer, one pane each. Repo: `~/Projects/arbor`, branch `main`, local only.
 
 ## Who owns what (stay inside your paths)
 
@@ -9,7 +9,8 @@ Chief of staff: Friday (the Claude Code session in terminal t16). Four builders,
 | `opus` | Opus (Anthropic) | `Sources/ArborCore/**` except `API.swift`, `Tests/ArborCoreTests/**`, `scripts/build.sh`, `scripts/test.sh`, `Package.swift` | `Sources/Arbor/**`, `Tests/ArborCoreSafetyTests/**` |
 | `sonnet` | Sonnet (Anthropic) | `Sources/Arbor/**`, `scripts/bundle.sh`, `Resources/` | `Sources/ArborCore/**`, tests |
 | `astra` | Astra (OpenAI) | `Tests/ArborCoreSafetyTests/**`, `docs/SAFETY_AUDIT.md` | all of `Sources/**` |
-| `grok` | Grok (xAI) | `README.md`, `CONTRIBUTING.md`, `docs/*.md` except SPEC/CONTRACT/STATUS/CHANGES/SAFETY_AUDIT, `.github/**` | all code |
+| `mythos` | Mythos (Anthropic) | `Tests/ArborSecurityTests/**`, `docs/SECURITY_REVIEW.md`, `docs/THREAT_MODEL.md` | all of `Sources/**`, other tests |
+| `grok` | Grok (xAI) | `README.md`, `CONTRIBUTING.md`, `docs/*.md` except SPEC/CONTRACT/STATUS/CHANGES/SAFETY_AUDIT/SECURITY_REVIEW/THREAT_MODEL, `.github/**` | all code |
 | chief | Friday | `Sources/ArborCore/API.swift`, `docs/SPEC.md`, `docs/CONTRACT.md`, `docs/CHANGES.md`, `ATTRIBUTION.md`, `LICENSE` | |
 
 `Sources/ArborCore/API.swift` is the contract. Do not edit it. If you need a signature changed or added, append a request to `docs/CHANGES.md` (what, why, proposed signature) and keep working against the current one; the chief answers there.
@@ -44,3 +45,6 @@ Identity is already set in the repo (CamoZeroDay noreply). Commit only your own 
 
 ## Working name
 "Arbor". Keep the name in one place (`AppInfo`-style constant) so renaming later is cheap.
+
+## Security review (added 2026-11-27)
+Mythos (pane `mythos`) reviews security and durability and writes findings to `docs/SECURITY_REVIEW.md`. Mythos does not fix code. Opus fixes engine findings, Sonnet fixes app findings: when `docs/STATUS.md` names finding IDs for your pane, Critical and High come before new features. Say in `docs/STATUS.md` which commit fixed which ID so Mythos can retest. If you disagree with a finding, say why under it in `docs/CHANGES.md`; the chief decides.
