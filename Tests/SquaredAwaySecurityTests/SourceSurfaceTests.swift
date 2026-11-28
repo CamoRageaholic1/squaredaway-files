@@ -4,44 +4,51 @@ import Testing
 // Regression tripwires over the source tree and build scripts. They run without the engine and re-check
 // every pass, so a network call, a shell-out or a delete that slips in later is caught by name and line.
 //
-// Patterns are regexes anchored at call sites (`(?<![\w.])unlink\(` does not match `Failure.unlink(`).
-// Exemptions are explicit and reviewed by Mythos, listed below with the reason; nothing is exempt by default.
-//   - Support-store files: they only ever touch paths under the support directory (their own bookmark,
-//     rule set and journal files), so deleting or atomically replacing THEIR files is allowed there. Every
-//     change to these files is re-reviewed (docs/SECURITY_REVIEW.md, M5).
-//   - Reviewed sites: a (file, exact text) pair a human checked, e.g. a try! on a compile-time constant.
-//   - A line marker `squaredaway:allow-delete`, `squaredaway:reviewed-no-replace` or `squaredaway:sql-literal-ok` exempts that
-//     one line from that one check.
+// Patterns are regexes anchored at call sites (`unlink(` matches, `Failure.unlink(` does not, `Darwin.unlink(` does).
+// How a line is excused, since the peer review of 2026-11-28 13:37 (two holes found by the second reader, W1 and W2):
+//   - NO file is exempt as a whole, and NO comment in the source can excuse its own line. The `squaredaway:allow-...`
+//     and `squaredaway:sql-literal-ok` notes in Sources are comments for the reader and nothing more.
+//   - A line is excused only by being listed here as reviewed: the file, the text, and HOW MANY lines of that file
+//     carry it. A reviewed line that moved or changed fails the test (count too low); a copy of a reviewed line
+//     pasted somewhere else in the same file fails it too (count too high).
+//   - A call is seen with or without a module name in front, and three ways around a name-based scan are refused
+//     outright: a module-qualified call, a call through a backtick-quoted name, and a system function used as a
+//     value (`let f = unlink`). See `noCallIsDisguised`.
 
 private let repoRoot: URL = {
     URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 }()
 
-/// Files that manage only the app's own support directory (reviewed; see header).
-private let supportStoreFiles: Set<String> = ["RootAccess.swift", "RuleSetStore.swift", "SQLiteDatabase.swift",
-                                               "OperationLog.swift", "MutationLease.swift"]
-
-/// (file name, text on the line) pairs that were reviewed and are safe.
-private let reviewedSites: [(String, String)] = [
-    ("IgnoreList.swift", "timeMachineSnapshot = try! NSRegularExpression("),            // constant pattern
-    ("SQLiteDatabase.swift", "unsafeBitCast(-1, to: sqlite3_destructor_type.self)"),    // SQLITE_TRANSIENT idiom
+/// (file name, text on the line, how many lines of that file carry it) for sites that were reviewed and are safe.
+/// `reviewedSitesAreWhereTheyWereReviewed` holds the counts.
+private let reviewedSites: [(String, String, Int)] = [
+    ("IgnoreList.swift", "timeMachineSnapshot = try! NSRegularExpression(", 1),            // constant pattern
+    ("SQLiteDatabase.swift", "unsafeBitCast(-1, to: sqlite3_destructor_type.self)", 1),    // SQLITE_TRANSIENT idiom
     // execute(_ sql:) wrapper: every caller passes constant SQL (BEGIN/COMMIT/pragmas/schema), reviewed 2026-11-28.
     // sqlIsParameterized still flags interpolated SQL at the call sites.
-    ("SQLiteDatabase.swift", "sqlite3_exec(handle, sql, nil, nil, &error)"),
+    ("SQLiteDatabase.swift", "sqlite3_exec(handle, sql, nil, nil, &error)", 1),
     // Journal retention (9cb5950), reviewed 2026-11-28: `doomed` is a constant subquery written in the source, and
-    // the cutoff and the run count are bound as arguments. No data is spliced into the SQL text.
-    ("OperationLog.swift", "WHERE run_id IN (\\(doomed))\", args)"),
-    ("OperationLog.swift", "WHERE id IN (\\(doomed))\", args)"),
-    ("OperationLog.swift", "PRAGMA journal_size_limit=\\(walSizeLimitBytes);"),   // a compile-time constant
+    // the cutoff and the run count are bound as arguments. No data is spliced into the SQL text. Journal rows only.
+    ("OperationLog.swift", "WHERE run_id IN (\\(doomed))\", args)", 2),
+    ("OperationLog.swift", "WHERE id IN (\\(doomed))\", args)", 1),
+    ("OperationLog.swift", "PRAGMA journal_size_limit=\\(walSizeLimitBytes);", 1),   // a compile-time constant
     // The ONE place the app asks the system to open something: the "Open Privacy Settings" button. This exact line is
     // exempt only because `privacySettingsLinksAreFixedSystemAddresses` (below) proves what `pane` can be: one of
     // the fixed x-apple.systempreferences: literals declared in the same private enum, and nothing else.
-    ("ContentView.swift", "if let pane { NSWorkspace.shared.open(pane) }"),
+    ("ContentView.swift", "if let pane { NSWorkspace.shared.open(pane) }", 1),
     // The ONE place the app renders Markdown from a file: the attribution sheet, from ATTRIBUTION.md inside the app's
     // own signed bundle. Exempt only because `appTextNeverTurnsDataIntoMarkdownOrLinks` also requires that file to
     // carry no link.
-    ("SettingsView.swift", "return (try? AttributedString(markdown: md, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))"),
+    ("SettingsView.swift", "return (try? AttributedString(markdown: md, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))", 1),
 ]
+
+/// A line reviewed for one rail: `text` is the whole line of code (indentation and any comment aside), and exactly
+/// `count` lines of `file` must read so.
+private struct Reviewed {
+    let file: String, text: String, count: Int
+    init(_ file: String, _ text: String, _ count: Int = 1) { self.file = file; self.text = text; self.count = count }
+    var key: String { "\(file): \(text)" }
+}
 
 private struct Hit: CustomStringConvertible {
     let file: String, line: Int, text: String, pattern: String
@@ -67,19 +74,24 @@ private func codePart(_ line: String) -> String {
 }
 
 private func literal(_ s: String) -> String { NSRegularExpression.escapedPattern(for: s) }
-/// A call site: not a member access (`x.unlink(`), not part of a longer name, not an enum case declaration and
-/// not a function declaration (`func rename(` declares a function of the engine's own; it calls nothing).
-private func call(_ name: String) -> String { "(?<![\\w.])(?<!case )(?<!func )" + literal(name) + "\\(" }
+/// The modules a system call can be written through (`Darwin.unlink(path)` is the same call as `unlink(path)`).
+private let systemModules = "Darwin|Glibc|Foundation|CoreFoundation|Dispatch|ObjectiveC|System|Swift"
+/// A call site: the bare name or the name behind a system module, but not a member of something else (`x.unlink(`),
+/// not part of a longer name, not an enum case declaration and not a function declaration (`func rename(` declares
+/// a function of the engine's own; it calls nothing).
+private func call(_ name: String) -> String {
+    "(?:(?<![\\w.])|(?<=\\b(?:\(systemModules))\\.))(?<!case )(?<!func )" + literal(name) + "\\("
+}
 
-private func scan(_ files: [URL], _ patterns: [String], caseInsensitive: Bool = false, marker: String? = nil,
-                  exemptFiles: Set<String> = []) -> [Hit] {
+private func scan(_ files: [URL], _ patterns: [String], caseInsensitive: Bool = false) -> [Hit] {
     let regexes = patterns.compactMap { try? NSRegularExpression(pattern: $0, options: caseInsensitive ? [.caseInsensitive] : []) }
+    // A pattern that does not compile would silently fence nothing.
+    if regexes.count != patterns.count { Issue.record("a scan pattern does not compile: \(patterns.filter { (try? NSRegularExpression(pattern: $0)) == nil })") }
     var hits: [Hit] = []
-    for url in files where !exemptFiles.contains(url.lastPathComponent) {
+    for url in files {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
         let rel = url.path.replacingOccurrences(of: repoRoot.path + "/", with: "")
         for (i, raw) in text.components(separatedBy: "\n").enumerated() {
-            if let marker, raw.contains(marker) { continue }
             if reviewedSites.contains(where: { url.lastPathComponent == $0.0 && raw.contains($0.1) }) { continue }
             let code = codePart(raw)
             for re in regexes where re.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil {
@@ -98,6 +110,75 @@ struct SourceSurfaceTests {
     static let coreSources = { swiftFiles("Sources/SquaredAwayCore") }()
 
     @Test func sourcesExist() { #expect(!Self.allSources.isEmpty, "no sources found under \(repoRoot.path)") }
+
+    // The reviewed sites of the general scans are where they were when they were reviewed, and nowhere else: each
+    // text occurs in its file exactly as many times as it was reviewed. A copy of a reviewed line pasted elsewhere
+    // in the same file would otherwise be excused by the text alone.
+    @Test func reviewedSitesAreWhereTheyWereReviewed() {
+        for (file, text, count) in reviewedSites {
+            let found = Self.allSources.filter { $0.lastPathComponent == file }
+                .compactMap { try? String(contentsOf: $0, encoding: .utf8) }
+                .reduce(0) { $0 + $1.components(separatedBy: "\n").filter { $0.contains(text) }.count }
+            #expect(found == count, "\(file): reviewed \(count) time(s), found \(found) time(s): \(text)")
+        }
+    }
+
+    /// Every engine line that matches one of `patterns`, unless it is a reviewed line; and every reviewed line whose
+    /// number of matches is not the number that was reviewed. No file is exempt and no comment excuses a line.
+    private static func audit(_ patterns: [String], reviewed: [Reviewed]) throws -> (outside: [String], miscounted: [String]) {
+        let compiled = try Self.regexes(patterns)
+        var outside: [String] = [], seen: [String: Int] = [:]
+        for line in coreLines() where hit(compiled, line.code) {
+            let code = line.code.trimmingCharacters(in: .whitespaces)
+            if let known = reviewed.first(where: { $0.file == line.file && $0.text == code }) { seen[known.key, default: 0] += 1 }
+            else { outside.append("\(line.file):\(line.number) \(line.raw.trimmingCharacters(in: .whitespaces))") }
+        }
+        let miscounted = reviewed.filter { seen[$0.key, default: 0] != $0.count }
+            .map { "\($0.key) (reviewed \($0.count) time(s), found \(seen[$0.key, default: 0]))" }
+        return (outside, miscounted)
+    }
+
+    // W1 of the peer review (2026-11-28 13:37): a scan by name is blind to a name it cannot see. Three ways to write
+    // a system call so that its bare name is not at a call site are refused outright, everywhere under Sources: a
+    // module-qualified call (`Darwin.unlink(path)`; inside a type with a method of the same name that is the only
+    // way to reach the system call, and those types are the sensitive ones), a call through a backtick-quoted name,
+    // and a system function used as a value (`let remove = unlink`, `paths.forEach(rmdir)`). The call patterns of
+    // every rail also accept the module-qualified form, so each rail would name the breach itself.
+    @Test func noCallIsDisguised() throws {
+        let names = "unlink|unlinkat|rmdir|removefile|ftruncate|renamex_np|renameatx_np|renameat|copyfile|fcopyfile|clonefile|fclonefileat|" +
+                    "exchangedata|mkdirat|fchmod|fchflags|chflags|lchflags|fsetxattr|fremovexattr|setxattr|removexattr|symlinkat|linkat|" +
+                    "trashItem|removeItem|moveItem|copyItem|posix_spawn|dlopen|dlsym"
+        let patterns = ["\\b(?:\(systemModules))\\.[a-z_]\\w*\\(",          // Darwin.unlink(path)
+                        "`\\w+`\\s*\\(",                                    // `unlink`(path)
+                        "(?<![\\w.])(?:\(names))\\b(?!\\s*\\()"]            // let f = unlink
+        let regexes = try Self.regexes(patterns)
+        for breach in ["_ = Darwin.unlink(path)", "guard Darwin.rename(a, b) == 0 else { return }", "let n = Foundation.write(fd, p, count)",
+                       "_ = `unlink`(path)", "let remove = unlink", "paths.forEach(rmdir)", "let move: (String, String) -> Int32 = renamex_np"] {
+            #expect(Self.hit(regexes, breach), "the fence does not see this disguised call: \(breach)")
+        }
+        for fine in ["if unlink(path) != 0, errno != ENOENT { throw Failure.system(errno) }", "try await UserFiles.rename(place, expected: id, from: .added, into: folder, name: name, grants: grants)",
+                     "let name = entry.kind == \"rename\" ? \"Rename\" : \"Move\"", "guard copyfile(source, destination, nil, flags) == 0 else {"] {
+            #expect(!Self.hit(regexes, fine), "the fence flags a line that is not disguised: \(fine)")
+        }
+        // And the call patterns themselves see the module-qualified form.
+        let qualified = try Self.regexes([call("unlink"), call("rename"), call("write"), call("mkdir"), call("copyfile"), call("chmod"), call("truncate")])
+        for breach in ["_ = Darwin.unlink(path)", "guard Darwin.rename(a, b) == 0 else { return }", "let n = Darwin.write(fd, p, count)",
+                       "_ = Darwin.mkdir(path, 0o700)", "_ = Darwin.copyfile(a, b, nil, flags)", "_ = Foundation.chmod(path, 0o644)", "_ = Darwin.truncate(path, 0)"] {
+            #expect(Self.hit(qualified, breach), "a call pattern does not see the module-qualified form: \(breach)")
+        }
+        for fine in ["try await UserFiles.rename(place, expected: id, from: .added, into: folder, name: name, grants: grants)", "try FileOps.requireOneComponent(name)", "db.write(rows)"] {
+            #expect(!Self.hit(qualified, fine), "a call pattern takes a member of the engine's own type for a system call: \(fine)")
+        }
+        var hits: [String] = []
+        for url in Self.allSources {
+            let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            for (i, raw) in text.components(separatedBy: "\n").enumerated() where Self.hit(regexes, codePart(raw)) {
+                hits.append("\(url.lastPathComponent):\(i + 1) \(raw.trimmingCharacters(in: .whitespaces))")
+            }
+        }
+        print("disguised calls under Sources: \(hits.count)")
+        #expect(hits.isEmpty, "a system call is written so that a scan by name does not see it (write it plainly, or review it here):\n\(hits.joined(separator: "\n"))")
+    }
 
     // Invariant 9 (SEC-030 guard): no network code at all, in the engine or the app.
     @Test func noNetworkAPIs() {
@@ -145,7 +226,15 @@ struct SourceSurfaceTests {
             // by path; a regular file through two handles into the file UserFiles.makeFile made first.
             ("FileOps.swift", "guard copyfile(source, destination, nil, flags) == 0 else {"),
             ("FileOps.swift", "guard fcopyfile(source, destination, nil, copyfile_flags_t(COPYFILE_ALL)) == 0 else {"),
+            // The two private helpers that hold those raw calls, at every place they are called from (peer review,
+            // 13:37: being private keeps other FILES out, not a new function in the same file): once from the
+            // whole-item copy, once per item of a folder copy, and the attribute copy of a file and of a folder.
+            ("FileOps.swift", "try copyWhole(source, destination)"),
+            ("FileOps.swift", "try copyWhole(Paths.join(place.canonical, item), Paths.join(copied, item))"),
+            ("FileOps.swift", "try copyThrough(source, destination, place.canonical)"),
         ]
+        /// How many lines of its file each reviewed line must match; every other one exactly once.
+        let reviewedTwice: Set<String> = ["try copyThrough(source, destination, place.canonical)"]
         // Tags (chief 10:25, fable-review's note): TagStore changes a user file too, through its own two primitives.
         // It stays outside UserFiles because it gives the same proof itself (the file opened without following links,
         // volume and inode required on that handle, the change written through the handle). The fence here: the raw
@@ -170,12 +259,13 @@ struct SourceSurfaceTests {
                         "\\bfsetxattr\\(", "\\bfremovexattr\\(", "\\bsetxattr\\(", "\\bremovexattr\\(",
                         call("copyfile"), call("fcopyfile"), "\\bclonefile\\(", "\\bclonefileat\\(", "\\bfclonefileat\\(",
                         "\\bcopyItem\\(", "\\blinkItem\\(", "\\bcreateSymbolicLink\\(", call("link"), call("symlink"),
-                        "\\blinkat\\(", "\\bsymlinkat\\(", "\\bcreateFile\\("].compactMap { try? NSRegularExpression(pattern: $0) }
+                        "\\blinkat\\(", "\\bsymlinkat\\(", "\\bcreateFile\\(",
+                        call("copyWhole"), call("copyThrough")].compactMap { try? NSRegularExpression(pattern: $0) }
         let primitiveCalls = ["FileOps\\.trash\\(", "FileOps\\.renameExclusive\\(", call("trash"), call("renameExclusive"),
                               "FileOps\\.copyVerified\\(", "FileOps\\.copyFileVerified\\(", call("copyVerified"), call("copyFileVerified"),
                               "FileOps\\.copyFolderVerified\\(", call("copyFolderVerified")]   // the folder copy made for SEC-054
             .compactMap { try? NSRegularExpression(pattern: $0) }
-        try #require(rawCalls.count == 25 && primitiveCalls.count == 10, "a pattern in this test does not compile")
+        try #require(rawCalls.count == 27 && primitiveCalls.count == 10, "a pattern in this test does not compile")
         try #require(Self.coreSources.contains { $0.lastPathComponent == chokePoint }, "\(chokePoint) is gone: the choke point moved, update this test")
         // SR-C5, until now "checked by review": what a copy may do is fixed where it is made. The whole-item copy
         // never replaces and never follows a link; the file a regular file is copied into is created new, by the
@@ -194,7 +284,7 @@ struct SourceSurfaceTests {
         }
 
         var outside: [String] = []
-        var unused = (primitiveLines + tagLines + ownFiles).map { "\($0.0): \($0.1)" }
+        var seen: [String: Int] = [:]
         func matches(_ regexes: [NSRegularExpression], _ code: String) -> Bool {
             regexes.contains { $0.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil }
         }
@@ -209,7 +299,9 @@ struct SourceSurfaceTests {
                        "try FileManager.default.copyItem(at: a, to: b)", "try FileOps.copyVerified(from: a, to: b)",
                        "try copyFileVerified(from: place, expected: id, into: folder, name, target: made)",
                        "_ = FileManager.default.createFile(atPath: path, contents: nil)", "guard symlink(a, b) == 0 else { return }",
-                       "guard clonefile(a, b, 0) == 0 else { return }", "guard link(a, b) == 0 else { return }"] {
+                       "guard clonefile(a, b, 0) == 0 else { return }", "guard link(a, b) == 0 else { return }",
+                       "guard Darwin.rename(a, b) == 0 else { return }", "_ = Darwin.mkdir(path, 0o700)", "_ = Darwin.copyfile(a, b, nil, flags)",
+                       "try copyWhole(elsewhere, target)", "try copyThrough(a, b, label)"] {
             #expect(matches(rawCalls, breach) || matches(primitiveCalls, breach), "the fence does not see this breach: \(breach)")
         }
         for fine in ["try await UserFiles.trash(place, expected: id, grants: grants)", "case trash(url: URL)", "case .trash:",
@@ -230,15 +322,21 @@ struct SourceSurfaceTests {
                 guard isRaw || isPrimitiveCall else { continue }
                 // A reviewed line may hold a raw call; nothing excuses a call to a primitive from outside the choke point.
                 if isRaw, !isPrimitiveCall, let known = (primitiveLines + tagLines + ownFiles).first(where: { $0.0 == name && raw.contains($0.1) }) {
-                    unused.removeAll { $0 == "\(known.0): \(known.1)" }
+                    seen["\(known.0): \(known.1)", default: 0] += 1
                     continue
                 }
                 outside.append("\(name):\(i + 1) \(raw.trimmingCharacters(in: .whitespaces))")
             }
         }
+        // Each reviewed line is where it was reviewed and nowhere else: too few means it moved or changed, too many
+        // means a copy of it was written somewhere else in the same file.
+        let miscounted = (primitiveLines + tagLines + ownFiles).compactMap { line -> String? in
+            let key = "\(line.0): \(line.1)", wanted = reviewedTwice.contains(line.1) ? 2 : 1, found = seen[key, default: 0]
+            return found == wanted ? nil : "\(key) (reviewed \(wanted) time(s), found \(found))"
+        }
         print("choke point: \(chokePoint); calls outside it: \(outside.count)")
         #expect(outside.isEmpty, "a user file can be trashed, renamed, copied or created outside the choke point:\n\(outside.joined(separator: "\n"))")
-        #expect(unused.isEmpty, "these reviewed lines no longer match any line; remove or update them here:\n\(unused.joined(separator: "\n"))")
+        #expect(miscounted.isEmpty, "a reviewed line moved, changed, or was copied; look at it again and update it here:\n\(miscounted.joined(separator: "\n"))")
     }
 
     /// Every line of the engine: file name, line number, the line as written, and its code without comments.
@@ -294,27 +392,33 @@ struct SourceSurfaceTests {
         }
 
         var outside: [String] = []
-        var unused = Set(reviewedOpens.map { "\($0.file): \($0.begins)" } + reviewedWrites.map { "\($0.0): \($0.1)" })
+        var seen: [String: Int] = [:]
+        // Each reviewed line once, except TagStore's own `write(list, to: fd)`, which it calls from its two changes.
+        var wanted: [String: Int] = [:]
+        for open in reviewedOpens { wanted["\(open.file): \(open.begins)"] = 1 }
+        for write in reviewedWrites { wanted["\(write.0): \(write.1)"] = write.0 == "TagStore.swift" ? 2 : 1 }
         for line in Self.coreLines(excluding: ["UserFiles.swift"]) {
             let trimmed = line.raw.trimmingCharacters(in: .whitespaces)
             var excused = true
             let flags = writeFlags(line.code)
             if !flags.isEmpty {
                 if let known = reviewedOpens.first(where: { $0.file == line.file && trimmed.hasPrefix($0.begins) && flags.isSubset(of: $0.flags) }) {
-                    unused.remove("\(known.file): \(known.begins)")
+                    seen["\(known.file): \(known.begins)", default: 0] += 1
                 } else { excused = false }
             }
             if Self.hit(rawWrites, line.code) {
                 if let known = reviewedWrites.first(where: { $0.0 == line.file && line.raw.contains($0.1) }) {
-                    unused.remove("\(known.0): \(known.1)")
+                    seen["\(known.0): \(known.1)", default: 0] += 1
                 } else { excused = false }
             }
             if Self.hit(otherWays, line.code) { excused = false }
             if !excused { outside.append("\(line.file):\(line.number) \(trimmed)") }
         }
+        let miscounted = wanted.filter { seen[$0.key, default: 0] != $0.value }
+            .map { "\($0.key) (reviewed \($0.value) time(s), found \(seen[$0.key, default: 0]))" }.sorted()
         print("opened or written outside the choke point and not reviewed: \(outside.count)")
         #expect(outside.isEmpty, "a file can be opened for writing, or written, on a line nobody reviewed:\n\(outside.joined(separator: "\n"))")
-        #expect(unused.isEmpty, "these reviewed lines no longer match any line; remove or update them here:\n\(unused.sorted().joined(separator: "\n"))")
+        #expect(miscounted.isEmpty, "a reviewed line moved, changed, or was copied; look at it again and update it here:\n\(miscounted.joined(separator: "\n"))")
     }
 
     // The support stores keep their own files with helpers that replace or delete at whatever path they are handed
@@ -322,19 +426,40 @@ struct SourceSurfaceTests {
     // They are safe only because of who calls them: the stores, with the app's own paths (and `writeNew` with the one
     // export the user names in a save panel, never replacing). So nobody else may call them. Permissions and file
     // flags are changed only on the reviewed lines, all on the app's own files: nothing unlocks or re-modes a user's.
+    // Since the peer review of 13:37 (W2) no file is trusted as a whole here either: every CALL to one of those helpers
+    // is a reviewed line, with what it is handed. A new `PrivateFiles.removeFile(somePath)` inside a store would be
+    // a new way to delete at a path, and fails this test until someone reads it.
     @Test func ownFileHelpersAndPermissionChangesStayInTheSupportStores() throws {
-        let storeHelpers = try Self.regexes(["PrivateFiles\\.(?:writeAtomic|writeNew|removeFile|ensureDirectory)\\(", call("writeAtomic"),
-                                             call("writeNew"), call("writeTemp"), call("removeFile"), call("ensureDirectory")])
-        let journalHelpers = try Self.regexes(["\\bensurePrivateFolder\\(", "\\bensurePrivateFile\\("])
-        let permissionCalls = try Self.regexes([call("chmod"), call("fchmod"), "\\bfchmodat\\(", "\\bl?chflags\\(", "\\bfchflags\\(", call("chown"),
-                                                "\\b[fl]chown\\(", "\\bsetAttributes\\(", "\\bsetResourceValues?\\(", call("utimes"),
-                                                "\\b[fl]utimes\\(", "\\butimensat\\(", "\\bfutimens\\(", "\\bf?setattrlist\\("])
-        let reviewedPermissions: [(String, String)] = [
-            ("OperationLog.swift", "if mkdir(path, 0o700) == 0 { chmod(path, 0o700); return }"),                              // the journal's folder
-            ("OperationLog.swift", "fchmod(fd, 0o600)"),                                                                     // the journal file
-            ("RootAccess.swift", "if st.st_mode & 0o077 != 0, chmod(path, 0o700) != 0 { throw Failure.system(errno) }"),     // the support folder
-            ("RootAccess.swift", "guard fchmod(fd, mode) == 0, fullSync(fd) else { throw Failure.system(errno) }"),          // the store's own temporary
+        let helperPatterns = ["PrivateFiles\\.(?:writeAtomic|writeNew|removeFile|ensureDirectory)\\(", call("writeAtomic"), call("writeNew"),
+                              call("writeTemp"), call("removeFile"), call("ensureDirectory"),
+                              "(?:Self|OperationLog)\\.ensurePrivate(?:Folder|File)\\(", call("ensurePrivateFolder"), call("ensurePrivateFile")]
+        let reviewedHelperCalls = [
+            Reviewed("MutationLease.swift", "try OperationLog.ensurePrivateFolder(folder.deletingLastPathComponent().path, mayAlreadyExist: true)"),  // the support folder
+            Reviewed("MutationLease.swift", "try OperationLog.ensurePrivateFolder(folder.path, mayAlreadyExist: true)"),                              // the journal's folder
+            Reviewed("OperationLog.swift", "try Self.ensurePrivateFolder(folder.deletingLastPathComponent().path, mayAlreadyExist: true)"),
+            Reviewed("OperationLog.swift", "try Self.ensurePrivateFolder(folder.path, mayAlreadyExist: true)"),
+            Reviewed("OperationLog.swift", "try Self.ensurePrivateFile(path)"),                                                                       // the journal file
+            Reviewed("RootAccess.swift", "try PrivateFiles.ensureDirectory(supportDirectory)"),
+            Reviewed("RootAccess.swift", "try PrivateFiles.removeFile(filePath)"),                                     // the list of added folders, when the last one is removed
+            Reviewed("RootAccess.swift", "try PrivateFiles.writeAtomic(try encoder.encode(stored), to: filePath)"),    // the list of added folders
+            Reviewed("RootAccess.swift", "let temp = try writeTemp(data, besides: path, mode: 0o600)"),               // inside writeAtomic
+            Reviewed("RootAccess.swift", "let temp = try writeTemp(data, besides: path, mode: mode)"),                // inside writeNew
+            Reviewed("RuleSetStore.swift", "try PrivateFiles.ensureDirectory(support)"),
+            Reviewed("RuleSetStore.swift", "try PrivateFiles.ensureDirectory(folder)"),
+            Reviewed("RuleSetStore.swift", "try PrivateFiles.writeAtomic(data, to: path(for: ruleSet.id))"),           // a rule set, named by its id
+            Reviewed("RuleSetStore.swift", "do { try PrivateFiles.removeFile(target) }"),                              // a rule set the user deletes, by id
+            Reviewed("RuleSetStore.swift", "try PrivateFiles.writeNew(data, to: Paths.standardized(url), mode: 0o644)"),   // the export: the save panel's place, never replacing
         ]
+        let permissionPatterns = [call("chmod"), call("fchmod"), "\\bfchmodat\\(", "\\bl?chflags\\(", "\\bfchflags\\(", call("chown"),
+                                  "\\b[fl]chown\\(", "\\bsetAttributes\\(", "\\bsetResourceValues?\\(", call("utimes"),
+                                  "\\b[fl]utimes\\(", "\\butimensat\\(", "\\bfutimens\\(", "\\bf?setattrlist\\("]
+        let reviewedPermissions = [
+            Reviewed("OperationLog.swift", "if mkdir(path, 0o700) == 0 { chmod(path, 0o700); return }"),                              // the journal's folder
+            Reviewed("OperationLog.swift", "fchmod(fd, 0o600)"),                                                                     // the journal file
+            Reviewed("RootAccess.swift", "if st.st_mode & 0o077 != 0, chmod(path, 0o700) != 0 { throw Failure.system(errno) }", 2),  // the support folder, found or just made
+            Reviewed("RootAccess.swift", "guard fchmod(fd, mode) == 0, fullSync(fd) else { throw Failure.system(errno) }"),          // the store's own temporary
+        ]
+        let storeHelpers = try Self.regexes(helperPatterns), journalHelpers: [NSRegularExpression] = [], permissionCalls = try Self.regexes(permissionPatterns)
         for breach in ["try PrivateFiles.removeFile(path)", "try PrivateFiles.writeAtomic(data, to: path)", "try writeNew(data, to: path, mode: 0o644)",
                        "try OperationLog.ensurePrivateFolder(path, mayAlreadyExist: true)", "_ = chmod(path, 0o644)", "_ = chflags(path, 0)",
                        "try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: path)", "_ = fchflags(fd, 0)"] {
@@ -347,18 +472,10 @@ struct SourceSurfaceTests {
                     "the fence flags a line that is not a breach: \(fine)")
         }
 
-        var outside: [String] = []
-        var unused = Set(reviewedPermissions.map { "\($0.0): \($0.1)" })
-        for line in Self.coreLines() {
-            let shown = "\(line.file):\(line.number) \(line.raw.trimmingCharacters(in: .whitespaces))"
-            if Self.hit(storeHelpers, line.code), !["RootAccess.swift", "RuleSetStore.swift"].contains(line.file) { outside.append(shown) }
-            if Self.hit(journalHelpers, line.code), !["OperationLog.swift", "MutationLease.swift"].contains(line.file) { outside.append(shown) }
-            if Self.hit(permissionCalls, line.code) {
-                if let known = reviewedPermissions.first(where: { $0.0 == line.file && line.raw.contains($0.1) }) {
-                    unused.remove("\(known.0): \(known.1)")
-                } else { outside.append(shown) }
-            }
-        }
+        let helpers = try Self.audit(helperPatterns, reviewed: reviewedHelperCalls)
+        let permissions = try Self.audit(permissionPatterns, reviewed: reviewedPermissions)
+        let outside = helpers.outside + permissions.outside
+        let unused = helpers.miscounted + permissions.miscounted
         print("own-file helpers called, or permissions changed, outside the support stores: \(outside.count)")
         #expect(outside.isEmpty, "an own-file helper is called, or a permission changed, where nobody reviewed it:\n\(outside.joined(separator: "\n"))")
         #expect(unused.isEmpty, "these reviewed lines no longer match any line; remove or update them here:\n\(unused.sorted().joined(separator: "\n"))")
@@ -465,24 +582,57 @@ struct SourceSurfaceTests {
         // And nobody outside the enum can reach it: the function is private, so a second caller would not compile.
     }
 
-    // Invariant 2 (SEC-032 guard): code that touches user files has no path that deletes or truncates.
-    @Test func engineHasNoDeletionOrTruncation() {
-        let hits = scan(Self.coreSources, [
-            "removeItem\\(", call("unlink"), call("unlinkat"), call("rmdir"), call("removefile"), call("truncate"),
-            call("ftruncate"), "replaceItemAt", "replaceItem\\(", "RENAME_SWAP", call("exchangedata"),
-            // A copy that removes its source, and an open that empties the file it opens, are deletions by another name.
-            "COPYFILE_MOVE", "COPYFILE_UNLINK", "\\bO_TRUNC\\b",
-        ], marker: "squaredaway:allow-delete", exemptFiles: supportStoreFiles)
-        #expect(hits.isEmpty, "deletion surface in SquaredAwayCore:\n\(listing(hits))")
+    // Invariant 2 (SEC-032 guard): the engine has no path that deletes or truncates. W2 of the peer review: until
+    // 2026-11-28 13:40 this rail skipped five files whole (the support stores and the journal) and let a comment
+    // excuse its own line. The journal file is no longer only a journal: since SEC-053 and AS-038 it starts the
+    // removal of copy folders in the user's folders, so a deletion written there has to be seen. Now every engine
+    // file is scanned and exactly five lines are excused, each read and each deleting only a file of the app's own:
+    // its own temporary on a failed write (three lines), a support-store file (`removeFile`, whose callers
+    // `ownFileHelpersAndPermissionChangesStayInTheSupportStores` fences), and a rule store's own stale temporary.
+    @Test func engineHasNoDeletionOrTruncation() throws {
+        let patterns = ["removeItem\\(", call("unlink"), call("unlinkat"), call("rmdir"), call("removefile"), call("truncate"),
+                        call("ftruncate"), "replaceItemAt", "replaceItem\\(", "RENAME_SWAP", call("exchangedata"),
+                        // A copy that removes its source, and an open that empties the file it opens, are deletions by another name.
+                        "COPYFILE_MOVE", "COPYFILE_UNLINK", "\\bO_TRUNC\\b"]
+        let reviewed = [
+            Reviewed("RootAccess.swift", "unlink(temp)", 2),                                                          // writeAtomic, writeNew: the temporary of a write that failed
+            Reviewed("RootAccess.swift", "defer { close(fd); if !ok { unlink(temp) } }"),                             // writeTemp: the same
+            Reviewed("RootAccess.swift", "if unlink(path) != 0, errno != ENOENT { throw Failure.system(errno) }"),    // removeFile: a support-store file
+            Reviewed("RuleSetStore.swift", "unlink(path)"),                                                           // an hour-old temporary of the store's own, by exact name shape
+        ]
+        let compiled = try Self.regexes(patterns)
+        for breach in ["try FileManager.default.removeItem(at: url)", "_ = unlink(path)", "_ = Darwin.unlink(path)", "_ = rmdir(path)",
+                       "let fd = open(path, O_WRONLY | O_TRUNC)", "_ = Darwin.truncate(path, 0)", "flags |= copyfile_flags_t(COPYFILE_MOVE)"] {
+            #expect(Self.hit(compiled, breach), "the fence does not see this deletion: \(breach)")
+        }
+        let (outside, miscounted) = try Self.audit(patterns, reviewed: reviewed)
+        print("deleting or truncating lines in the engine that nobody reviewed: \(outside.count)")
+        #expect(outside.isEmpty, "deletion surface in SquaredAwayCore:\n\(outside.joined(separator: "\n"))")
+        #expect(miscounted.isEmpty, "a reviewed deleting line moved, changed, or was copied:\n\(miscounted.joined(separator: "\n"))")
     }
 
-    // Invariant 3 (SEC-001): user-file moves must be atomic no-replace (renamex_np RENAME_EXCL).
-    // copyItem is not flagged: on this Mac it never replaced a racing file (PlatformHazardTests), but SR-C5
-    // still requires copying to a partial name with COPYFILE_EXCL; that is checked by review.
-    @Test func engineUsesNoReplacePrimitives() {
-        let hits = scan(Self.coreSources, ["moveItem\\(", call("rename"), call("renameat"), call("renamex_np") + "(?![^\\n]*RENAME_EXCL)"],
-                        marker: "squaredaway:reviewed-no-replace", exemptFiles: supportStoreFiles)
-        #expect(hits.isEmpty, "replace-capable move calls (use renamex_np with RENAME_EXCL):\n\(listing(hits))")
+    // Invariant 3 (SEC-001): moves must be atomic no-replace (renamex_np RENAME_EXCL). No file is exempt (W2). Two
+    // lines are excused, both in the support store's own writer: the atomic replacement of a support-store file by
+    // its new version, and the never-replacing creation of a new file (the constant it passes is pinned below).
+    // copyItem appears nowhere (`userFilesAreChangedOnlyInTheChokePoint`), and the copy's own no-replace flags are
+    // pinned there.
+    @Test func engineUsesNoReplacePrimitives() throws {
+        let patterns = ["moveItem\\(", call("rename"), call("renameat"), call("renamex_np") + "(?![^\\n]*RENAME_EXCL)"]
+        let reviewed = [
+            Reviewed("RootAccess.swift", "if rename(temp, path) != 0 {"),                         // writeAtomic: a support-store file replaced by its new version
+            Reviewed("RootAccess.swift", "if renamex_np(temp, path, renameExclusive) != 0 {"),    // writeNew: never replaces; the constant is RENAME_EXCL
+        ]
+        let compiled = try Self.regexes(patterns)
+        for breach in ["try FileManager.default.moveItem(at: a, to: b)", "guard rename(a, b) == 0 else { return }", "guard Darwin.rename(a, b) == 0 else { return }",
+                       "_ = renamex_np(a, b, 0)"] {
+            #expect(Self.hit(compiled, breach), "the fence does not see this replace-capable move: \(breach)")
+        }
+        #expect(!Self.hit(compiled, "let moved = renamex_np(path, aside, UInt32(RENAME_EXCL)) == 0"), "the fence flags a never-replacing rename")
+        let (outside, miscounted) = try Self.audit(patterns, reviewed: reviewed)
+        #expect(outside.isEmpty, "replace-capable move calls (use renamex_np with RENAME_EXCL):\n\(outside.joined(separator: "\n"))")
+        #expect(miscounted.isEmpty, "a reviewed line moved, changed, or was copied:\n\(miscounted.joined(separator: "\n"))")
+        let store = Self.coreSources.first { $0.lastPathComponent == "RootAccess.swift" }.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        #expect(store.contains("let renameExclusive: UInt32 = 0x0000_0004"), "the constant the support store's never-replacing rename passes is no longer RENAME_EXCL (4)")
     }
 
     // SEC-040: "inside" must be decided on bytes. String.hasPrefix / hasSuffix compare grapheme clusters, so a name
@@ -491,14 +641,14 @@ struct SourceSurfaceTests {
     @Test func pathContainmentIsByteWise() {
         let pathFiles: Set<String> = ["Paths.swift", "ProtectedPaths.swift", "SafetyGate.swift", "FileOps.swift"]
         let hits = scan(Self.coreSources.filter { pathFiles.contains($0.lastPathComponent) },
-                        ["\\.hasPrefix\\(", "\\.hasSuffix\\("], marker: "squaredaway:name-check-ok")
+                        ["\\.hasPrefix\\(", "\\.hasSuffix\\("])
         #expect(hits.isEmpty, "grapheme-based prefix/suffix tests on paths (use the utf8 view):\n\(listing(hits))")
     }
 
     // SQL (SEC-033 guard): no string-built SQL, no extension loading, no SQLITE_STATIC on temporary strings.
     @Test func sqlIsParameterized() {
         let sqlShape = "\"[^\"]*\\b(SELECT\\s|INSERT\\s|UPDATE\\s|DELETE\\s|REPLACE\\s|CREATE\\s+(TABLE|INDEX)|DROP\\s|ALTER\\s|PRAGMA\\s|ATTACH\\s)[^\"]*\\\\\\("
-        let built = scan(Self.coreSources, [sqlShape], marker: "squaredaway:sql-literal-ok")
+        let built = scan(Self.coreSources, [sqlShape])   // no comment excuses a line; the reviewed sites are listed at the top
         let unsafe = scan(Self.coreSources, ["load_extension", "SQLITE_STATIC", call("sqlite3_mprintf"), "sqlite3_exec\\([^,]+,\\s*[a-z]"])
         #expect(built.isEmpty, "string-built SQL:\n\(listing(built))")
         #expect(unsafe.isEmpty, "unsafe SQLite use:\n\(listing(unsafe))")

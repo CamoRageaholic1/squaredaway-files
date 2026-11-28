@@ -740,10 +740,25 @@ All retests ran inside the write jail against committed code (commit in the Stat
     whatever path they are handed, so only the stores may call them; permissions and file flags are changed on four
     reviewed lines, all on the app's own files. On `5f75484`: 0.
   - `engineHasNoDeletionOrTruncation` now also refuses `COPYFILE_MOVE`, `COPYFILE_UNLINK` and `O_TRUNC`.
-  Limits, stated plainly: these are scans of source text by name. They do not see a call made through a function
-  value or a system call I did not list, they read the working tree (so they see uncommitted edits, while the
-  engine under test in my runs is built from a commit), and a reviewed line that changes fails the test on
-  purpose until someone looks at it again. One thing I had written wrongly in the first version of the fence: the
+  **Two holes in this fence, found by the second reader's peer review at 13:37 and closed at 13:55; neither was
+  breached (no such line existed).** (W1) Every call pattern refused anything written after a dot, so that
+  `x.unlink(` would not be taken for the system call, and with that it also let `Darwin.unlink(path)` through, in
+  every rail. That spelling is the only way to reach the system call from inside a type that has a method of the
+  same name, and those types are the sensitive ones. Now the call patterns accept a system module in front, and
+  `noCallIsDisguised` refuses outright, anywhere under Sources: a module-qualified call, a call through a
+  backtick-quoted name, and a system function used as a value. (W2) The deletion rail and the no-replace rail
+  skipped five files whole (the support stores and the journal), and a comment in the source could excuse its own
+  line. The journal file now starts removals in the user's folders, so a deletion written there had to be seen.
+  Now no file is exempt in any rail and no comment excuses anything: every excused line is listed in the test with
+  its file, its text and how many lines of that file carry it, so a line that moved fails and a copy of a reviewed
+  line pasted elsewhere in the same file fails too. That covers five deleting lines (each a file of the app's
+  own), two rename lines in the support store's writer, fifteen calls to the support stores' own
+  write-or-delete-at-a-path helpers, the calls to the two private copy helpers, and the reviewed sites of the
+  general scans. A pattern that does not compile now fails the test instead of silently fencing nothing.
+  Limits, stated plainly: these are scans of source text by name. They do not see a system call I did not list or
+  a call reached through something I did not think of, they read the working tree unless run from a commit
+  snapshot (my runner does the latter since 12:30), and a reviewed line that changes fails the test on purpose
+  until someone looks at it again. One thing I had written wrongly in the first version of the fence: the
   support-store writers are not only for the app's support folder. `PrivateFiles.writeNew` also writes the one
   rule-set export, at the place the user names in a save panel, created new and never replacing
   (`RuleSetStore.swift:147`).
@@ -927,6 +942,11 @@ All retests ran inside the write jail against committed code (commit in the Stat
 - Apple's frameworks and Quick Look generators: out of scope (`THREAT_MODEL.md`).
 
 ## Mistakes of mine this pass (so nobody repeats them)
+- My source fence had two holes that I did not see and a second reader did (13:37): it was blind to
+  `Darwin.unlink(path)` and every other module-qualified call, and two of its rails trusted five files whole and
+  let a source comment excuse its own line. I had written "nothing is exempt by default" at the top of that file.
+  Nothing had gone through either hole. The fence that guards the engine needs the same independent read as the
+  engine; I had asked for none.
 - A test of mine grew weaker without my noticing. The SEC-053 forgery "an ordinary folder inside the added
   folders, true identity" was written when the journal recorded only the copy folder's inode. When it also began to
   record the volume, my forged entry (no volume) was refused for that, earlier, and no longer reached the proof it
