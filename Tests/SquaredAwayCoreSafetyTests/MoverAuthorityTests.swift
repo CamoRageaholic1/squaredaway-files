@@ -117,6 +117,150 @@ struct MoverAuthorityTests {
         #expect(targetIsOwn == true, "the journaled copy must be the file the engine made")
     }
 
+    // MARK: AC8 (fable-review and Mythos, 2026-11-28 14:39): a folder the engine made is known by what was made
+
+    /// AC8, the copy folder itself: the engine makes its hidden folder and then opens it by name. If someone
+    /// else's folder stands at that name by then, it must not be used: nothing is copied into it, it is not
+    /// sent to the Trash, and the original stays. Two kinds: a folder with a file in it, and an empty folder
+    /// that is older than this step. (An empty folder made in that same instant cannot be told from the
+    /// engine's own and holds nothing of anyone's; opus 15:01. That case is not tested.)
+    @Test(.enabled(if: SafetyDiskImage.shared != nil), arguments: PlantedFolder.allCases)
+    func aFolderThatTookTheNameOfTheNewCopyFolderIsNeverUsedOrTrashed(_ kind: PlantedFolder) async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let (image, destinationRoot) = try secondVolume(); defer { image.detach() }
+        let source = try f.file("ac8-\(UUID().uuidString).txt", "the verified original")
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        let held = image.mount.appendingPathComponent("held-\(UUID().uuidString)")
+        var mover = Mover(gate: SafetyGate(grantedRoots: [f.root, destinationRoot]))
+        let temp = Mutex<String?>(nil)
+        mover.onStart = { path, _ in temp.set(path) }
+        let plantedAt = Mutex<String?>(nil), once = NSLock()
+        UserFiles.betweenFolderCreateAndOpen = {
+            once.lock(); defer { once.unlock() }
+            guard plantedAt.get() == nil, let t = temp.get() else { return }
+            guard rename(t, held.path) == 0 else { return }           // park the engine's new empty folder
+            if plantFolder(kind, at: t) { plantedAt.set(t) }
+        }
+        defer { UserFiles.betweenFolderCreateAndOpen = nil }
+        var thrown: Error?, message: String?
+        do { message = try await moveAsApply(mover, from: source, to: destination, expected: try #require(FileIdentity.of(source.path))) }
+        catch { thrown = error }
+        UserFiles.betweenFolderCreateAndOpen = nil
+        let planted = try #require(plantedAt.get(), "precondition: the seam put the other folder at the new folder's name")
+        let inside = (try? FileManager.default.contentsOfDirectory(atPath: planted))?.sorted()
+        print("AUTHORITY-NOTE AC8 copy folder (\(kind)): other folder now holds: \(inside.map { "\($0)" } ?? "GONE"); at the destination name: \(text(destination) ?? "nothing"); original: \(text(source) ?? "gone"); message: \(message ?? "none"); error: \(thrown.map { "\($0)" } ?? "none")")
+        #expect(inside == kind.contents, "someone else's folder was written into, emptied or removed")
+        if kind == .holdsAFile { #expect(text(URL(fileURLWithPath: planted + "/theirs.txt")) == "someone else's") }
+        #expect(text(destination) == nil, "nothing may get the destination name through a folder the engine did not make")
+        #expect(text(source) == "the verified original", "the original must stay")
+        #expect(thrown.map { "\($0)" }?.contains("is not the one this step just made") == true, "the refusal must say why")
+    }
+
+    /// AC8, the top of a FOLDER's copy (the one whose identity is journaled as the copy target): if someone
+    /// else's folder stands at that name inside the copy folder, it must not be adopted as this run's copy,
+    /// filled, or sent to the Trash together with the copy folder.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil), arguments: PlantedFolder.allCases)
+    func aFolderThatTookTheNameOfAFolderCopysTopIsNeverAdoptedFilledOrTrashed(_ kind: PlantedFolder) async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let (image, destinationRoot) = try secondVolume(); defer { image.detach() }
+        let source = f.root.appendingPathComponent("ac8-folder-\(UUID().uuidString)", isDirectory: true)
+        try f.fm.createDirectory(at: source, withIntermediateDirectories: false)
+        let inner = source.appendingPathComponent("inner.txt")
+        try Data("the user's file".utf8).write(to: inner)
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent, isDirectory: true)
+        let held = image.mount.appendingPathComponent("held-\(UUID().uuidString)")
+        var mover = Mover(gate: SafetyGate(grantedRoots: [f.root, destinationRoot]))
+        let temp = Mutex<String?>(nil)
+        mover.onStart = { path, _ in temp.set(path) }
+        let journaledTarget = Mutex<FileIdentity?>(nil)
+        mover.onCopyTarget = { identity in journaledTarget.set(identity) }
+        let name = destination.lastPathComponent
+        let plantedAt = Mutex<String?>(nil), once = NSLock()
+        UserFiles.betweenFolderCreateAndOpen = {
+            once.lock(); defer { once.unlock() }
+            guard plantedAt.get() == nil, let t = temp.get() else { return }
+            let top = t + "/" + name
+            var st = stat()
+            guard lstat(top, &st) == 0 else { return }                // the first call makes the copy folder: not yet
+            guard rename(top, held.path) == 0 else { return }         // park the engine's new empty top folder
+            if plantFolder(kind, at: top) { plantedAt.set(top) }
+        }
+        defer { UserFiles.betweenFolderCreateAndOpen = nil }
+        var thrown: Error?, message: String?
+        do { message = try await moveAsApply(mover, from: source, to: destination, expected: try #require(FileIdentity.of(source.path))) }
+        catch { thrown = error }
+        UserFiles.betweenFolderCreateAndOpen = nil
+        let planted = try #require(plantedAt.get(), "precondition: the seam put the other folder at the top folder's name")
+        let inside = (try? FileManager.default.contentsOfDirectory(atPath: planted))?.sorted()
+        let plantedID = FileIdentity.of(planted)
+        var adopted: Bool?
+        if let target = journaledTarget.get(), let plantedID { adopted = target.isSameItem(plantedID) }
+        let atDestination = f.fm.fileExists(atPath: destination.path)
+        print("AUTHORITY-NOTE AC8 folder copy's top (\(kind)): other folder now holds: \(inside.map { "\($0)" } ?? "GONE"); journaled as this run's copy: \(String(describing: adopted)); something at the destination name: \(atDestination); original folder's file: \(text(inner) ?? "gone"); message: \(message ?? "none"); error: \(thrown.map { "\($0)" } ?? "none")")
+        #expect(inside == kind.contents, "someone else's folder was filled, emptied or removed")
+        if kind == .holdsAFile { #expect(text(URL(fileURLWithPath: planted + "/theirs.txt")) == "someone else's") }
+        #expect(adopted != true, "someone else's folder was journaled as this run's copy")
+        #expect(!atDestination, "nothing may get the destination name")
+        #expect(text(inner) == "the user's file", "the original folder must stay as it is")
+        #expect(thrown.map { "\($0)" }?.contains("is not the one this step just made") == true, "the refusal must say why")
+    }
+
+    // MARK: AC9 (fable-review, 2026-11-28 14:39): a link's copy is known as the object that was checked
+
+    /// A link is copied whole and then identified. If another object takes the copy's name in between, it
+    /// must not be taken for the copy: it is not given the destination name, not changed and not sent to
+    /// the Trash, and the original link stays. Two kinds: a regular file, and a link with another text.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil), arguments: PlantedObject.allCases)
+    func anObjectThatTookTheNameOfALinksCopyIsNeverPublishedOrTrashed(_ kind: PlantedObject) async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let (image, destinationRoot) = try secondVolume(); defer { image.detach() }
+        let source = f.root.appendingPathComponent("ac9-\(UUID().uuidString)")
+        try #require(symlink("no-such-target-in-this-fixture", source.path) == 0)
+        let sourceID = try #require(FileIdentity.of(source.path))
+        try #require(sourceID.isSymlink, "precondition: the item to move is a link")
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        let held = image.mount.appendingPathComponent("held-\(UUID().uuidString)")
+        var mover = Mover(gate: SafetyGate(grantedRoots: [f.root, destinationRoot]))
+        let temp = Mutex<String?>(nil)
+        mover.onStart = { path, _ in temp.set(path) }
+        let name = destination.lastPathComponent
+        let plantedAt = Mutex<String?>(nil), once = NSLock()
+        UserFiles.betweenLinkCopyAndIdentity = {
+            once.lock(); defer { once.unlock() }
+            guard plantedAt.get() == nil, let t = temp.get() else { return }
+            let copy = t + "/" + name
+            guard rename(copy, held.path) == 0 else { return }        // park the engine's own copy of the link
+            let ok: Bool
+            switch kind {
+            case .aFile: ok = (try? Data("someone else's".utf8).write(to: URL(fileURLWithPath: copy))) != nil
+            case .aLinkWithAnotherText: ok = symlink("somewhere-else-in-this-fixture", copy) == 0
+            }
+            if ok { plantedAt.set(copy) }
+        }
+        defer { UserFiles.betweenLinkCopyAndIdentity = nil }
+        var thrown: Error?, message: String?
+        do { message = try await moveAsApply(mover, from: source, to: destination, expected: sourceID) }
+        catch { thrown = error }
+        UserFiles.betweenLinkCopyAndIdentity = nil
+        let planted = try #require(plantedAt.get(), "precondition: the seam put the other object at the copy's name")
+        let plantedNow: String?
+        switch kind {
+        case .aFile: plantedNow = text(URL(fileURLWithPath: planted))
+        case .aLinkWithAnotherText: plantedNow = try? f.fm.destinationOfSymbolicLink(atPath: planted)
+        }
+        let atDestination = FileIdentity.of(destination.path) != nil
+        let originalText = try? f.fm.destinationOfSymbolicLink(atPath: source.path)
+        print("AUTHORITY-NOTE AC9 (\(kind)): other object now: \(plantedNow ?? "GONE"); something at the destination name: \(atDestination); original link points to: \(originalText ?? "GONE"); message: \(message ?? "none"); error: \(thrown.map { "\($0)" } ?? "none")")
+        #expect(plantedNow == kind.content, "the object someone else put there was changed, moved or trashed")
+        #expect(!atDestination, "an object the engine did not copy got the destination name")
+        #expect(originalText == "no-such-target-in-this-fixture", "the original link must stay")
+        #expect(FileIdentity.of(source.path)?.isSameItem(sourceID) == true, "the original link must be the same item")
+        #expect(thrown != nil, "the move must be refused, not reported as done")
+    }
+
     /// F2, second place (fable-review 10:13): after the verified copy has been given its name, the copy
     /// folder is discarded. If someone put another file into that folder meanwhile, the folder is not the
     /// engine's empty leftover any more: it must stay, with that file, and the move itself still succeeds.
@@ -402,4 +546,28 @@ struct MoverAuthorityTests {
         #expect(thrown != nil)
         #expect([pushedOut, stayed].compactMap { $0 } == ["payload"], "the bytes must exist exactly once")
     }
+}
+
+/// AC8: what stands at the new folder's name when the engine opens it.
+enum PlantedFolder: String, CaseIterable, Sendable {
+    case holdsAFile, emptyButOlder
+    var contents: [String] { self == .holdsAFile ? ["theirs.txt"] : [] }
+}
+
+/// Makes someone else's folder at `path` (same owner, same narrow mode as the engine asks for): with a file
+/// in it, or empty with a creation date long before this step.
+func plantFolder(_ kind: PlantedFolder, at path: String) -> Bool {
+    guard mkdir(path, 0o700) == 0 else { return false }
+    switch kind {
+    case .holdsAFile:
+        return (try? Data("someone else's".utf8).write(to: URL(fileURLWithPath: path + "/theirs.txt"))) != nil
+    case .emptyButOlder:
+        return (try? FileManager.default.setAttributes([.creationDate: Date(timeIntervalSince1970: 1_000_000_000)], ofItemAtPath: path)) != nil
+    }
+}
+
+/// AC9: what stands at the name of a link's copy when the engine identifies it.
+enum PlantedObject: String, CaseIterable, Sendable {
+    case aFile, aLinkWithAnotherText
+    var content: String { self == .aFile ? "someone else's" : "somewhere-else-in-this-fixture" }
 }

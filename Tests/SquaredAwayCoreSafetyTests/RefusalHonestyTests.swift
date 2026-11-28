@@ -486,13 +486,52 @@ struct RefusalHonestyTests {
         let atDestination = try? String(contentsOf: destination, encoding: .utf8)
         let original = try? f.content(source)
         print("REFUSAL-NOTE R1: step after recovery: \(entry.outcome), message: \(entry.message ?? ""); at the destination: \(atDestination ?? "nothing"); original: \(original ?? "gone")")
-        withKnownIssue("R1: recovery calls the file made for a copy 'copied and verified' and records the step done") {
-            #expect(entry.outcome != .done, "a copy that was never verified was recorded as done")
-            #expect(!(entry.message ?? "").localizedCaseInsensitiveContains("verified"), "the step says verified for a copy that was never verified")
-        }
+        // AS-045: before fa75120 the step was done and said "Copied and verified".
+        #expect(entry.outcome != .done, "a copy that was never verified was recorded as done")
+        #expect(!(entry.message ?? "").localizedCaseInsensitiveContains("verified"), "the step says verified for a copy that was never verified")
         #expect(original == "the whole original, every byte of it", "the original must stay where it is")
         #expect(FileIdentity.of(source.path)?.isSameItem(sourceID) == true, "the original must be the same file")
         #expect(atDestination == "the whole", "the unfinished file must not be changed or removed by recovery")
+    }
+
+    /// The other side of R1, so the fix is known not to refuse everything: the same stop, but the journal
+    /// carries the mark the engine writes after the compare, and the whole copy is at the destination (where
+    /// the engine's own publish puts it). The next launch may call that copied and verified.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aCopyTheJournalMarksVerifiedIsStillAdoptedAfterAStop() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let image = try SafetyDiskImage(megabytes: 64); defer { image.detach() }
+        let f = try SafetyFixture(on: volume)
+        let made = image.mount.appendingPathComponent("SquaredAwaySafety-r1-\(UUID().uuidString)")
+        try f.fm.createDirectory(at: made, withIntermediateDirectories: false)
+        let destinationRoot = URL(fileURLWithPath: made.resolvingSymlinksInPath().path, isDirectory: true)
+        let source = try f.file("r1-\(UUID().uuidString).txt", "the whole original, every byte of it")
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        let sourceID = try #require(FileIdentity.of(source.path))
+        let runID = UUID(), step = UUID()
+        do {
+            let log = OperationLog(supportDirectory: f.support)
+            let box = destinationRoot.appendingPathComponent(".squaredaway-partial-\(runID.uuidString.prefix(8))-\(step.uuidString.prefix(8))", isDirectory: true)
+            try await log.beginRun(id: runID, date: Date(), ruleSetName: "Stopped after the copy was verified", entries: [
+                OperationLog.Entry(id: step, position: 0, kind: "move", fromPath: source.path, toPath: destination.path, state: .pending, crossVolume: false)])
+            try await log.markStarted(step, original: sourceID, tempPath: box.path, crossVolume: true)
+            try f.fm.createDirectory(at: box, withIntermediateDirectories: false)
+            let boxID = try #require(FileIdentity.of(box.path))
+            try await log.recordTempIdentity(step, device: boxID.device, inode: boxID.inode)
+            let copy = box.appendingPathComponent(source.lastPathComponent)
+            try Data("the whole original, every byte of it".utf8).write(to: copy)
+            let copyID = try #require(FileIdentity.of(copy.path))
+            try await log.recordCopy(step, copyInode: copyID.inode, device: copyID.device, verified: true)   // what onCopied writes
+            try f.fm.moveItem(at: copy, to: destination)                                                      // the publish
+        }
+        let root = f.root
+        let p = parts(f, grants: { [root, destinationRoot] })
+        let run = try #require(try await p.undoer.recentRuns(limit: 5).first { $0.id == runID })
+        let entry = try #require(run.entries.first)
+        print("REFUSAL-NOTE R1 control: step after recovery: \(entry.outcome), message: \(entry.message ?? "")")
+        #expect(entry.outcome == .done, "a copy the journal marks verified, found at the destination, is this run's finished copy")
+        #expect((try? String(contentsOf: destination, encoding: .utf8)) == "the whole original, every byte of it")
+        #expect((try? f.content(source)) == "the whole original, every byte of it", "the original must stay where it is")
     }
 
     // MARK: fable-review's S3 (2026-11-28 14:00): undo trusts the recorded result alone

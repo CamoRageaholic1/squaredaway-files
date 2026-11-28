@@ -63,7 +63,8 @@ struct RecoveryReliabilityTests {
         let report = try await engine.undoer.undo(try #require(try await engine.undoer.lastRun()))
         print("RECOVERY-NOTE older copy record: undo restored \(report.restored), skipped \(report.skipped.map { $0.message ?? "" })")
         #expect(report.restored == 0 && report.skipped.count == 1, "a copy that cannot be proven must be left alone")
-        #expect(report.skipped.first?.message?.isEmpty == false, "the step must say why it was left")
+        // AS-043: before fa75120 the sentence was "The record of where this item went does not match the item it was".
+        #expect(report.skipped.first?.message?.contains("older version") == true, "the step must give the true reason: an older record")
         #expect(f.exists(copy) && (try? f.content(copy)) == "contents", "the copy must be untouched")
         #expect(try f.content(originalURL) == "contents")
         #expect(FileIdentity.of(originalURL.path)?.isSameItem(original) == true)
