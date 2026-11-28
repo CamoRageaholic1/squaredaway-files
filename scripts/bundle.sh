@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Wraps .build/local/Arbor (from scripts/build.sh) into .build/local/Arbor.app.
+# Wraps .build/local/Arbor (the binary scripts/build.sh builds; internal name) into .build/local/SquaredAway.app.
 # Usage: ./scripts/bundle.sh [--build] [--debug]
 #   --build  run scripts/build.sh first (release: -O, no DEBUG flag)
 #   --debug  also recompile the app executable with -DDEBUG -Onone -g. Only DEBUG builds contain the
@@ -7,8 +7,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-NAME=Arbor                       # keep in step with AppInfo.name
-BUNDLE_ID=dev.camozeroday.arbor
+NAME=SquaredAway                 # product name; keep in step with AppInfo.name
+BIN=Arbor                        # the compiled executable, still named after the internal module
+BUNDLE_ID=dev.camozeroday.squaredaway
 VERSION=${ARBOR_VERSION:-0.1.0}
 BUILD=${ARBOR_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
 OUT=.build/local
@@ -23,14 +24,14 @@ for arg in "$@"; do
   esac
 done
 (( DO_BUILD || DEBUG )) && ./scripts/build.sh
-[[ -x $OUT/$NAME ]] || { echo "missing $OUT/$NAME; run ./scripts/build.sh first" >&2; exit 1; }
-EXE=$OUT/$NAME
+[[ -x $OUT/$BIN ]] || { echo "missing $OUT/$BIN; run ./scripts/build.sh first" >&2; exit 1; }
+EXE=$OUT/$BIN
 if (( DEBUG )); then
   # Same inputs as scripts/build.sh, plus the DEBUG condition. Links against the libArborCore.a it just built.
   APPSRC=(Sources/Arbor/*.swift(N) Sources/Arbor/**/*.swift(N))
   swiftc -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 -Onone -g -DDEBUG \
-    -I $OUT -L $OUT -lArborCore ${(u)APPSRC} -o $OUT/$NAME-debug
-  EXE=$OUT/$NAME-debug
+    -I $OUT -L $OUT -lArborCore ${(u)APPSRC} -o $OUT/$BIN-debug
+  EXE=$OUT/$BIN-debug
 fi
 
 rm -rf $APP

@@ -42,7 +42,7 @@ struct UndoSheet: View {
                 if s.run.completion != .completed {
                     Label(s.run.completion == .cancelled
                           ? "This run was cancelled part way. Only the finished part is listed."
-                          : "This run needs recovery. Only changes Arbor can prove are listed; others are left alone.",
+                          : "This run needs recovery. Only changes \(AppInfo.name) can prove are listed; others are left alone.",
                           systemImage: "exclamationmark.triangle.fill")
                         .font(.callout).foregroundStyle(.orange)
                 }

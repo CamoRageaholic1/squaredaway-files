@@ -3,12 +3,20 @@ import ArborCore
 
 /// The one place the app's name and identity live. Rename the app here.
 enum AppInfo {
-    static let name = "Arbor"
-    static let bundleID = "dev.camozeroday.arbor"
+    static let name = "SquaredAway"
+    static let bundleID = "dev.camozeroday.squaredaway"
+    /// Folder under ~/Library/Application Support (the operation journal, rule sets, saved folders).
+    static let supportFolderName = "SquaredAway"
     static let fallbackVersion = "0.1.0"
     static let tagline = "A local-only file organizer built around a file tree."
     static let makersMarkResource = "CamoZeroDay_Makers_Mark_Transparent"
     static let makersMarkLabel = "Engineered by CamoZeroDay. Engineered with intent."
+
+    /// Where the engine keeps its files. The folder is created by the engine, owner-only.
+    static var supportDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(supportFolderName, isDirectory: true)
+    }
 
     static var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? fallbackVersion
