@@ -14,8 +14,10 @@ public enum RuleValidationLimits {
     public static let maximumDays = 100_000
     /// Inline rename, drag and drop, Move to Trash: items in one manual preview.
     public static let maximumManualOperations = 10_000
-    /// Time budget for one regex match against one name; validation probes use less.
-    public static let regexMatchBudget: TimeInterval = 0.05
+    /// Time budget for one regex match against one name (SR-G1).
+    public static let regexMatchBudget: TimeInterval = 0.01
+    /// Time budget for all regex matching in one plan (SR-G1).
+    public static let regexPlanBudget: TimeInterval = 2
 }
 
 /// Validation shared by the rule editor, the rule set store (save and import) and the planner. A rule
@@ -139,15 +141,15 @@ struct CompiledRule: @unchecked Sendable {   // NSRegularExpression is immutable
     }
 
     /// Belt and braces: validation already refuses a rule with no conditions; if one ever got here it matches nothing.
-    func matches(_ item: ItemInfo, now: Date) throws -> Bool {
+    func matches(_ item: ItemInfo, now: Date, budget: RegexBudget = RegexBudget()) throws -> Bool {
         guard !conditions.isEmpty else { return false }
         switch rule.matchMode {
-        case .all: return try conditions.allSatisfy { try test($0, item, now) }
-        case .any: return try conditions.contains { try test($0, item, now) }
+        case .all: return try conditions.allSatisfy { try test($0, item, now, budget) }
+        case .any: return try conditions.contains { try test($0, item, now, budget) }
         }
     }
 
-    private func test(_ m: Matcher, _ item: ItemInfo, _ now: Date) throws -> Bool {
+    private func test(_ m: Matcher, _ item: ItemInfo, _ now: Date, _ budget: RegexBudget) throws -> Bool {
         switch m {
         case .extensions(let exts):
             guard item.kind != .folder else { return false }
@@ -158,8 +160,14 @@ struct CompiledRule: @unchecked Sendable {   // NSRegularExpression is immutable
         case .glob(let glob):
             return glob.matches(item.name)
         case .regex(let regex):
-            guard let hit = RegexGuard.firstMatch(regex, in: item.name) else {
-                throw RuleValidator.fail(rule, "the regular expression took too long on \"\(item.name)\"")
+            let start = Date()
+            let hit = RegexGuard.firstMatch(regex, in: item.name)
+            budget.spent += Date().timeIntervalSince(start)
+            guard let hit else {
+                throw RuleValidator.fail(rule, "the regular expression took too long on \"\(item.name)\"; simplify it")
+            }
+            guard budget.spent <= RuleValidationLimits.regexPlanBudget else {
+                throw RuleValidator.fail(rule, "regular expressions took over \(Int(RuleValidationLimits.regexPlanBudget)) s for this preview; simplify them")
             }
             return hit
         case .sizeAtLeast(let n): return item.size.map { $0 >= n } ?? false
@@ -172,11 +180,14 @@ struct CompiledRule: @unchecked Sendable {   // NSRegularExpression is immutable
     }
 }
 
+/// Regex time spent by one plan.
+final class RegexBudget { var spent: TimeInterval = 0 }
+
 /// ICU regexes backtrack without limit. Every match runs with a time budget (reportProgress lets the
 /// match be stopped from inside), and validation probes a pattern with near-miss strings first.
 enum RegexGuard {
     static let matchBudget = RuleValidationLimits.regexMatchBudget
-    static let probeBudget: TimeInterval = 0.02
+    static let probeBudget: TimeInterval = 0.01
 
     /// nil when the match ran out of time.
     static func firstMatch(_ regex: NSRegularExpression, in text: String, budget: TimeInterval = matchBudget) -> Bool? {

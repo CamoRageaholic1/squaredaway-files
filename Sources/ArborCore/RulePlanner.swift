@@ -24,6 +24,7 @@ public struct RulePlanner: RulePlanning {
         let rules = try ruleSet.rules.filter(\.isEnabled).map(CompiledRule.init)
         let gate = SafetyGate(grantedRoots: await grantedRoots())
         let now = Date()
+        let budget = RegexBudget()
         var drafts: [Draft] = []
         var seenRoots = Set<String>()
 
@@ -33,7 +34,7 @@ public struct RulePlanner: RulePlanning {
             let entries = try FileSystemScanner.listChildren(of: URL(fileURLWithPath: rootPath))
             var sequence: [UUID: Int] = [:]
             for info in entries {
-                guard let rule = try rules.first(where: { try $0.matches(info, now: now) }) else { continue }
+                guard let rule = try rules.first(where: { try $0.matches(info, now: now, budget: budget) }) else { continue }
                 sequence[rule.rule.id, default: 0] += 1
                 guard let op = operation(rule, for: info, root: rootPath, seq: sequence[rule.rule.id]!) else { continue }
                 let verdict = gate.check(op, expectedSource: info.snapshot)
