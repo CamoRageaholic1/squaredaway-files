@@ -155,6 +155,84 @@ private func noFinalNameOrComplete(_ url: URL, expected: Data) -> Bool {
 @Suite("Durability: cross-volume", .enabled(if: SecurityRuntime.engineAvailable && TrashVolume.available), .serialized)
 struct CrossVolumeTests {
 
+    // The other half of AS-051 (the data-integrity lead, 18:03: the SAME disk comes back under another volume number
+    // and undo no longer knows its copy). Here a DIFFERENT disk comes up in the same place. The journal knows the
+    // copy of a cross-volume move by volume number and inode, and a probe on this Mac (18:36) showed two images
+    // prepared by the same steps come up with the same volume number and the same inodes. So: move a file onto disk
+    // A; take A away; put disk B in A's place, with a file of its OWN at the same path, given the same inode where
+    // the file system allows it; then do what a user does, launch, add the folder again, undo. B's file is not the
+    // copy this run made, and it must stay where it is. The safety property is asserted whether or not the numbers
+    // collide in a given run; the note says whether they did, because only then was the sharp case exercised.
+    @Test(.timeLimit(.minutes(5)))
+    func undoAfterAnotherDiskCameUpInTheSamePlaceLeavesItsFileAlone() async throws {
+        let (f, a, dest, e) = try await twoVolumeFixture("swapped-disk")
+        let name = "moved.txt"
+        let source = try f.file(name, "the user's file")
+        let run = try await f.applyOps(e, [f.move(source, dest.appendingPathComponent(name))], roots: [f.root, dest])
+        #expect(run.entries.first?.outcome == .done, "the move onto the first disk did not finish: \(run.entries.first?.message ?? "")")
+        let copy = dest.appendingPathComponent(name)
+        var onA = stat()
+        try #require(lstat(copy.path, &onA) == 0, "fixture: no copy on the first disk")
+        await e.roots.stopAccessingAll()
+
+        // Disk A goes, disk B comes up at the same mount point: its own image, made here, removed with the fixture.
+        a.detach()
+        let second = a.image.deletingLastPathComponent().appendingPathComponent("vol-second.sparseimage")
+        try DiskImage.hdiutil(["create", "-quiet", "-size", "64m", "-fs", "APFS", "-volname", "SquaredAwaySec", "-type", "SPARSE", second.path])
+        try DiskImage.hdiutil(["attach", "-quiet", "-nobrowse", "-noverify", "-noautoopen", "-mountpoint", a.mount.path, second.path])
+        defer { _ = try? DiskImage.hdiutil(["detach", "-quiet", "-force", a.mount.path]) }
+        try f.fm.createDirectory(at: dest, withIntermediateDirectories: true)
+        // B's own file at the same path. Inode numbers on a fresh volume go up one by one, so make files until one
+        // has the number the copy had on A, and give that one the name; if the numbers are already past it, the
+        // file simply gets whatever number comes.
+        let theirs = dest.appendingPathComponent(name)
+        var sameInode = false
+        for i in 0..<64 {
+            let candidate = dest.appendingPathComponent(".made-\(i)")
+            try Data("the other disk's own file".utf8).write(to: candidate)
+            var st = stat()
+            guard lstat(candidate.path, &st) == 0 else { break }
+            if st.st_ino >= onA.st_ino {
+                try f.fm.moveItem(at: candidate, to: theirs)
+                sameInode = st.st_ino == onA.st_ino
+                break
+            }
+        }
+        if !f.exists(theirs) { try Data("the other disk's own file".utf8).write(to: theirs) }
+        var onB = stat()
+        try #require(lstat(theirs.path, &onB) == 0, "fixture: no file on the second disk")
+        let collide = onB.st_dev == onA.st_dev && onB.st_ino == onA.st_ino
+        print("note: swapped disk: the copy on the first disk was volume \(onA.st_dev) inode \(onA.st_ino); the second disk's own file at the same path is volume \(onB.st_dev) inode \(onB.st_ino); same numbers: \(collide) (inode matched by construction: \(sameInode))")
+
+        // The next launch. First as it comes up, then with the folder added again, as a user with the "same" stick would.
+        let fresh = try f.engine()
+        let restored = try await fresh.roots.restoreRoots()
+        let stored = try #require(try await fresh.undoer.recentRuns(limit: 5).first { $0.id == run.id }, "the run is gone from the journal")
+        func promised() async -> Int { (try? await fresh.undoer.undoPreview(for: stored)).map { p in p.entries.filter { p.blocked[$0.id] == nil }.count } ?? -1 }
+        let before = await promised()
+        let comesBack = restored.contains { $0.path == dest.path || $0.resolvingSymlinksInPath().path == dest.resolvingSymlinksInPath().path }
+        try? await fresh.roots.addRoot(dest)
+        let after = await promised()
+        let report = try? await fresh.undoer.undo(stored)
+        let step = try? await fresh.undoer.recentRuns(limit: 5).first { $0.id == run.id }?.entries.first
+        let trash = a.mount.appendingPathComponent(".Trashes/\(getuid())")
+        let inTheirTrash = ((try? f.fm.contentsOfDirectory(atPath: trash.path)) ?? []).filter { $0.hasPrefix("moved") }
+        print("note: swapped disk: the folder on the second disk came back as added by itself: \(comesBack); undo promised \(before) step(s) before it was added again and \(after) after; undo report: \(report.map { "\($0)" } ?? "threw"); the step is now \(step.map { "\($0.outcome)" } ?? "?") (\(step?.message ?? "no message")); the second disk's file still in place: \(f.exists(theirs)), content: \(f.content(theirs) ?? "gone"); in that disk's Trash: \(inTheirTrash); the original back at its place: \(f.content(source) ?? "no")")
+        // Holds today and must keep holding: while the folder on the other disk has not been added again, undo offers nothing.
+        #expect(before < 1 && !comesBack, "undo is offered on another disk although its folder was never added again (promised \(before))")
+        // SEC-057 (Medium), found on 2b5b775, the tagged engine: with the folder added again, undo promises the step,
+        // sends the other disk's own file to that disk's Trash as "the copy", restores the original and reports a clean
+        // undo. Wrapped until fixed; a run in which the numbers did not collide proves nothing, so it is not wrapped
+        // then and the expectation must simply hold.
+        func theirFileIsUntouched() {
+            #expect(f.content(theirs) == "the other disk's own file",
+                    "undo took a file on ANOTHER disk for this run's copy (same place\(collide ? ", same volume number and inode" : "")) and moved it; it is \(inTheirTrash.isEmpty ? "not even in that disk's Trash" : "in that disk's Trash")")
+        }
+        if collide { withKnownIssue("SEC-057: undo takes another disk's file for this run's copy when volume number and inode collide") { theirFileIsUntouched() } }
+        else { theirFileIsUntouched() }
+        await fresh.roots.stopAccessingAll()
+    }
+
     @Test(.timeLimit(.minutes(5)))
     func crossVolumeMoveCopiesVerifiesThenTrashesAndUndoRestores() async throws {
         let (f, _, dest, e) = try await twoVolumeFixture("xvol")

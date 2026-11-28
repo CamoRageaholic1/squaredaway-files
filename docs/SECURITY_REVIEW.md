@@ -11,7 +11,13 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, to anyone but the owner.** **18:10, one change to the 18:00 text below: the
+**Would I ship today? Not yet, to anyone but the owner, and for him on the internal disk only.** **18:45: I
+have an open Medium of my own on the tagged engine, SEC-057: with a DIFFERENT disk in the place of the one a
+file was moved to, and its folder added again, undo can send that disk's own same-named file to its Trash and
+report a clean undo (proved by test; the file is not destroyed). Together with AS-051 below this means external
+disks are not ready: for the trial, add folders on the internal disk only. Neither finding blocks the gate by
+its rule (Medium); both say the tagged commit should not be handed to anyone who moves files onto sticks.**
+**18:10, one change to the 18:00 text below: the
 data-integrity lead found AS-051 (Medium by her ranking, open, not mine) at 18:03 on the tagged commit. After an
 external disk is unplugged and plugged in again under a new volume number, undoing a move ONTO that disk puts the
 original back, leaves the copy on the disk, and reports a clean undo. Nothing is lost; the record is wrong. So
@@ -144,7 +150,8 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
-| SEC-056 | `UserFiles.makeFolder` creates a folder with `mkdirat` and then opens it by name: a directory put at that name between the two calls is adopted as the folder the engine made (the folder sibling of the second vendor's AC7). For the top of a folder copy the adopted directory is journaled as the copy target, and a failed copy then sends it, with whatever it holds, to the Trash | Low | opus | the second reader's AC8 (same finding, posted first). **Narrowed, not closed**, in fa75120: the opened handle must be an empty, new folder of this user's, which bounds the harm but does not prove the folder is the one that was made; the second vendor keeps it **open** (a fresh empty folder swapped in and then filled is still trashed by cleanup), and the mode and birth-time tests are too strict for FAT and exFAT disks. A plan is being agreed (15:30) |
+| SEC-057 | Undo takes a file on ANOTHER disk for this run's copy: the journal knows the copy of a cross-volume move by volume number and inode, and a different disk that comes up in the same place can carry both numbers on a file of its own. With that disk's folder added again, undo sends its file to its Trash, restores the original and reports a clean undo | Medium | opus | **OPEN**, found 18:40 on the tagged engine `2b5b775`; proof `undoAfterAnotherDiskCameUpInTheSamePlaceLeavesItsFileAlone` (known issue). Same root as the audit's AS-051, opposite direction |
+| SEC-056 | `UserFiles.makeFolder` creates a folder with `mkdirat` and then opens it by name: a directory put at that name between the two calls is adopted as the folder the engine made (the folder sibling of the second vendor's AC7). For the top of a folder copy the adopted directory is journaled as the copy target, and a failed copy then sends it, with whatever it holds, to the Trash | Low | opus | the second reader's AC8 (same finding, posted first). **Narrowed, not closed**, in fa75120: the opened handle must be an empty, new folder of this user's, which bounds the harm but does not prove the folder is the one that was made; the second vendor keeps it **open** (a fresh empty folder swapped in and then filled is still trashed by cleanup), and the mode and birth-time tests are too strict for FAT and exFAT disks. A plan is being agreed (15:30). **18:45:** done in `53d615f` and `87e69ab`: the claim is narrowed to "proved empty", and what a copy folder holds is accounted for on the child's own descriptor before it goes to the Trash; the first reader reads AC8 as closed as narrowed at `2b5b775`; the second vendor has not read those commits yet. Held here as closed as narrowed, pending that read |
 | SEC-055 | The recovery report and Check Again take a journal-named place without asking whether it is inside the added folders: for an uncertain step whose item sits outside (forged journal, or a folder since removed from the app) the sheet offers "Check again, then Undo can put it back" and Check Again records the step as done there. Undo then refuses, so nothing on disk changes | Info | opus | **fixed** 8017bf8 + 0d432c9, retested 13:00 (a place outside: not found, not offered, "not inside the folders you added", nothing recorded; the folder the item came from no longer added, the end the second reader found: not offered, the sheet names that folder and says it must be added again; once it is added again the step is offered and undo puts the item back) |
 | SEC-054 | A cross-volume move of a FOLDER killed during the copy leaves its hidden copy folder (up to the full size of the folder) in the destination for good: recovery cannot prove what is inside is its own, leaves it, and no later launch looks again. The original is intact and the step names the place | Low | opus | **fixed** 6b0791a, retested 11:40 (found 11:05 at `5f75484`: 5 of 8 kills left 44 to 96 MB; on `6b0791a` 0 of 12 kills leave anything hidden, and in 7 of 8 the copy folder is in the destination volume's Trash with its copy; a failed copy leaves nothing either) |
 | SEC-053 | Recovery sends whatever exists at the journal's `temp_path` to the Trash, with no identity, containment or name check: a forged interrupted entry gets a never-added file or folder trashed when the journal is next read (at launch) | **High** | opus | **fixed** 38bda54, retested 09:45 (the forged entry gets nothing trashed, outside or inside the added folders; found 09:24 in the journal-side sweep, and independently by astra as R5) |
@@ -183,6 +190,48 @@ owner's trial would be well spent.
 | C-001 | Debug driver / mock env switches in release | (High) | sonnet | **verified fixed** 9134303 |
 
 ## Open findings
+
+### SEC-057 Undo takes a file on another disk for its copy when volume number and inode collide — Medium (OPEN, found 18:40 on the tagged engine 2b5b775)
+**What.** Since `bc8fc33` the journal knows the copy of a cross-volume move by volume number and inode. Both mean
+something only while the disk stays mounted. A probe outside the app (18:36, two test-owned images prepared by the
+same steps, mounted one after the other): both came up as volume 16777241, and the same three items had inodes
+16, 17 and 19 on both. So the pair names the same-placed file on another disk just as well.
+
+**Proof.** `undoAfterAnotherDiskCameUpInTheSamePlaceLeavesItsFileAlone` (CrossVolumeTests), jailed, engine
+`2b5b775`, two test-owned images, two runs with the same result. A file is moved onto disk A (the copy: volume
+16777245, inode 18). A is detached and a different image B is attached at the same mount point, with a file of
+its own, of the same name, at the same path (inode 18 after two other files were made; volume 16777245 again).
+At the next launch the folder on B does not come back as added by itself and undo promises nothing: good, and
+the test requires it. Once the folder is added again, as someone holding the "same" stick would do: undo
+promises the step, puts the original back, sends B's own file to B's Trash as "the copy", and reports restored
+1, skipped none; the step reads "undone" with no message.
+
+**Impact.** A file this run never made, on a disk it never wrote to, goes to that disk's Trash, and the record
+says a clean undo. It is not destroyed. It needs another disk in the same place (the same volume name gives the
+same path), the folder added again, and a same-named file at the same path with the same inode. The last is
+ordinary for two sticks filled the same way, for instance by this app moving the same first file onto each.
+
+**Why Medium.** The wrong item is acted on without a word, in plausible use of two like-named sticks; it is
+recoverable and needs several things at once. It is the opposite direction of the audit's AS-051 (the SAME disk
+under a NEW number is not recognised, found by the data-integrity lead by test at 18:03) and has the same root.
+
+**The same thing in the audit, and a worse case there that is not mine.** The data-integrity lead ran the same
+scenario in the same minutes and posted first (18:40): the audit's AS-052, case A, is this finding; the team name
+is AS-052. Her case B I have not reproduced: a move OFF the disk, undone with another disk in its place, nothing
+arranged (the two disks prepared the same way): undo reports restored 1, the other disk's file is untouched, and
+the run's file is no longer where the move put it on the Mac, while the original sits in the unplugged disk's
+Trash. Where the Mac's copy went was not yet seen when she posted. That case needs no arranged numbers and takes
+the user's own file out of view, so it weighs more than what I proved; she flagged it for a higher ranking by
+the chief, and if AS-052 is ranked High this finding goes with it, because the root is one. What my test adds
+to hers: launched as the app launches, the folder on the other disk is NOT restored from its bookmark, and undo
+offers nothing until the user adds that folder again.
+
+**The fix must guarantee** that the copy of a cross-volume move is known by something that survives an unplug and
+differs between disks (the volume's UUID, journaled and required), or that undo refuses and says where the copy
+may be. Wording the message alone answers AS-051 and not this. Undo also does not compare the copy with the
+original it is about to restore (the first reader's point 7 of 15:20, not placed yet); that comparison would have
+refused this case as well. Not tested by me with a swapped disk: the same pair of numbers as used for the
+temporary copy folder and in recovery.
 
 ### SEC-056 A folder the engine creates is identified by name, not by its creation — Low (the second reader's AC8; narrowed in fa75120, still open)
 **15:30.** `fa75120` makes `makeFolder` check, on the handle it opened, that the folder is empty, this user's, no
