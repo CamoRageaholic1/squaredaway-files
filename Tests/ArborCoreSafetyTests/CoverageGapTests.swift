@@ -140,6 +140,38 @@ struct CrossVolumeSafetyTests {
         await e.roots.stopAccessingAll()
     }
 
+    /// The user empties the Trash after a cross-volume move, then asks for undo. The original no
+    /// longer exists anywhere, so the only safe outcomes are: the verified copy comes back to the old
+    /// place, or undo says it cannot and leaves the copy alone. The bytes must exist exactly once.
+    @Test func undoAfterTrashWasEmptiedBringsTheCopyBackOrLeavesItAlone() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume); let e = try await f.live()
+        let (image, destinationRoot) = try destinationVolume()
+        defer { image.detach() }
+        let source = try f.file("emptied-\(UUID().uuidString).txt", "only copy left")
+        try await e.roots.addRoot(destinationRoot)
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        let preview = try await e.planner.plan(manual: [.move(from: source, to: destination)], roots: [f.root, destinationRoot])
+        let run = try await e.applier.apply(preview, progress: { _ in })
+        let entry = try #require(run.entries.first { $0.outcome == .done })
+        let trash = try #require(entry.sourceTrashPath)
+        try #require(volume.owns(trash))
+        // "Empty Trash" for this one fixture file, inside the test-owned volume only.
+        try f.fm.removeItem(atPath: trash)
+
+        let report = try await e.undoer.undo(run)
+        let atSource = try? f.content(source), atDestination = try? f.content(destination)
+        if report.restored == 1 {
+            #expect(atSource == "only copy left")
+            #expect(atDestination == nil, "after a completed undo the copy must not also stay at the destination")
+        } else {
+            #expect(report.skipped.count == 1)
+            #expect(atDestination == "only copy left", "an undo that could not finish must leave the copy alone")
+        }
+        #expect([atSource, atDestination].compactMap { $0 } == ["only copy left"], "the bytes must exist exactly once")
+        await e.roots.stopAccessingAll()
+    }
+
     @Test func failedCrossVolumeCopyPreservesSource() async throws {
         let volume = try #require(SafetyDiskImage.shared)
         let f = try SafetyFixture(on: volume); let e = try await f.live()
