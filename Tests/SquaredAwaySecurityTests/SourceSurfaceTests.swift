@@ -116,16 +116,25 @@ struct SourceSurfaceTests {
         #expect(hits.isEmpty, "process / script / open surface:\n\(listing(hits))")
     }
 
-    // Chief, 2026-11-28 09:55: the "acts on a path" class is closed by construction. Every action on a USER file (move
-    // to the Trash, rename or publish, create a folder) goes through ONE choke point in SquaredAwayCore, which
-    // re-proves identity and containment itself as its last step before the system call. This test is the fence
-    // around it. The choke point is the one file in Sources/SquaredAwayCore that carries the marker
-    // `squaredaway:user-file-choke-point`; the primitives below may be CALLED only in that file.
-    // Named exceptions, each the app's own file in its support folder and never a user's (exact lines, reviewed):
-    // the journal creating its folder and setting a damaged journal aside, and RootAccess creating its folder and
-    // replacing its own file.
+    // Chief, 2026-11-28 09:55: the "acts on a path" class is closed by construction. Every change to a USER file (move
+    // to the Trash, rename or publish, create a folder) goes through ONE choke point, `UserFiles`
+    // (Sources/SquaredAwayCore/UserFiles.swift, e90f3e5), which reads the added folders inside the action and re-proves
+    // identity and containment as its last step before the system call. This test is the fence around it, two rails:
+    //   1. The raw system calls for those actions appear only in UserFiles.swift, or on the four reviewed lines of the
+    //      two primitives it calls (`FileOps.renameExclusive`, `FileOps.trash`).
+    //   2. Those two primitives are CALLED only from UserFiles.swift.
+    // Named exceptions, each the app's own file in its support folder and never a user's (exact lines, reviewed): the
+    // journal creating its folder and setting a damaged journal aside, and RootAccess creating its folder and
+    // replacing its own file. An exception or primitive line that no longer matches any line fails the test too, so
+    // a moved line cannot leave a hole.
     @Test func userFilesAreChangedOnlyInTheChokePoint() throws {
-        let marker = "squaredaway:user-file-choke-point"
+        let chokePoint = "UserFiles.swift"
+        let primitiveLines: [(String, String)] = [
+            ("FileOps.swift", "var rc = renameatx_np(from.fd, fromName, to.fd, toName, base | UInt32(RENAME_RESOLVE_BENEATH))"),
+            ("FileOps.swift", "if rc != 0, errno == EINVAL { rc = renameatx_np(from.fd, fromName, to.fd, toName, base) }"),
+            ("FileOps.swift", "guard renameatx_np(AT_FDCWD, Paths.canonicalItem(from), to.fd, toName,"),
+            ("FileOps.swift", "try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &resulting)"),
+        ]
         let ownFiles: [(String, String)] = [
             ("OperationLog.swift", "if mkdir(path, 0o700) == 0 { chmod(path, 0o700); return }"),
             ("OperationLog.swift", "let moved = renamex_np(path, aside, UInt32(RENAME_EXCL)) == 0"),
@@ -135,39 +144,52 @@ struct SourceSurfaceTests {
             ("RootAccess.swift", "if rename(temp, path) != 0 {"),
             ("RootAccess.swift", "if renamex_np(temp, path, renameExclusive) != 0 {"),
         ]
-        // Calls, not declarations: `func trash(` and `case rename(` are not calls.
-        let patterns = [
-            "FileOps\\.trash\\(", "(?<![\\w.])(?<!func )trash\\(", "\\btrashItem\\(",
-            "\\brenameatx_np\\(", "\\brenamex_np\\(", "\\brenameat\\(", "(?<![\\w.])(?<!case )(?<!func )rename\\(",
-            "\\bmkdirat\\(", "(?<![\\w.])(?<!func )mkdir\\(", "\\bcreateDirectory\\(",
-        ].compactMap { try? NSRegularExpression(pattern: $0) }
-        try #require(patterns.count == 10, "a pattern in this test does not compile")
+        // Calls, not declarations: `func trash(`, `case trash(` and `case rename(` are not calls, and `UserFiles.trash(`
+        // is a call INTO the choke point (the pattern skips anything written after a dot except the two primitives).
+        let rawCalls = ["\\btrashItem\\(", "\\brenameatx_np\\(", "\\brenamex_np\\(", "\\brenameat\\(", call("rename"),
+                        "\\bmkdirat\\(", call("mkdir"), "\\bcreateDirectory\\("].compactMap { try? NSRegularExpression(pattern: $0) }
+        let primitiveCalls = ["FileOps\\.trash\\(", "FileOps\\.renameExclusive\\(", call("trash"), call("renameExclusive")]
+            .compactMap { try? NSRegularExpression(pattern: $0) }
+        try #require(rawCalls.count == 8 && primitiveCalls.count == 4, "a pattern in this test does not compile")
+        try #require(Self.coreSources.contains { $0.lastPathComponent == chokePoint }, "\(chokePoint) is gone: the choke point moved, update this test")
 
-        var chokePoints: [String] = [], outside: [String] = [], unusedExceptions = ownFiles.map { "\($0.0): \($0.1)" }
-        for url in Self.coreSources {
-            let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        var outside: [String] = []
+        var unused = (primitiveLines + ownFiles).map { "\($0.0): \($0.1)" }
+        func matches(_ regexes: [NSRegularExpression], _ code: String) -> Bool {
+            regexes.contains { $0.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil }
+        }
+        // The fence has to be shown to catch a breach before its silence means anything.
+        for breach in ["_ = try FileOps.trash(path)", "trashed = try trash(srcReal)", "try FileOps.renameExclusive(a, b, c, d)",
+                       "try renameExclusive(path: p, folder, name)", "guard renameatx_np(a, b, c, d, 0) == 0 else { return }",
+                       "guard mkdirat(folder.fd, name, 0o777) == 0 else {", "if rename(temp, path) != 0 {", "if mkdir(path, 0o700) != 0 {",
+                       "try FileManager.default.trashItem(at: url, resultingItemURL: nil)",
+                       "try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)"] {
+            #expect(matches(rawCalls, breach) || matches(primitiveCalls, breach), "the fence does not see this breach: \(breach)")
+        }
+        for fine in ["try await UserFiles.trash(place, expected: id, grants: grants)", "case trash(url: URL)", "case .trash:",
+                     "static func trash(_ path: String) throws -> String? {", "case rename(from: URL, to: URL)",
+                     "try await UserFiles.rename(place, expected: id, from: .added, into: folder, name: name, grants: grants)",
+                     "static func renameExclusive(_ from: Folder, _ fromName: String, _ to: Folder, _ toName: String) throws {"] {
+            #expect(!matches(rawCalls, fine) && !matches(primitiveCalls, fine), "the fence flags a line that is not a breach: \(fine)")
+        }
+        for url in Self.coreSources where url.lastPathComponent != chokePoint {
             let name = url.lastPathComponent
-            if text.contains(marker) { chokePoints.append(name); continue }
+            let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
             for (i, raw) in text.components(separatedBy: "\n").enumerated() {
                 let code = codePart(raw)
-                guard patterns.contains(where: { $0.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil }) else { continue }
-                if let known = ownFiles.first(where: { $0.0 == name && raw.contains($0.1) }) {
-                    unusedExceptions.removeAll { $0 == "\(known.0): \(known.1)" }
+                let isRaw = matches(rawCalls, code), isPrimitiveCall = matches(primitiveCalls, code)
+                guard isRaw || isPrimitiveCall else { continue }
+                // A reviewed line may hold a raw call; nothing excuses a call to a primitive from outside the choke point.
+                if isRaw, !isPrimitiveCall, let known = (primitiveLines + ownFiles).first(where: { $0.0 == name && raw.contains($0.1) }) {
+                    unused.removeAll { $0 == "\(known.0): \(known.1)" }
                     continue
                 }
                 outside.append("\(name):\(i + 1) \(raw.trimmingCharacters(in: .whitespaces))")
             }
         }
-        print("choke point: \(chokePoints.isEmpty ? "none declared" : chokePoints.joined(separator: ", ")); calls outside it: \(outside.count)")
-        // OPEN until the engine lead lands the choke point (chief's order of 09:55). Recorded as a known issue so the
-        // suite stays green meanwhile; when exactly one file carries the marker and no call is left outside it, this
-        // fails on purpose ("known issue was not recorded") and the wrapper comes off.
-        withKnownIssue("the single choke point for actions on user files is not built yet") {
-            #expect(chokePoints.count == 1, "exactly one file in Sources/SquaredAwayCore must carry `\(marker)`; found \(chokePoints)")
-            #expect(outside.isEmpty, "a user file can be trashed, renamed or a folder created outside the choke point:\n\(outside.joined(separator: "\n"))")
-        }
-        // An exception that no longer matches a line is stale and must be removed from this test, not left as a hole.
-        #expect(unusedExceptions.isEmpty, "these named exceptions no longer match any line:\n\(unusedExceptions.joined(separator: "\n"))")
+        print("choke point: \(chokePoint); calls outside it: \(outside.count)")
+        #expect(outside.isEmpty, "a user file can be trashed, renamed or a folder created outside the choke point:\n\(outside.joined(separator: "\n"))")
+        #expect(unused.isEmpty, "these reviewed lines no longer match any line; remove or update them here:\n\(unused.joined(separator: "\n"))")
     }
 
     // The narrow allowance behind the exemption above. `NSWorkspace.shared.open` may appear exactly once in all of
