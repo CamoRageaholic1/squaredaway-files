@@ -132,7 +132,7 @@ Read the note on the row. A skipped move in the result list can still read "Move
 Orange notes still run:
 
 - "Case-only rename (done in two steps)." Let it run. It uses a temporary name.
-- "Different disk: copied, verified, then source trashed." Wait for the copy. If the copy fails, the original should still be where it started. The safety audit marks AS-018 fixed: a journal write that fails after the original is already in the Trash stops the run as needs recovery, instead of saying the original is still at the old path. This note did not repeat that check. If a result says the original is still in place, check the folder and the Trash.
+- "Different disk: copied, verified, then source trashed." That note is for a disk formatted APFS or Mac OS Extended. On exFAT, FAT32, or a network disk the app cannot check, the preview refuses the change before anything is copied. On a disk the app can check, wait for the copy. If the copy fails, the original should still be where it started. The safety audit marks AS-018 fixed: a journal write that fails after the original is already in the Trash stops the run as needs recovery, instead of saying the original is still at the old path. This note did not repeat that check. If a result says the original is still in place, check the folder and the Trash.
 - "Already in place." Nothing will change. It is not counted on Apply.
 
 "Needs recovery" means the app stopped because it could not prove some items. Check those items in Finder before you preview again. The run stays in the log. Undo offers only the changes it can prove.

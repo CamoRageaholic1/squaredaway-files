@@ -58,11 +58,11 @@ A red note means Apply will skip that item. The usual reasons are: the destinati
 
 ## What do the orange notes mean?
 
-They do not skip the item. "Case-only rename (done in two steps)" is a rename that only changes letter case. "Different disk: copied, verified, then source trashed" is a move onto a disk formatted APFS or Mac OS Extended. "Already in place" means the action would not change the item, and it is left out of the Apply count. A move onto exFAT or FAT32 is not an orange note. It is refused before anything is changed.
+They do not skip the item. "Case-only rename (done in two steps)" is a rename that only changes letter case. "Different disk: copied, verified, then source trashed" is a move onto a disk formatted APFS or Mac OS Extended. "Already in place" means the action would not change the item, and it is left out of the Apply count. A change on a disk formatted exFAT or FAT32 is not an orange note. A move onto it, a move off it, a rename, a move to the Trash, and a tag are refused before anything is changed. A network disk the app cannot check is refused the same way.
 
-## Can I move files onto a USB stick?
+## Can I use a USB stick?
 
-Not when that stick is formatted exFAT or FAT32. Many USB sticks use those formats. Version 1 does not move files onto them. It says so before it does anything, and nothing is changed. A disk formatted APFS or Mac OS Extended works. Support for exFAT and FAT32 is later.
+Not when that stick is formatted exFAT or FAT32. Many USB sticks use those formats. Version 1 does not change files on them. A move onto the stick, a move off it, a rename, a move to the Trash, and a tag are refused. It says so before it does anything, and nothing is changed. A disk formatted APFS or Mac OS Extended works. A network disk the app cannot check is refused the same way. Support for exFAT and FAT32 is later.
 
 ## Can I add my home folder, or all of Documents from outside the app?
 
