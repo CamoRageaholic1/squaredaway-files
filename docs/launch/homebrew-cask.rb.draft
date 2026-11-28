@@ -1,0 +1,27 @@
+# DRAFT, NOT FOR POSTING
+#
+# This file is not a Homebrew cask. Do not install it, do not put it in a tap,
+# and do not publish a download. There is no archive, so there is no checksum.
+# The url and sha256 lines are placeholders. Do not replace them with a guessed
+# address or a guessed hash.
+#
+# version is the default of ARBOR_VERSION in scripts/bundle.sh. It is not a git
+# tag and not a published release.
+#
+# The build target in scripts/build.sh is arm64-apple-macosx14.0. The app name
+# and the executable inside the bundle come from scripts/bundle.sh: "SquaredAway
+# Files" and SquaredAwayFiles.
+
+cask "squaredaway-files" do
+  version "0.1.0"
+  sha256 "<sha256>"
+
+  url "<download-url>"
+  name "SquaredAway Files"
+  desc "Local macOS app that previews every file change and removes files only by moving them to the Trash."
+  homepage "<homepage>"
+
+  depends_on arch: :arm64
+
+  app "SquaredAway Files.app"
+end

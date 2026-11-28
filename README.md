@@ -75,6 +75,7 @@ Details are in [docs/PERMISSIONS.md](docs/PERMISSIONS.md).
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Testing](docs/TESTING.md)
+- [Non-goals](docs/NON_GOALS.md)
 - [Rules](docs/RULES.md)
 - [Privacy](docs/PRIVACY.md)
 - [Permissions](docs/PERMISSIONS.md)
