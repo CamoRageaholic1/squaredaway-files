@@ -11,7 +11,18 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet.** **17:25: on `2b5b775` (X5 fixed) my suite passes in all three builds (157
+**Would I ship today? Not yet, to anyone but the owner.** **18:00: the seventh full check is green on `2034c75`
+(engine `2b5b775`; reported by the data-integrity lead at 17:58), and this time it ran my suite as it stands,
+157 tests, with the fences and forged journals of this afternoon in it. No finding of mine is open; SEC-042 and
+SEC-043 are residuals that still await the owner's written acceptance. For the owner's own trial I would say
+yes, on local disks (APFS, Mac OS Extended) with a backup of the folders he adds: everything I could attack by
+test or by forged journal holds on this commit in three builds. For anyone else, not yet, and for one reason
+above the others: the second vendor has not read `87e69ab` or `2b5b775` (after 18:51), and three times today
+that reader found what the rest of us, I included, had missed. Also not shown by any check: a real iCloud
+placeholder, a real USB stick, power loss, the rendered windows and the real privacy prompts; and version 1
+refuses every change on exFAT and FAT disks and on network shares. The gate's own last line stands: it is not
+permission to distribute.** What follows is the text of 17:25 and earlier.
+**17:25: on `2b5b775` (X5 fixed) my suite passes in all three builds (157
 tests; plain, ThreadSanitizer, AddressSanitizer; no reports), with the fences and forged journals for `87e69ab`
 and `2b5b775` in it (see Checked). No finding of mine is open. By the first reader's source read the class is
 closed at `2b5b775` with nothing open beside it, and X5 is verified fixed by the data-integrity lead's test
