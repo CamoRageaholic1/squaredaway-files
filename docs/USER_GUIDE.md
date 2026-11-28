@@ -26,7 +26,7 @@ The first tree is empty. It says "No Folder" and "Add a folder to see it as a tr
 
 Settings (the standard Settings window) has two tabs, General and About. About shows the name, a version and build taken from the app bundle, and the line "A local-only file organizer built around a file tree." The `0.1.0` baked into `scripts/bundle.sh` is that script's default. It is not a published version.
 
-General lists four statements the app is built around: a preview before anything moves, Trash instead of delete, undo from the operation log, and no network and no telemetry.
+General lists four statements: "Every change is shown in a preview before anything moves.", "Nothing is ever deleted. Removed items go to the Trash.", "The newest run can be undone, and a result sheet can undo the run it shows.", and "Fully offline. No network access, no telemetry." Those lines are in `SettingsView.swift`. Undo Last Run still looks through the 25 most recent runs, as [Undoing](#undoing) describes. This guide did not open Settings.
 
 ## Adding a folder
 
@@ -229,7 +229,7 @@ At launch, a banner says "A saved rule set needs fixing" or "N saved rule sets n
 - It does not search subfolders, and it does not match on the words inside a file, on OCR, or on EXIF.
 - It has no duplicate finder and no disk-usage view.
 - It will not permanently delete, and it will not replace a file that is already at the destination.
-- Undo Last Run reaches the newest run only.
+- It does not list older runs. Undo Last Run looks through the 25 most recent and does not offer a run past those.
 - The local bundle is ad hoc. It is not notarized. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 Privacy, including the support folder, is in [PRIVACY.md](PRIVACY.md). The app keeps its own data under `~/Library/Application Support/SquaredAway Files/` (a sandboxed bundle uses the container path in that note). Inside it, `Journal/operations.sqlite` is the operation log, `roots.plist` is the saved folders, and `rulesets/` holds the rule sets. Those files are not your documents. The log stores paths plus identity and recovery metadata, not file contents. The fields are in [PRIVACY.md](PRIVACY.md).

@@ -20,7 +20,7 @@ Strings the app displays from the engine are listed at the end. They live outsid
 
 6. Settings says "Sort new windows by" (`SettingsView.swift`). `AppModel.init` reads `defaultSort` once, and nothing applies a later change to the open window. The app scene is a single window. The label describes a window the user does not get. Suggest either applying the choice to the open tree and renaming the label, or saying it takes effect the next time the app opens. The copy and the behavior need to match. This note does not pick which behavior.
 
-7. Settings says "Every run can be undone from the operation log." Undo Last Run uses the newest run only (`requestUndoLastRun`). Undo This Run… reverses the run that result sheet is showing. There is no list of older runs. Suggest saying that the newest run can be undone, and that the result sheet can undo the run it shows.
+7. The old Settings sentence "Every run can be undone from the operation log." is gone. Settings now says "The newest run can be undone, and a result sheet can undo the run it shows." (`SettingsView.swift`). Undo Last Run still looks through the 25 most recent runs for one that is not undone and still has a completed change (`AppModel.requestUndoLastRun`). The Settings line does not say that. There is still no list of older runs. Suggest mentioning that fallback. This note did not open Settings.
 
 8. The tree header says "Demo data" (`ContentView.swift`). Settings says "Demo mode" (`SettingsView.swift`). Both are `isDemoData`. Suggest one name. The Settings sentence already says the sample is in memory and real files do not change. The header help says the same. Keep that meaning.
 
@@ -46,7 +46,7 @@ Strings the app displays from the engine are listed at the end. They live outsid
 
 19. "N unresolved" on the result sheet (`PlanSheet.swift`) adds pending and needs-recovery counts and does not say what to do. Pending is labeled "Unfinished" and needs-recovery is "Needs recovery" (`Formatting.swift`). The sheet title "Needs recovery" already has a next step (check those items in Finder before doing anything else). The count label does not. Suggest naming the two outcomes instead of "unresolved", and pointing at that Finder check when the count is needs-recovery.
 
-20. "Nothing to undo" / "There is no applied run to reverse." (`AppModel.swift`) is what you get when the newest run was already undone or completed nothing. It does not say older runs are not listed. Suggest adding that only the newest run is offered from this command.
+20. The alert is "Nothing to undo" / "No applied run is left to reverse." (`AppModel.swift`). It appears when none of the 25 most recent runs can be reversed. The old message "There is no applied run to reverse." is gone. The alert still does not say that only those 25 were considered.
 
 21. "Out of date: The selected folder changed." and "Out of date: Folder access changed." (`AppModel.markStale`) are followed by "Make a fresh preview before applying." Refresh Preview replans the request the sheet already has (`refreshPreview` calls `replan` on `session.source`). It does not retarget the sheet at the folder you just selected. The reason can be read as if the sheet followed the selection. Suggest "You selected another folder. This preview is unchanged. Refresh it, or close it and preview the folder you selected." Use the matching sentence for a removed folder.
 

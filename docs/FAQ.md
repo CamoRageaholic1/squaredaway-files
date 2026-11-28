@@ -40,7 +40,7 @@ A path that does not start with `/` is inside the folder you are organizing. `Do
 
 ## Can I undo more than the last run?
 
-Undo Last Run uses the newest run in the log. If that run is already undone, or it completed nothing, the alert is "Nothing to undo." The result sheet's Undo This Run… reverses the run that sheet is showing, which matters if you want that run rather than a newer one. There is no list of older runs.
+Undo Last Run looks at the newest run. If that run is already undone, or it completed nothing, the app offers the next run it can still reverse, from the 25 most recent runs. If none of those can be reversed, the alert is "Nothing to undo" / "No applied run is left to reverse." There is no list of older runs. Undo This Run… on a result sheet reverses the run that sheet is showing. Settings says "The newest run can be undone, and a result sheet can undo the run it shows." Read from `AppModel.requestUndoLastRun` and `SettingsView.swift`. This note did not click through it.
 
 Undo skips an item whose original place is now taken. It does not overwrite. Command-Z in a text field is text undo, not this.
 

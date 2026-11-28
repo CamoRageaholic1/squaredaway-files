@@ -14,8 +14,9 @@ Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT
 **Would I ship today? Not yet, and it is close.** No Critical, High or Medium finding is open, and every engine
 finding in this review is fixed and retested, the last of them (SEC-048, Medium, found and fixed after 02:00)
 against engine `694889c`, where the whole suite passed again: 116 tests in 25 suites. In Phase D, on the renamed tree with
-the newest engine (`b216644`: the SEC-049 fix, the release pools and the one-transaction cancel), it is 126 tests
-in 29 suites, all passing, with no known issue left. Both sanitizers were rerun on that engine at 07:05 local, jailed,
+the engine of 07:05 (`b216644`: the SEC-049 fix, the release pools and the one-transaction cancel), it is 126 tests
+in 29 suites, all passing. With the undo preview (`bfe4f63`, 07:35) it is 131 tests in 30 suites, all passing, with
+one known issue recorded (SEC-050, Info). Both sanitizers were rerun on that engine at 07:05 local, jailed,
 whole suite: ThreadSanitizer 126 of 126 with no race reports, AddressSanitizer 126 of 126 with no reports.
 
 What I would stand behind: the mutation path and the root boundary. Moves are the kernel's no-overwrite rename
@@ -44,6 +45,7 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
+| SEC-050 | Undo and its preview look at a journal-supplied path before asking whether it is inside the added folders: with a tampered journal the reason shown depends on whether an outside file exists | Info | opus | **open**, found 07:35 in the adversarial read of the undo preview (bfe4f63); nothing is changed and the entry is always blocked; proof `UndoPreviewAdversarialTests` (known issue) |
 | SEC-049 | Previews that are never applied stay in memory: the engine keeps every issued preview (up to 4,096), about 1.2 KB per file each | Low | opus | **fixed** ebf62ef, retested (`AbandonedPreviewTests`: 53 MB -> 4.8 MB for 24 abandoned previews; `PlanAuthorityFieldTests` green before and after) |
 | SEC-044 | Root escape: a `..` hidden behind a combining mark is honored by the kernel, unseen by the engine | **High** | opus (+ sonnet) | **fixed** 2377c23, retested (proofs, 3,200 fuzzed plans, apply-side fuzzer). App-side rename check: sonnet, not yet verified |
 | SEC-040 | "Inside" checks are grapheme-based: names starting with a combining mark defeat them | Medium | opus | **fixed** 2377c23, retested |
@@ -76,6 +78,27 @@ owner's trial would be well spent.
 | C-001 | Debug driver / mock env switches in release | (High) | sonnet | **verified fixed** 9134303 |
 
 ## Open findings
+
+### SEC-050 Undo and its preview look before they ask "is this inside?" — Info (OPEN, found in the undo-preview review)
+**What.** The per-entry check that undo and the new undo preview share (`OperationUndoer.reversal(of:gate:)`,
+bfe4f63) first looks for the item at the path the journal records (`located`, an `lstat`; for a tag, a `realpath`),
+and only then, inside `Mover.preflight`, asks whether that path is inside the added folders. The order was already
+this way in undo; the preview makes the answer visible before anything is done.
+
+**Shown.** A journal entry forged to point at a path outside every added folder (the tamperer of the threat
+model: someone who can write the app's support folder) is blocked either way, and nothing is changed. But the
+sentence differs: "... is outside the added folders or protected; it was left alone." when the outside file exists,
+and "It is no longer at ..." when it does not (`aForgedJournalEntryOutsideTheFoldersIsNeverPreviewedAsUndoable`).
+So the engine stats a path of the journal's choosing outside the added folders, and its answer says whether
+something is there.
+
+**Severity: Info.** No file is touched and no undo happens. The answer goes to the user's screen only: neither
+undo nor the preview writes the reason back to the journal, so the tamperer cannot read it. It is a rule broken
+rather than a harm done: nothing outside the added folders should be looked at on the journal's say-so.
+
+**Fix (small).** In `reversal(of:gate:)`, ask the containment question on the recorded path first (byte-wise, on the
+canonical parent, with the Trash exception undo already has) and answer "outside the folders you added" before any
+`lstat` or `realpath`. **Check:** the last expectation of the test above, recorded as a known issue until then.
 
 ### SEC-049 Previews that are never applied stay in memory — Low (FIXED ebf62ef, retested; found in Phase D)
 **Fix and retest (04:20 local).** The registry now keeps a fingerprint per issued item (the first 128 bits of a
@@ -368,6 +391,16 @@ All retests ran inside the write jail against committed code (commit in the Stat
   that line and fails if the call appears anywhere else, leaves the private `PrivacySettings` enum, or can be given
   anything but one of its fixed `x-apple.systempreferences:` literals (no interpolation, no file or web address). No deletion or truncation API outside the engine's own support files (tripwire, with the exempt files
   listed and reviewed in `SourceSurfaceTests.swift`).
+- **Undo preview** (`bfe4f63`, read adversarially at 07:35; `UndoPreviewAdversarialTests`, 5 tests). It cannot be
+  made to lie by the caller: a run handed in with an extra entry, paths swapped to a never-added file and outcomes
+  flipped still previews the stored run, in undo order, with none of the caller's paths, and the number it calls
+  restorable is what undo then restores. A run id the journal never held promises nothing. It takes no lock: with
+  the run lease held elsewhere (shown by an apply being refused as busy) it answers at once, and the lease is free
+  afterwards. It is read-only: previewing an unfinished run changes no journal row (compared row by row through a
+  read-only connection) and no user file, and the unproven step is listed as blocked. A forged journal entry that
+  points outside the added folders is never previewed as undoable. One thing found: SEC-050 (Info). Undo itself was
+  refactored onto the shared check in the same commit; the whole suite (SIGKILL harness, forged-journal tests,
+  cross-volume undo) passes on it. Not rerun on this commit: the sanitizers and the 100,000-file soak.
 - **Plan authority**: forged, edited and replayed plans are refused; grants come from current bookmarks and are
   re-read before each step; a removed root stops the next change (`removedRootIsNoLongerGranted`, Astra's suite).
 - **Fuzzing**: 150 random trees x templates per run: planning never wrote to disk (several runs, seeds printed).
