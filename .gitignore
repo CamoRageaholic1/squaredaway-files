@@ -3,3 +3,8 @@
 DerivedData/
 .DS_Store
 *.dmg
+
+# Local agent tooling state: never part of the project
+.claude-flow/
+.swarm/
+.claude/
