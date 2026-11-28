@@ -27,14 +27,16 @@ enum AppInfo {
 }
 
 /// Resolves bundled resources. Order: the app bundle (scripts/bundle.sh), then SwiftPM's
-/// `Bundle.module` (only when built by SwiftPM), then the repo checkout when the bare
-/// `.build/local/Arbor` binary is run during development.
+/// `Bundle.module` (only when built by SwiftPM), then, in DEBUG builds only, the repo checkout when the bare
+/// `.build/local/Arbor` binary is run during development. A release build never goes looking in the parent
+/// folders of its own executable (SEC-031).
 enum AppResources {
     static func url(_ name: String, ext: String) -> URL? {
         if let url = Bundle.main.url(forResource: name, withExtension: ext) { return url }
         #if SWIFT_PACKAGE
         if let url = Bundle.module.url(forResource: name, withExtension: ext) { return url }
         #endif
+        #if DEBUG
         var dir = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent()
         for _ in 0..<6 {
             for sub in ["Sources/Arbor/Resources", "."] {
@@ -43,6 +45,7 @@ enum AppResources {
             }
             dir = dir.deletingLastPathComponent()
         }
+        #endif
         return nil
     }
 }

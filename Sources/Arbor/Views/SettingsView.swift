@@ -14,6 +14,7 @@ struct SettingsView: View {
 struct GeneralSettings: View {
     @AppStorage(SettingsKeys.defaultSort) private var defaultSort = TreeSort.name.rawValue
     @AppStorage(SettingsKeys.autoSummarize) private var autoSummarize = true
+    @AppStorage(SettingsKeys.autoPreview) private var autoPreview = false
 
     var body: some View {
         Form {
@@ -22,6 +23,9 @@ struct GeneralSettings: View {
             }
             Toggle("Compute folder sizes as folders appear", isOn: $autoSummarize)
                 .onChange(of: autoSummarize) { AppDelegate.shared?.model.applySettings() }
+            Toggle("Preview files in the inspector as I select them", isOn: $autoPreview)
+            Text("Off by default: files you did not make are only rendered when you click Show Preview or press Space.")
+                .font(.caption).foregroundStyle(.secondary)
             Section("Safety") {
                 Label("Every change is shown in a preview before anything moves.", systemImage: "eye")
                 Label("Nothing is ever deleted. Removed items go to the Trash.", systemImage: "trash")
@@ -29,7 +33,7 @@ struct GeneralSettings: View {
                 Label("Fully offline. No network access, no telemetry.", systemImage: "wifi.slash")
             }
             .foregroundStyle(.secondary)
-            if AppDelegate.shared?.model.isMockEngine == true {
+            if AppDelegate.shared?.model.isDemoData == true {
                 Section("Engine") {
                     Label("Demo mode: running on in-memory sample data. Real files are only read, never changed.",
                           systemImage: "testtube.2")

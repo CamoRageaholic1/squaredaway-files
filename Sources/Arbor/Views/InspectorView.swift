@@ -4,14 +4,17 @@ import SwiftUI
 
 struct InspectorView: View {
     let model: AppModel
+    @AppStorage(SettingsKeys.autoPreview) private var autoPreview = false
 
     var body: some View {
         if let node = model.selectedNode {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    PreviewBox(node: node)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 200)
+                    PreviewBox(node: node, showNow: autoPreview || model.previewRequestedFor == node.id) {
+                        model.previewRequestedFor = node.id
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 200)
                     Text(node.name).font(.title3.weight(.semibold)).textSelection(.enabled)
                     if let planned = plannedChange(for: node) { plannedView(planned) }
                     Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
@@ -80,14 +83,32 @@ struct FlowTags: View {
     }
 }
 
-/// Quick Look thumbnail for real files; the file-type icon otherwise. Placeholders are never previewed.
+/// The file-type icon, and a Quick Look preview of real files once asked for (or always, by setting): a
+/// downloaded tree is hostile input, and arrow-keying through it must not hand every file to a generator.
+/// Placeholders and links are never previewed.
 struct PreviewBox: View {
     let node: FileNode
+    let showNow: Bool
+    let onRequest: () -> Void
+
+    private var canPreview: Bool {
+        !node.isICloudPlaceholder && node.kind != .symlink && FileManager.default.fileExists(atPath: node.url.path)
+    }
+
     var body: some View {
-        if !node.isICloudPlaceholder, node.kind != .symlink, FileManager.default.fileExists(atPath: node.url.path) {
+        if canPreview, showNow {
             QuickLookView(url: node.url)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .accessibilityLabel("Preview of \(node.name)")
+        } else if canPreview {
+            VStack(spacing: 10) {
+                Image(nsImage: Icons.icon(for: node)).resizable().scaledToFit().frame(width: 96, height: 96)
+                    .accessibilityHidden(true)
+                Button("Show Preview", action: onRequest)
+                    .accessibilityLabel("Show preview of \(node.name)")
+                    .help("Render this file with Quick Look. Space opens the Quick Look panel from the tree.")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             Image(nsImage: Icons.icon(for: node))
                 .resizable().scaledToFit()

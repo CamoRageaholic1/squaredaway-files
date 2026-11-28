@@ -93,7 +93,7 @@ struct TreePane: View {
                     .accessibilityLabel(model.isPlanning ? "Building preview" : "Loading")
             }
             Spacer()
-            if model.isMockEngine {
+            if model.isDemoData {
                 Label("Demo data", systemImage: "testtube.2")
                     .font(.caption).foregroundStyle(.orange)
                     .help("Running on the in-memory mock engine. Nothing on disk changes.")

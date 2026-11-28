@@ -18,6 +18,9 @@ BIN=Arbor                        # the compiled executable from build.sh, still 
 BUNDLE_ID=dev.camozeroday.squaredawayfiles
 VERSION=${ARBOR_VERSION:-0.1.0}
 BUILD=${ARBOR_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
+# Both are written into Info.plist XML: only plain version numbers are accepted (SEC-037).
+[[ "$VERSION" =~ '^[0-9]+(\.[0-9]+){0,2}$' ]] || { echo "ARBOR_VERSION must look like 1.2.3 (got: $VERSION)" >&2; exit 2; }
+[[ "$BUILD" =~ '^[0-9]+(\.[0-9]+){0,2}$' ]] || { echo "ARBOR_BUILD must be a number like 42 (got: $BUILD)" >&2; exit 2; }
 OUT=.build/local
 APP="$OUT/$NAME.app"
 ENTITLEMENTS=Resources/SquaredAwayFiles-sandbox.entitlements

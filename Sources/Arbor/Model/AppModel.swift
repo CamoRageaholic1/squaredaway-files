@@ -42,9 +42,13 @@ struct PlanSession: Identifiable {
     var isPreview: Bool { if case .preview = phase { return true } else { return false } }
     var isStale: Bool { stale != nil }
 
-    /// What the user would see change, independent of ids: used to compare two plans of the same request.
+    /// What the preview promises, independent of ids: the operation, its issues, and the identity of the file it
+    /// was planned against (so a different file at the same path counts as a change). Used to compare two
+    /// plans of the same request.
     static func signature(_ plan: Plan) -> Set<String> {
-        Set(plan.items.map { "\($0.op)|\($0.issues.map { "\($0)" }.sorted())" })
+        Set(plan.items.map {
+            "\($0.op)|\($0.issues.map { "\($0)" }.sorted())|\($0.expectedSource.map { "\($0)" } ?? "none")"
+        })
     }
 }
 
@@ -67,14 +71,18 @@ struct AlertInfo: Identifiable {
 final class AppModel {
     @ObservationIgnored let engine: ArborEngine
     @ObservationIgnored let tree: TreeController
-    let isMockEngine: Bool
+    let isDemoData: Bool
 
     var roots: [URL] = []
     var selectedRoot: URL?
     var sidebarSelection: SidebarItem?
     var ruleSets: [RuleSet] = []
     var activeRuleSetID: UUID?
-    var selectedNode: FileNode?
+    var selectedNode: FileNode? {
+        didSet { if selectedNode?.id != previewRequestedFor { previewRequestedFor = nil } }
+    }
+    /// The inspector renders a file with Quick Look only when asked (SEC-032), unless the setting says always.
+    var previewRequestedFor: URL?
 
     /// The one asynchronous request that may be in flight. Reserved synchronously (before any await) so
     /// two commands can never both start, and so a late answer can be recognized as outdated (AS-004).
@@ -101,7 +109,7 @@ final class AppModel {
     init() {
         let made = EngineFactory.make()
         engine = made.engine
-        isMockEngine = made.isMock
+        isDemoData = made.isMock
         tree = TreeController(scanner: made.engine.scanner)
         let defaults = UserDefaults.standard
         if let s = defaults.string(forKey: SettingsKeys.defaultSort).flatMap(TreeSort.init(rawValue:)) { sort = s }
@@ -551,6 +559,7 @@ final class AppModel {
 }
 
 enum SettingsKeys {
+    static let autoPreview = "autoPreviewInInspector"
     static let defaultSort = "defaultSort"
     static let autoSummarize = "autoSummarize"
 }
