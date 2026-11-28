@@ -1,7 +1,8 @@
 # Threat model (SquaredAway, internal name Arbor)
 
 Owner: Mythos. Short by design; requirements live in `docs/SECURITY_REQUIREMENTS.md`, findings in
-`docs/SECURITY_REVIEW.md`. Updated 2026-11-28.
+`docs/SECURITY_REVIEW.md`. Updated 2026-11-28 (evening: the journal forger, the engine's own name, disks that
+cannot keep the engine's promises, a volume that lies; requirements in section I).
 
 ## What we protect
 1. **The user's files**: names, bytes, folder structure, Finder tags and other extended attributes, dates.
@@ -36,6 +37,27 @@ Owner: Mythos. Short by design; requirements live in `docs/SECURITY_REQUIREMENTS
   parent folder or the root for a symlink. Goal: make Arbor overwrite, or act on something never previewed.
 - **Support-directory tamperer**: edits or corrupts the log, bookmarks, rule sets; locks the database; leaves a log
   from a "future" version. Goal: unlogged changes, lost undo history, crashes, wider grants.
+  Added 2026-11-28, after four findings of this kind (SEC-048, SEC-052, SEC-053, SEC-055): the sharpest form is a
+  **journal forger**, who writes true volume and inode numbers of the user's own items into the log so that undo,
+  recovery at launch, or the recovery sheet acts on them. The engine must treat every journal field as a claim to
+  be proved against the disk and the folders added right now (SR-I5, SR-I6). What a forger can still reach is
+  stated exactly in SR-I5 and held by a test: an engine-named leftover folder, in place, empty or with one regular
+  file, goes to the Trash.
+- **The engine's own name** (added 2026-11-28): the fault found most often in this project was not an outside
+  attacker's trick but the engine proving something about an item and then acting on its name, or trusting an
+  identity read back by name after its own act. A racer needs only that one gap. Hence one place that changes
+  user files and proves place, identity and containment itself each time (SR-I1 to SR-I4).
+- **A disk that cannot keep the engine's promises** (added 2026-11-28): exFAT and FAT change a new file's number
+  once bytes are written and cannot rename without replacing; network shares answer the same way. Identity and
+  never-replace are what every proof rests on, so such a volume is refused whole in v1, by asking the volume what
+  it can do and refusing on no answer (SR-I8). A pipe, device or placeholder in the tree must never be opened,
+  not even to ask about its volume: an open releases a writer waiting on a pipe (seen in a test), and for a
+  placeholder the only thing between an open and a download is the process policy of SR-A1 (SR-I7, SR-I9).
+  And a volume NUMBER is an identity only while the disk stays mounted: after an unplug and a plug-in the same disk
+  can come back under another number, and another disk can come up under the old one. The first half is AS-051
+  (found by the data-integrity lead by test, 18:03, after the tag: undo then leaves the copy on the disk and reports
+  a clean undo). The second half, a different disk matching a journaled volume number and inode, is reasoning of
+  mine and untested. A journal that named the volume by its UUID would answer both.
 - **Crash and power loss** (not an attacker, the same effect): SIGKILL, panic, power cut, full disk, volume unmount,
   read-only volume, permission denied mid-run. Goal of the design: every file in exactly one known place, and undo works.
 - **Foreign app** sending a drag, pasteboard data, Apple events or launch arguments.
@@ -52,5 +74,10 @@ Owner: Mythos. Short by design; requirements live in `docs/SECURITY_REQUIREMENTS
 - **Quick Look and icon decoders for hostile files.** These run in Apple's sandboxed extensions, as in Finder. Arbor
   limits exposure (no placeholders, no links previewed) but does not harden Apple's parsers.
 - **Other local users.** Covered only by file modes (support dir 0700, files 0600) and the user's home permissions.
+- **A volume that lies** (added 2026-11-28). A file system that answers "yes" to both capability questions and then
+  changes identities or replaces on rename (a hostile user-space file system or server) defeats the proofs on that
+  volume. Not defended and not tested. The damage stays on what is moved to or from that volume: an original moved
+  to it goes to its own volume's Trash only after the copy read back equal, so a lying disk can lose the copy but
+  not the original until the Trash is emptied.
 - **Content-level duplicates and hashing** (milestone 5) and **folder watching** (milestone 4): not built yet; they
   add new surface (reading file contents, unattended applies) and need their own review before they land.

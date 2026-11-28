@@ -43,6 +43,9 @@ see `PlatformHazardTests`. Contract text in `API.swift` wins where this is silen
   `Plan.roots`. **Check:** Astra `manualPlanCannotInventGrantedRoot`, `removedRootIsNoLongerGranted`.
 
 ## C. Mutation primitives (invariants 2, 3, 4, 5)
+Read with section I (added 2026-11-28). Where a line below names a path-taking call or an `.arbor-` name, the engine
+now does the same thing through a folder handle and one name inside the choke point, under `.squaredaway-` names;
+the property each line asks for is unchanged, and section I says what was added on top.
 - **SR-C1** Same-volume move and rename: `renamex_np(src, dst, RENAME_EXCL | RENAME_NOFOLLOW_ANY)` and nothing else.
   Not `FileManager.moveItem`: it checks then renames, and on this Mac a file created in between was replaced in
   2,902 of 3,000 tries (`hazardFileManagerMoveItemOverwritesRacingCreate`). `EEXIST` => `destinationExists`, skipped.
@@ -62,8 +65,9 @@ see `PlatformHazardTests`. Contract text in `API.swift` wins where this is silen
   verify (type, size, full bytes, xattrs, per entry for folders and packages); then `renamex_np(partial, dst, EXCL|NOFOLLOW_ANY)`;
   only then trash the source (SR-C4) and record `sourceTrashPath`. A failed or unverified copy is moved to the Trash
   under its partial name, never left under the final name and never deleted. **Check:** cross-volume harness (disk image, pending), `hazardFileManagerCopyItemOverwritesRacingCreate`.
-- **SR-C6** No deletion or truncation API in SquaredAwayCore except the rule store's own files (SR-F4), each line marked
-  `// squaredaway:allow-delete`. **Check:** `engineHasNoDeletionOrTruncation`.
+- **SR-C6** No deletion or truncation API in SquaredAwayCore except on the app's own support files (SR-F4). Each such
+  line is listed in the test with its exact text and count; a marker comment no longer excuses a line, and no file
+  is exempt (changed 2026-11-28). **Check:** `engineHasNoDeletionOrTruncation`.
 - **SR-C7** Never `open` a user file for reading or writing except SR-C3 (metadata fd) and SR-C5 (copy). Never open FIFOs,
   devices or sockets: `lstat` type check first, `O_NONBLOCK` always. **Check:** `fifoInTreeIsNeverOpened`.
 
@@ -165,3 +169,72 @@ see `PlatformHazardTests`. Contract text in `API.swift` wins where this is silen
 - **SR-H2** Sandboxed variant entitlements: exactly `com.apple.security.app-sandbox`, `com.apple.security.files.user-selected.read-write`,
   `com.apple.security.files.bookmarks.app-scope`. Hardened runtime on, no `get-task-allow`, no library-validation or
   DYLD exceptions. **Check:** `entitlementsAreMinimal`, `bundleScriptDeclaresNoRemoteSurface`.
+
+## I. The choke point, recovery and volumes (added 2026-11-28)
+Why this section exists: on 2026-11-28 one class of fault was found more than twenty times by five readers, in the
+mover, undo, recovery and the recovery sheet: the engine proved something about an item and then acted on a NAME,
+or acted on an identity it had read back by name after its own act, or on one a caller or the journal handed it
+unproved. The lines below are what closed it at `2b5b775`. Checks named without a suite are in
+`Tests/SquaredAwaySecurityTests/`; "safety suite" is the data-integrity lead's `Tests/SquaredAwayCoreSafetyTests/`.
+- **SR-I1 One place changes user files.** Every rename, move, copy, creation and Trash of a user item happens in
+  `UserFiles` (`trash`, `rename`, `renameThroughTemporary`, `copy`, `makeFile`, `makeFolder`). The raw calls sit on
+  listed lines there and in `FileOps`' private helpers, and nowhere else, also not module-qualified, quoted or passed
+  as a value. **Check:** `userFilesAreChangedOnlyInTheChokePoint`, `noCallIsDisguised`, `engineUsesNoReplacePrimitives`.
+- **SR-I2 What the choke point proves, each time, itself.** The place is a folder handle plus ONE name; the item
+  there is the expected one by volume AND inode; it is inside the folders added at that moment (asked after the
+  action's last suspension point, nothing carried across one) and not protected. An identity the engine records
+  for something it made comes from the descriptor of the call that made it, never from a later look at the name.
+  **Check:** safety suite (`MoverAuthorityTests` and the seam tests); `CopyProofTests` (core).
+- **SR-I3 Every caller of the choke point is read.** Where the `expected` identity of each of the fourteen calls
+  comes from was read; a new or changed caller fails the suite until someone has read it.
+  **Check:** `everyCallIntoTheChokePointIsReviewed`.
+- **SR-I4 An engine-made folder goes to the Trash only with its contents accounted for.** The caller names a rule
+  (`nothingBut`, `atMost`, `atMostCopyOf`); the wide ones are built on four listed lines. Which proof applies is
+  decided inside the Trash action from what the child IS on its own descriptor: a regular file passes on its
+  journaled identity; a folder only if proved empty without attributes, or proved equal to the step's original
+  all the way down; a link only if proved equal; anything else never. A listing or attribute read that fails is
+  never taken as "empty". Otherwise the folder is left and the step says where. The claim is "losing this loses
+  nothing the original does not still hold", not "the engine made this".
+  **Check:** `cleanupRulesAreBuiltOnlyWhereReviewed`, `theCleanupProofIsDecidedOnTheChildsOwnDescriptor`,
+  `forgedInterruptedEntryCannotGetAnOutsideFolderTrashedAtLaunch`, `killMidFolderCopyKeepsTheOriginalAndTheStepNamesWhatIsLeft`.
+- **SR-I5 Recovery trusts the journal for nothing it can check.** A leftover copy folder is removed only if it is
+  inside the added folders now, carries the engine's name for that run and step in the destination's own folder,
+  and has the volume and inode journaled before any byte was copied; then SR-I4. A copy is adopted as a result
+  only with its true volume, its inode and the "copy was checked" mark; a record from an earlier journal version
+  proves no copy. The kind of the original is journaled, read back as one of three words or nothing, and a record
+  without one gets the strict rule. A plain read without grants touches no file.
+  **Check:** `forgedInterruptedEntryCannotGetAnOutsideFolderTrashedAtLaunch` (started and failed steps, with controls
+  that must succeed), `forgedCopyVolumeDoesNotGetAnotherItemAdopted`, `journalsOfEarlierVersionsAreUpgradedAndProveNoCopy`.
+  Known reach of a journal forger, by design and held by the first test: an engine-named folder for that run and
+  step, in place, that is empty or holds exactly one regular file whose volume and inode the forger wrote, goes to
+  the Trash.
+- **SR-I6 The recovery sheet looks only inside the added folders.** A place outside them is not looked at, not
+  offered and not recorded, and the sheet says so; the folders are asked again for each step of a batch.
+  **Check:** `forgedUncertainEntryCannotUseCheckAgainToPullAnOutsideFileIn`,
+  `recoverySheetDoesNotPromiseUndoIntoAFolderThatIsNoLongerAdded`, `checkAgainDoesNotRecordAPlaceWhoseFolderWasRemovedDuringTheBatch`.
+- **SR-I7 No open can wait, and none writes unseen.** Every `open` and `openat` in the engine carries `O_NONBLOCK`,
+  `O_DIRECTORY`, or `O_CREAT` with `O_EXCL` on its own line, or is a listed line whose flag variable carries
+  `O_NONBLOCK`; the type is checked on the descriptor before any read. Opens for writing are listed lines.
+  A link is read through `O_SYMLINK` and its target compared as bytes. Extends SR-C7.
+  **Check:** `noOpenInTheEngineCanWaitOnAPipe`, `filesAreOpenedForWritingOnlyOnReviewedLines`, `folderHoldingAPipeMovedToAnotherVolumeComesBack`.
+- **SR-I8 A volume the engine cannot check is refused whole.** The volume is ASKED (`ATTR_VOL_CAPABILITIES`): it
+  must say yes, validly, to identities that last (`VOL_CAP_FMT_PERSISTENTOBJECTIDS`) and to a rename that refuses to
+  replace (`VOL_CAP_INT_RENAME_EXCL`). No answer, an invalid answer, or a failed question is a refusal. Asked for
+  every step that touches the volume, in the preview, at apply and in undo, before anything is made or changed.
+  In v1 this refuses exFAT and FAT disks and network shares. **Check:** `theVolumeIsAskedWhereReviewedAndTheAnswerFailsClosed`;
+  safety suite `ForeignVolumeTests` (exFAT and FAT images). Not tested by anyone: a network share; a volume that
+  answers yes untruthfully (see the threat model).
+- **SR-I9 A preview opens no item.** The volume question goes through the folder an item is in, never the item, and
+  the helper opens only folders and otherwise asks by path without following. Extends SR-A1 and SR-C7.
+  **Check:** `theVolumeIsAskedWhereReviewedAndTheAnswerFailsClosed` (source), safety suite
+  `aPreviewDoesNotOpenTheItemItPlans` (a waiting writer on a pipe is not released). Not tested: a real iCloud placeholder.
+  By reading only: the policy of SR-A1 is set when the engine is created (`ProcessPolicy`), so an open in this
+  process should fail on a placeholder instead of fetching it; apply, undo and the recovery sheet refuse to run if
+  the policy could not be set, a preview does not ask. Since `2b5b775` a preview opens no item either way.
+- **SR-I10 Test seams stay test seams.** The four hooks in the choke point are the only ones, are never assigned
+  under `Sources/`, and a new hook of that shape fails the suite. Open note T2: they are unsynchronized globals in
+  a test binary that runs suites in parallel. **Check:** `theTestSeamsInTheChokePointAreNeverSetByShippedCode`.
+- **What a pinned line does and does not say.** Several checks above list source lines by exact text and count.
+  That shows a line is where it was read and has not been copied; it does not show the line is reached (X1 was a
+  listed line whose condition could never be true). Each such fence needs a behaviour test beside it, and has one
+  where the list above names two checks.

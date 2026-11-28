@@ -11,7 +11,15 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, to anyone but the owner.** **18:00: the seventh full check is green on `2034c75`
+**Would I ship today? Not yet, to anyone but the owner.** **18:10, one change to the 18:00 text below: the
+data-integrity lead found AS-051 (Medium by her ranking, open, not mine) at 18:03 on the tagged commit. After an
+external disk is unplugged and plugged in again under a new volume number, undoing a move ONTO that disk puts the
+original back, leaves the copy on the disk, and reports a clean undo. Nothing is lost; the record is wrong. So
+for the owner's trial: the internal disk as said below; with an external disk, do not unplug it between a move
+and its undo, and if you did, look on the disk. My suite has no test that takes a volume away and brings it
+back; that gap was in the audit's list all day and not in mine. The other direction of the same weakness (a
+different disk coming up under a journaled volume number) is untested by anyone; see the threat model.**
+**18:00: the seventh full check is green on `2034c75`
 (engine `2b5b775`; reported by the data-integrity lead at 17:58), and this time it ran my suite as it stands,
 157 tests, with the fences and forged journals of this afternoon in it. No finding of mine is open; SEC-042 and
 SEC-043 are residuals that still await the owner's written acceptance. For the owner's own trial I would say
