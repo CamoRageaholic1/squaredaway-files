@@ -37,6 +37,43 @@ struct RecoveryReliabilityTests {
         #expect(try f.content(originalURL) == "contents" && f.content(copy) == "contents")
     }
 
+    /// AS-012 follow-up: after the lock is lifted, a second undo finishes only the outstanding copy
+    /// cleanup. The original is not moved again (same inode, same bytes) and the run becomes undone.
+    /// Runs on the test-owned disk image so the copy's Trash step never reaches ~/.Trash.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func copyCleanupRetryAfterUnlockFinishesWithoutRepeatingRestore() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let originalURL = try f.file("original", "contents")
+        let copy = try f.file("copy-\(UUID().uuidString)", "contents")
+        let original = try #require(FileIdentity.of(originalURL.path))
+        let copySnapshot = try #require(FileSnapshot.of(copy.path))
+        let log = OperationLog(supportDirectory: f.support)
+        let runID = UUID(), entryID = UUID()
+        let entry = OperationLog.Entry(id: entryID, position: 0, kind: "move", fromPath: originalURL.path,
+            toPath: copy.path, state: .pending, crossVolume: false)
+        try await log.beginRun(id: runID, date: Date(), ruleSetName: "Copy cleanup retry", entries: [entry])
+        try await log.markStarted(entryID, original: original, crossVolume: true)
+        try await log.recordCopy(entryID, copyInode: copySnapshot.fileID)
+        try await log.finish(entryID, .done, result: copySnapshot)
+        try await log.finishRun(runID, completion: .completed)
+        try #require(chflags(copy.path, UInt32(UF_IMMUTABLE)) == 0)
+        var locked = true
+        defer { if locked { _ = chflags(copy.path, 0) } }
+        let engine = try await f.live()
+        let first = try await engine.undoer.undo(try #require(try await engine.undoer.lastRun()))
+        try #require(first.skipped.count == 1, "precondition: the locked cleanup is reported (AS-012)")
+        try #require(chflags(copy.path, 0) == 0); locked = false
+        let retry = try await engine.undoer.undo(try #require(try await engine.undoer.lastRun()))
+        #expect(retry.skipped.isEmpty, "retry after unlocking must finish: \(retry.skipped)")
+        #expect(!f.exists(copy), "the verified copy must be gone from the destination after the retry")
+        let after = try #require(FileIdentity.of(originalURL.path))
+        #expect(after.isSameItem(original), "the original must not be moved or replaced by the retry")
+        #expect(try f.content(originalURL) == "contents")
+        #expect(try #require(try await engine.undoer.lastRun()).isUndone)
+        await engine.roots.stopAccessingAll()
+    }
+
     @Test func interruptedCaseRenameRestoresFromRecordedTemporaryName() async throws {
         let f = try SafetyFixture()
         let source = try f.file("Report.txt", "contents")

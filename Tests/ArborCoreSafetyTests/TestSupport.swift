@@ -10,7 +10,7 @@ enum SafetyRuntime {
     }
 }
 
-enum FixtureError: Error { case engineNotLanded, missingSummary, missingWriteJail }
+enum FixtureError: Error { case engineNotLanded, missingSummary, missingWriteJail, diskImage(String, Int32) }
 
 /// Each test owns an isolated tree. No fixture points at a user's existing files.
 final class SafetyFixture: @unchecked Sendable {
@@ -20,14 +20,16 @@ final class SafetyFixture: @unchecked Sendable {
     let outside: URL
     let fm = FileManager.default
 
-    init() throws {
+    /// `volume`: build the fixture on a test-owned disk image, so anything the engine sends to the
+    /// Trash lands in that volume's own .Trashes and never in the user's real ~/.Trash.
+    init(on volume: SafetyDiskImage? = nil) throws {
         // Foundation ignores TMPDIR under sandbox-exec on this Mac. Never broaden the jail to
         // the entire user temp folder: select the runner's dedicated root explicitly.
         guard let temp = ProcessInfo.processInfo.environment["ARBOR_TEST_TEMP_ROOT"] else {
             throw FixtureError.missingWriteJail
         }
-        base = URL(fileURLWithPath: temp, isDirectory: true).resolvingSymlinksInPath()
-            .appendingPathComponent("ArborSafety-\(UUID().uuidString)").standardizedFileURL
+        let parent = volume?.mount ?? URL(fileURLWithPath: temp, isDirectory: true).resolvingSymlinksInPath()
+        base = parent.appendingPathComponent("ArborSafety-\(UUID().uuidString)").standardizedFileURL
         root = base.appendingPathComponent("root")
         support = base.appendingPathComponent("support")
         outside = base.appendingPathComponent("outside")
@@ -103,6 +105,64 @@ final class SafetyFixture: @unchecked Sendable {
         try visit(start, ".")
         return result
     }
+}
+
+/// A sparse APFS disk image created and mounted (-nobrowse) inside the jail's temp root, detached
+/// on release. Gives real second-volume coverage and a Trash the tests own. Never mounts, formats or
+/// touches any existing volume. nil-returning helpers make dependent tests skip, never fake a pass.
+final class SafetyDiskImage: @unchecked Sendable {
+    let image: URL, mount: URL
+    private var attached = false
+
+    init(megabytes: Int) throws {
+        guard let temp = ProcessInfo.processInfo.environment["ARBOR_TEST_TEMP_ROOT"] else {
+            throw FixtureError.missingWriteJail
+        }
+        let home = URL(fileURLWithPath: temp, isDirectory: true).resolvingSymlinksInPath()
+            .appendingPathComponent("ArborSafety-volume-\(UUID().uuidString)")
+        image = home.appendingPathComponent("vol.sparseimage")
+        mount = home.appendingPathComponent("mnt")
+        try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
+        try Self.hdiutil(["create", "-quiet", "-size", "\(megabytes)m", "-fs", "APFS", "-volname", "ArborSafety",
+                          "-type", "SPARSE", image.path])
+        try Self.hdiutil(["attach", "-quiet", "-nobrowse", "-noverify", "-noautoopen", "-mountpoint", mount.path, image.path])
+        attached = true
+    }
+
+    func detach() {
+        guard attached else { return }
+        _ = try? Self.hdiutil(["detach", "-quiet", "-force", mount.path])
+        attached = false
+    }
+
+    deinit { detach() }
+
+    /// True when `path` is inside this volume (so not in the user's real Trash).
+    func owns(_ path: String) -> Bool {
+        let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        return real.hasPrefix(mount.resolvingSymlinksInPath().path + "/")
+    }
+
+    static func hdiutil(_ args: [String]) throws {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+        p.arguments = args
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try p.run(); p.waitUntilExit()
+        guard p.terminationStatus == 0 else { throw FixtureError.diskImage(args.first ?? "", p.terminationStatus) }
+    }
+
+    /// One shared source volume per test process: the place whose Trash the tests own.
+    static let shared: SafetyDiskImage? = {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/hdiutil") else { return nil }
+        guard let image = try? SafetyDiskImage(megabytes: 512) else {
+            print("note: hdiutil could not create or mount a disk image; tests needing a fixture-owned Trash are skipped")
+            return nil
+        }
+        atexit { SafetyDiskImage.shared?.detach() }
+        return image
+    }()
 }
 
 struct SnapshotEntry: Equatable {

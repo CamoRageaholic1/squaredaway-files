@@ -2,7 +2,7 @@
 
 ## Current verdict
 
-**NOT CLEARED. AS-001/002 and AS-007 are fixed; AS-003/004/005/006 also verify fixed in Sonnet's current app source; AS-008 is now independently verified fixed; AS-009/010/011 independently verify fixed in 853f7dc; AS-012 remains Medium (undo hides a failed copy cleanup). The live factory is enabled; independent jailed execution and mutation-source review are in progress.**
+**NOT CLEARED (Fable, 2026-11-28). AS-001 to AS-012 are fixed and independently verified. Open: AS-013 (Medium, RootAccess keeps a removed root granted after reload), AS-014 and AS-015 (Low, rule store reports unreadable or crowded storage as "no rules"). No open High or Critical in this file. The full all-team release check has not yet been seen green.**
 
 The live factory landed in cb0b006; `SafetyRuntime.engineAvailable` is now true. Test execution uses `scripts/check.sh` and the fail-closed `write_jail.py` wrapper. Compilation is outside the jail; each test binary and its descendants may write only its dedicated temp root, `.build`, the user's Trash, and `/dev`. The wrapper's owned canaries verify denied outside write, source rename and symlink escape before any test runs. Foundation ignores TMPDIR under this sandbox on this Mac, so fixtures must use `ARBOR_TEST_TEMP_ROOT` explicitly.
 
@@ -289,7 +289,7 @@ Independent recheck after 853f7dc: seven recovery/lock correctness tests PASS; o
 
 ### AS-012 — Medium: a locked copy prevents cleanup, but undo reports success and marks the entry undone
 
-**Status:** OPEN — reproduced by `RecoveryReliabilityTests.copyCleanupFailureIsReportedInsteadOfCompletingUndo` in the jailed runner, after 853f7dc.
+**Status:** FIXED — 15187bd, independently verified by Fable on 2026-11-28: `copyCleanupFailureIsReportedInsteadOfCompletingUndo` PASS in the full jailed suite (`.build/local/fable-safety-full.log`) and again in a focused run. New `copyCleanupRetryAfterUnlockFinishesWithoutRepeatingRestore` PASS: after the lock is lifted a second undo trashes only the copy (into the test-owned disk image's Trash), the original keeps its inode and bytes, and the run becomes undone. Originally reproduced after 853f7dc.
 
 **Owner:** opus. **Where:** `OperationUndoer.reverseCrossVolume` calls `trashCopyIfOurs` and returns success; `trashCopyIfOurs` suppresses the Trash error with `try?`. The outer undo then increments restored and marks the entry undone.
 
@@ -311,3 +311,56 @@ Independent recheck after 853f7dc: seven recovery/lock correctness tests PASS; o
 | RulePlanner.swift | First-match/top-level behavior and shared validation reviewed; registered source snapshots and conflict handling exercised by the existing suite; planner purity snapshots pass. No new file-loss finding established in this file. |
 
 Final complete Astra run for this pass: **87 declarations: 81 PASS, AS-012 FAIL, five explicit skips** (three child entry points exercised by parents; two optional second-volume cases). Evidence is retained in `.build/local/astra-correctness-full.log`. The scoped core run has 99 passes/one fixture-creation failure; app-model probes have 9/9 passes. No full all-team green check is claimed under the latest scope restriction.
+
+## Phase 3 — Fable (standing in for Astra), 2026-11-28
+
+Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as found). Full jailed safety suite at that point: **96 tests, 93 PASS, 3 FAIL** (the three findings below; one of them was found by Astra's uncommitted file and never read). Log: `.build/local/fable-safety-full.log`.
+
+### Review of the newest engine commits
+
+| Commit | Question | Result |
+| --- | --- | --- |
+| 15187bd copy/flush/verify | Can a copy be trusted before it is complete, or cleanup failure hide? | copyfile EXCL+NOFOLLOW into `.arbor-partial-<run>-<entry>`, F_FULLFSYNC per file and folder, recursive compare of type, bytes, link text and the original's xattrs before rename and Trash. Undo now throws when the copy cannot be trashed (AS-012 fixed, retry verified). `copiedFolderRetainsFilesLinksAndMetadata` PASS. Limits: ACLs and file flags are not compared; if `listxattr` fails on the original the xattr check passes vacuously (suspected Low, no reproduction). |
+| 338d0ac regex budget | Can a slow pattern make a rule silently skip files? | **No.** A per-name timeout and the per-plan budget both throw `invalidRule` naming the rule, and `RulePlanner.swift:37` propagates it with `try`, so the whole preview fails visibly. `exhaustedRegexBudgetReportsTheRuleInsteadOfReturningNoMatch` and `ordinaryRegexPreviewIncludesEveryMatchingFile` (50/50 files) PASS. The budget is wall-clock: on a very loaded machine an ordinary pattern could fail a preview (a loud false failure, not a skip). |
+| af43b63 no-materialize | Does anything now fail or skip silently? | Apply and undo call `requireSafeProcess()` first and refuse with a typed error. Local files rename and undo normally; a stub is blocked with a message. `noMaterializePolicyAllowsLocalFileWorkAndExplainsPlaceholderSkip` PASS. **Not testable here:** a real dataless file inside a folder moved cross-volume (the copy should now fail and keep the source); needs a real iCloud fixture. |
+
+### AS-013 — Medium: a root removed by another instance stays granted after reload
+
+**Severity reason:** the engine keeps write authority over a folder the user removed, but only with two instances (or two `RootAccess` objects) on one support folder, and the app's own list no longer shows it.
+
+**Status:** OPEN. **Owner:** sonnet (`RootAccess.swift`), opus reviews. **Where:** `Sources/ArborCore/RootAccess.swift:93-138`: `restoreRoots()` activates every stored root but never stops an active root that is no longer stored; `currentRoots()` (:145), the planner's and applier's grant set, still returns it. The unresolvable branch (:102) also leaves a previously active root active.
+
+**Failing test:** `PersistenceCorrectnessTests.reloadingRemovedRootClearsTheActiveRootCache`. Instance A adds a fixture root, instance B removes it, A reloads: `restoreRoots()` returns `[]` but `currentRoots()` is non-empty.
+
+**Impact:** a preview held by A before the reload, or any caller, can still change files in a folder the user removed, until A quits.
+
+**Fix:** at the end of `restoreRoots()`, stop access for every active ID that is not in the granted result (removed, dropped or unresolvable), so `currentRoots()` always equals the returned list.
+
+### AS-014 — Low: an unreadable rules folder is reported as "no saved rule sets"
+
+**Severity reason:** no user file is touched and the saved rules stay intact on disk, but the user is told they have none.
+
+**Status:** OPEN. **Owner:** sonnet (`RuleSetStore.swift`). **Where:** `Sources/ArborCore/RuleSetStore.swift:41-42`: `catch { return [] }` treats every directory error (EACCES, EIO, not a directory) like "nothing saved yet".
+
+**Failing test:** `PersistenceCorrectnessTests.unreadableRulesDirectoryReportsAnError` (folder mode 0, load returns 0 sets with no error).
+
+**Fix:** return `[]` only for ENOENT; throw `invalidRuleSet`/a storage error otherwise so the app can say "your rules could not be read".
+
+### AS-015 — Low: leftover temp files can hide every saved rule set
+
+**Severity reason:** needs many interrupted saves; no data is lost, rules silently vanish from the list.
+
+**Status:** OPEN. **Owner:** sonnet. **Where:** `RuleSetStore.swift:44` caps the listing with `names.sorted().prefix(maximumStoredFiles)` **before** filtering valid names. Atomic-write temps (`RootAccess.swift:371`, `.<id>.json.tmp-<uuid>`) are never swept and sort before every hex file name.
+
+**Failing test:** `PersistenceCorrectnessTests.leftoverTemporaryFilesDoNotHideSavedRules` (1,000 hidden leftovers, one valid saved set; loadAll returns `[]`).
+
+**Fix:** filter to valid `<uuid>.json` names first, then apply the cap (and report when it truncates). Optionally remove the store's own stale `.tmp-` files at load.
+
+### Suspected, routed to mythos (durability lane)
+
+`PrivateFiles.writeAtomic`/`writeNew` (`RootAccess.swift:344-393`) use `fsync`, not `F_FULLFSYNC`, for bookmarks and rule sets. The rename is atomic (`atomicRuleSavesExposeOnlyWholeVersions` and `failedRuleReplacementPreservesLastCompleteSave` PASS), so no half-written rule set is ever visible to a reader. What survives power loss is **not established**: that needs a power-loss rig.
+
+### New coverage
+
+- `CrossVolumeSafetyTests` (both tests) now run on real sparse APFS disk images in the jail temp root (`SafetyDiskImage` in TestSupport). They had been skipped since they were written. Both PASS. The original's Trash step is asserted to land in the test image's `.Trashes`, never `~/.Trash`.
+- `copyCleanupRetryAfterUnlockFinishesWithoutRepeatingRestore` PASS (AS-012 retry).

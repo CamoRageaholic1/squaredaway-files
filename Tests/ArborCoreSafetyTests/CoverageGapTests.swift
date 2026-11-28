@@ -34,14 +34,24 @@ import Testing
     }
 }
 
-@Suite(.enabled(if: SafetyRuntime.engineAvailable && ProcessInfo.processInfo.environment["ARBOR_SAFETY_SECOND_VOLUME"] != nil), .serialized)
+/// Real two-volume runs: the source fixture lives on the process's test-owned disk image (so the
+/// original's Trash step lands in that image's .Trashes, never ~/.Trash) and the destination on a
+/// second per-test image. Two folders on one volume are never substituted. Skipped, not passed,
+/// when hdiutil cannot make an image here.
+@Suite(.enabled(if: SafetyRuntime.engineAvailable && SafetyDiskImage.shared != nil), .serialized)
 struct CrossVolumeSafetyTests {
+    private func destinationVolume() throws -> (SafetyDiskImage, URL) {
+        let image = try SafetyDiskImage(megabytes: 64)
+        let root = image.mount.appendingPathComponent("ArborSafety-cross-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        return (image, URL(fileURLWithPath: root.resolvingSymlinksInPath().path, isDirectory: true))
+    }
+
     @Test func verifiedCopyTrashesOriginalAndUndoRestoresIt() async throws {
-        let f = try SafetyFixture(); let e = try await f.live()
-        let parent = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["ARBOR_SAFETY_SECOND_VOLUME"]))
-        let destinationRoot = parent.appendingPathComponent("ArborSafety-cross-\(UUID().uuidString)")
-        try f.fm.createDirectory(at: destinationRoot, withIntermediateDirectories: false)
-        defer { try? f.fm.removeItem(at: destinationRoot) } // only this unique fixture directory
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume); let e = try await f.live()
+        let (image, destinationRoot) = try destinationVolume()
+        defer { image.detach() }
         let source = try f.file("cross-\(UUID().uuidString).txt", String(repeating: "verified bytes", count: 4096))
         let original = try Data(contentsOf: source)
         let sourceID = try #require(FileIdentity.of(source.path))
@@ -57,6 +67,7 @@ struct CrossVolumeSafetyTests {
         #expect(try Data(contentsOf: destination) == original)
         #expect(!f.exists(source))
         let trash = try #require(entry.sourceTrashPath)
+        #expect(volume.owns(trash), "the original must be in the test volume's Trash, not ~/.Trash: \(trash)")
         let trashedID = try #require(FileIdentity.of(trash))
         #expect(trashedID.device == sourceID.device && trashedID.inode == sourceID.inode)
         #expect(try Data(contentsOf: URL(fileURLWithPath: trash)) == original)
@@ -68,13 +79,12 @@ struct CrossVolumeSafetyTests {
     }
 
     @Test func failedCrossVolumeCopyPreservesSource() async throws {
-        let f = try SafetyFixture(); let e = try await f.live()
-        let parent = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["ARBOR_SAFETY_SECOND_VOLUME"]))
-        let destinationRoot = parent.appendingPathComponent("ArborSafety-cross-\(UUID().uuidString)")
-        try f.fm.createDirectory(at: destinationRoot, withIntermediateDirectories: false)
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume); let e = try await f.live()
+        let (image, destinationRoot) = try destinationVolume()
         defer {
             try? f.fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: destinationRoot.path)
-            try? f.fm.removeItem(at: destinationRoot)
+            image.detach()
         }
         let source = try f.file("original", "must survive failed copy")
         try #require(FileIdentity.of(source.path)?.device != FileIdentity.of(destinationRoot.path)?.device)
