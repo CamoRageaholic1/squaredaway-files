@@ -136,7 +136,11 @@ public struct OperationUndoer: OperationUndoing {
                 throw Skip("The tag was there before the run (or the record cannot show it was not), so it stays.")
             }
             let (path, current) = try located(entry.fromPath, in: view, as: entry.resultIdentity, or: entry.original, what: "tagged")
-            return .removeTag(tag, real: Paths.canonicalItem(path), expected: current)
+            let real = Paths.canonicalItem(path)
+            // SEC-051: changing a tag needs an unlocked item this process may write to.
+            try FileOps.Changeable.requireUnlocked(real, Paths.lastComponent(real))
+            try FileOps.Changeable.requireWritable(real, Paths.lastComponent(real))
+            return .removeTag(tag, real: real, expected: current)
 
         default:
             throw Skip("A \"\(entry.kind)\" record cannot be undone by this version.")

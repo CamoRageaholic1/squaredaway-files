@@ -98,12 +98,48 @@ enum FileOps {
 
     /// Read-only twin of `openOrCreateFolder`: where `path` is, or would be created, after the same checks.
     /// Creates nothing. `folder` is nil when part of the path does not exist yet.
-    /// `device` is the volume the folder is or would be on (that of its deepest existing folder).
-    static func resolveFolder(_ path: String, gate: SafetyGate) throws -> (realPath: String, folder: Folder?, device: Int64) {
+    /// `device` is the volume the folder is or would be on, and `existingReal` the deepest folder of it that
+    /// exists now (where a missing folder would be created).
+    static func resolveFolder(_ path: String, gate: SafetyGate) throws -> (realPath: String, folder: Folder?, device: Int64, existingReal: String) {
         let (existing, missing) = try nearestExistingFolder(path)
         var real = existing.realPath
         for name in missing { real = try creatableFolder(name, in: real, gate: gate) }
-        return (real, missing.isEmpty ? existing : nil, existing.device)
+        return (real, missing.isEmpty ? existing : nil, existing.device, existing.realPath)
+    }
+
+    /// SEC-051: whether a place may be changed, as far as its flags and permissions tell. Read-only. What
+    /// cannot be settled is refused; access lists, system protection and a disk that goes away are not
+    /// seen in advance (a documented limit: undo checks again at the syscall and says why it skipped).
+    enum Changeable {
+        static let lockFlags = UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND)
+
+        /// The item or folder at `path` (canonical) carries no lock or append-only flag.
+        @discardableResult
+        static func requireUnlocked(_ path: String, _ label: String) throws -> stat {
+            var st = stat()
+            guard lstat(path, &st) == 0 else { throw unsettled(label) }
+            guard st.st_flags & lockFlags == 0 else { throw Failure("\(label) is locked, so it cannot be changed right now.") }
+            return st
+        }
+
+        /// This process may write to `path` (for a folder: add or remove names in it). Also refuses a
+        /// read-only volume.
+        static func requireWritable(_ path: String, _ label: String) throws {
+            guard faccessat(AT_FDCWD, path, W_OK, AT_EACCESS) != 0 else { return }
+            switch errno {
+            case EACCES, EPERM, EROFS: throw Failure("\(label) is read-only, so it cannot be changed right now.")
+            default: throw unsettled(label)
+            }
+        }
+
+        static func requireReadable(_ path: String, _ label: String) throws {
+            guard faccessat(AT_FDCWD, path, R_OK, AT_EACCESS) != 0 else { return }
+            throw errno == EACCES || errno == EPERM ? Failure("\(label) cannot be read, so it cannot be copied back right now.") : unsettled(label)
+        }
+
+        static func unsettled(_ label: String) -> Failure {
+            Failure("Whether \(label) may be changed cannot be checked right now, so it is not promised.")
+        }
     }
 
     static func identity(in folder: Folder, _ name: String) -> FileIdentity? {
@@ -335,14 +371,37 @@ struct Mover {
     func preflight(from: String, to: String, expected: FileIdentity, source rule: SourceRule) throws -> Bool {
         let from = Paths.standardized(from), to = Paths.standardized(to)
         let source = try checkedSource(from, expected: expected, rule: rule)
-        let (parentReal, parent, device) = try FileOps.resolveFolder(Paths.parent(to), gate: gate)
+        let (parentReal, parent, device, existingReal) = try FileOps.resolveFolder(Paths.parent(to), gate: gate)
         let dstName = Paths.lastComponent(to)
         let dstReal = Paths.join(parentReal, dstName)
         try checkDestination(to, real: dstReal, source: source)
         if let parent, let existing = FileOps.identity(in: parent, dstName) {
             try checkOccupant(existing, at: to, real: dstReal, source: source)
         }
-        return device == source.identity.device
+        let sameVolume = device == source.identity.device
+        try checkChangeable(source, intoFolder: existingReal, sameVolume: sameVolume)
+        return sameVolume
+    }
+
+    /// SEC-051: the flags and permissions a move needs. The item and the folder it leaves must carry no lock
+    /// or append-only flag and the folder must be writable; so must the folder it goes into (or, when that
+    /// is still to be created, the folder it would be created in). A folder that changes parent also needs
+    /// write access to itself; a copy to another volume needs read access to the item.
+    private func checkChangeable(_ source: Source, intoFolder target: String, sameVolume: Bool) throws {
+        let st = try FileOps.Changeable.requireUnlocked(source.real, source.name)
+        let leaving = Paths.parent(source.real)
+        let leavingStat = try FileOps.Changeable.requireUnlocked(leaving, "The folder \(leaving)")
+        try FileOps.Changeable.requireWritable(leaving, "The folder \(leaving)")
+        // In a folder with the sticky bit only the owner of an item (or of the folder) may move it.
+        if leavingStat.st_mode & S_ISVTX != 0, st.st_uid != geteuid(), leavingStat.st_uid != geteuid() {
+            throw FileOps.Failure("The folder \(leaving) is read-only, so it cannot be changed right now.")
+        }
+        if !Paths.sameBytes(target, leaving) {
+            try FileOps.Changeable.requireUnlocked(target, "The folder \(target)")
+            try FileOps.Changeable.requireWritable(target, "The folder \(target)")
+            if source.identity.isDirectory { try FileOps.Changeable.requireWritable(source.real, source.name) }
+        }
+        if !sameVolume { try FileOps.Changeable.requireReadable(source.real, source.name) }
     }
 
     @discardableResult

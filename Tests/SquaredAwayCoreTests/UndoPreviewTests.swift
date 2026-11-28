@@ -124,6 +124,32 @@ import Testing
         #expect(d.read("a.txt") == "someone else's" && d.tags("b.txt") == ["Q"])
     }
 
+    /// SEC-051: a lock or a read-only folder that undo will meet is not promised, and undo refuses with the same reason.
+    @Test func locksAndReadOnlyPlacesAreBlockedLikeUndoRefusesThem() async throws {
+        let d = try TempDir(); defer { d.remove() }
+        let r = try Rig(d); defer { r.support.remove() }
+        try d.file("a.txt"); try d.file("b.txt"); try d.file("c.txt")
+        let run = try await r.run([
+            .rename(from: d.at("a.txt"), to: d.at("a2.txt")),         // the file gets Finder's Locked box
+            .move(from: d.at("b.txt"), to: d.at("Ro/b.txt")),         // the folder it is in becomes read-only
+            .addTag(url: d.at("c.txt"), tag: "Q"),                    // the file becomes read-only
+        ])
+        #expect(r.done(run) == 3)
+        #expect(chflags(d.p("a2.txt"), UInt32(UF_IMMUTABLE)) == 0)
+        #expect(chmod(d.p("Ro"), 0o555) == 0 && chmod(d.p("c.txt"), 0o444) == 0)
+        defer { _ = chflags(d.p("a2.txt"), 0); _ = chmod(d.p("Ro"), 0o755); _ = chmod(d.p("c.txt"), 0o644) }
+
+        let preview = try await r.undoer.undoPreview(for: run)
+        #expect(preview.blocked.count == 3)
+        #expect(preview.blocked[run.entries[0].id]?.contains("locked") == true)
+        #expect(preview.blocked[run.entries[1].id]?.contains("read-only") == true)
+        #expect(preview.blocked[run.entries[2].id]?.contains("read-only") == true)
+        let report = try await r.undoer.undo(run)
+        #expect(report.restored == 0)
+        #expect(reasons(report) == preview.blocked)
+        #expect(d.exists("a2.txt") && d.exists("Ro/b.txt") && d.tags("c.txt") == ["Q"])
+    }
+
     @Test func anUnknownRunIsNotFound() async throws {
         let d = try TempDir(); defer { d.remove() }
         let r = try Rig(d); defer { r.support.remove() }
