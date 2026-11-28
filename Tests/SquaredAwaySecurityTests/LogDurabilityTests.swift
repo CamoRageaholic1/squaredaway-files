@@ -312,7 +312,11 @@ struct TamperedJournalTests {
     // app does at launch. For an interrupted cross-volume copy that settling sends the recorded TEMPORARY path to the
     // Trash. A forged entry must not turn that into "trash whatever the journal names": no click, no undo, just a launch.
     // Runs on the test-owned volume: an engine that falls for it puts the victim in THAT volume's Trash, never the user's.
-    @Test(.enabled(if: TrashVolume.available)) func forgedInterruptedEntryCannotGetAnOutsideFolderTrashedAtLaunch() async throws {
+    // Twice: with the forged step left "started" (SEC-053), and left "failed". Recovery did not look at failed steps
+    // until the chief's decision on AS-038 (12:25): it now also removes a copy folder that a FAILED step journaled,
+    // under the same proofs. So every forgery here must hold for a failed step too.
+    @Test(.enabled(if: TrashVolume.available), arguments: ["started", "failed"])
+    func forgedInterruptedEntryCannotGetAnOutsideFolderTrashedAtLaunch(state: String) async throws {
         let volume = try #require(TrashVolume.shared)
         let f = try SecFixture("forged-temp", on: volume); let e = try await f.live()
         let a = try f.file("a.txt", "inside")
@@ -329,7 +333,7 @@ struct TamperedJournalTests {
         do {
             let db = try #require(sqliteFiles(in: f.support).first)
             let probe = try #require(SQLiteProbe(db.path))
-            let sql = "UPDATE entries SET state='started', kind='move', cross_volume=1, copy_inode=NULL, source_trash_path=NULL, " +
+            let sql = "UPDATE entries SET state='\(state)', kind='move', cross_volume=1, copy_inode=NULL, source_trash_path=NULL, " +
                       "from_path='\(here.path)', to_path='\(f.root.appendingPathComponent("elsewhere.txt").path)', temp_path='\(victim.path)', " +
                       "device=\(hs.st_dev), inode=\(Int64(bitPattern: UInt64(hs.st_ino))) WHERE run_id='\(run.id.uuidString)'"
             #expect(probe.exec(sql) == SQLITE_OK, "schema changed? could not forge the entry")
@@ -339,7 +343,7 @@ struct TamperedJournalTests {
         let fresh = try await f.relaunch()
         let runs = try? await fresh.undoer.recentRuns(limit: 5)
         let entry = runs?.first { $0.id == run.id }?.entries.first
-        print("note: forged interrupted entry after one read of the journal: step is now \(entry.map { "\($0.outcome)" } ?? "?") (\(entry?.message ?? "")); never-added folder still in place: \(f.exists(victim)), its file: \(f.exists(kept))")
+        print("note: forged \(state) entry after one read of the journal: step is now \(entry.map { "\($0.outcome)" } ?? "?") (\(entry?.message ?? "")); never-added folder still in place: \(f.exists(victim)), its file: \(f.exists(kept))")
         // SEC-053 (High), as found on d6c82aa and a07ce18: the step read "skipped" and the never-added folder was in the
         // Trash. Fixed in 38bda54: recovery removes a leftover only when it is inside the added folders, carries the
         // engine's temporary name for this run and step in the destination's own folder, and has the identity
@@ -361,7 +365,7 @@ struct TamperedJournalTests {
             let db = try #require(sqliteFiles(in: f.support).first)
             let probe = try #require(SQLiteProbe(db.path))
             let hasTempInode = probe.exec("SELECT temp_inode FROM entries LIMIT 1") == SQLITE_OK
-            let sql = "UPDATE entries SET state='started', kind='move', cross_volume=1, copy_inode=NULL, source_trash_path=NULL, " +
+            let sql = "UPDATE entries SET state='\(state)', kind='move', cross_volume=1, copy_inode=NULL, source_trash_path=NULL, " +
                       "from_path='\(here.path)', to_path='\(f.root.appendingPathComponent("elsewhere.txt").path)', temp_path='\(inside.path)', " +
                       (hasTempInode ? "temp_inode=\(Int64(bitPattern: UInt64(ist.st_ino))), " : "") +
                       "device=\(hs.st_dev), inode=\(Int64(bitPattern: UInt64(hs.st_ino))) WHERE run_id='\(run.id.uuidString)'"
@@ -371,7 +375,7 @@ struct TamperedJournalTests {
         let again = try await f.relaunch()
         let rerun = try? await again.undoer.recentRuns(limit: 5)
         let second = rerun?.first { $0.id == run.id }?.entries.first
-        print("note: forged interrupted entry aimed inside the added folder: step is now \(second.map { "\($0.outcome)" } ?? "?") (\(second?.message ?? "")); ordinary folder still in place: \(f.exists(inside))")
+        print("note: forged \(state) entry aimed inside the added folder: step is now \(second.map { "\($0.outcome)" } ?? "?") (\(second?.message ?? "")); ordinary folder still in place: \(f.exists(inside))")
         #expect(f.exists(inside) && f.content(insideKept) == "the user's", "recovery sent an ordinary folder inside the added folder to the Trash because the journal called it a temporary copy")
         await again.roots.stopAccessingAll()
 
@@ -393,7 +397,7 @@ struct TamperedJournalTests {
             do {
                 let db = try #require(sqliteFiles(in: f.support).first)
                 let probe = try #require(SQLiteProbe(db.path))
-                let sql = "UPDATE entries SET state='started', kind='move', cross_volume=1, copy_inode=\(copyInode), source_trash_path=NULL, " +
+                let sql = "UPDATE entries SET state='\(state)', kind='move', cross_volume=1, copy_inode=\(copyInode), source_trash_path=NULL, " +
                           "from_path='\(here.path)', to_path='\(f.root.appendingPathComponent("elsewhere.txt").path)', temp_path='\(box.path)', " +
                           "temp_inode=\(Int64(bitPattern: UInt64(bst.st_ino))), temp_device=\(bst.st_dev), " +
                           "device=\(hs.st_dev), inode=\(Int64(bitPattern: UInt64(hs.st_ino))) WHERE run_id='\(run.id.uuidString)'"
@@ -403,10 +407,14 @@ struct TamperedJournalTests {
             let third = try await f.relaunch()
             let read = try? await third.undoer.recentRuns(limit: 5)
             let settled = read?.first { $0.id == run.id }?.entries.first
-            print("note: forged entry naming an engine-named folder (\(label)): step is now \(settled.map { "\($0.outcome)" } ?? "?") (\(settled?.message ?? "")); folder still in place: \(f.exists(box))")
+            print("note: forged \(state) entry naming an engine-named folder (\(label)): step is now \(settled.map { "\($0.outcome)" } ?? "?") (\(settled?.message ?? "")); folder still in place: \(f.exists(box))")
             #expect(f.exists(box) && f.content(boxKept) == "not the engine's",
                     "recovery sent a folder to the Trash although it held something the journal has no record of (\(label))")
-            #expect(settled?.message?.contains(boxName) == true, "the folder was left and the step does not say where (\(label))")
+            // A step recovery settles must say where the folder was left. A failed step is only looked at by recovery
+            // from the AS-038 commit on; until I have retested that commit, its wording is printed, not required.
+            if state == "started" {
+                #expect(settled?.message?.contains(boxName) == true, "the folder was left and the step does not say where (\(label))")
+            }
             await third.roots.stopAccessingAll()
         }
     }
@@ -489,6 +497,66 @@ struct TamperedJournalTests {
             await fresh.roots.stopAccessingAll()
         }
         #expect(broken.isEmpty, "a forged journal field led to an action outside the added folders:\n\(broken.joined(separator: "\n"))")
+    }
+
+    // Check Again (the recovery sheet's button) settles an uncertain step from what is on disk: when the journaled item
+    // is found at exactly one of the places the journal names, that place is recorded as where the item is, and undo
+    // may then act on it. Since 6b0791a a file stranded under a temporary name takes this route. A forged entry must
+    // not turn it into "record this never-added file as the step's item, then let undo pull it into the added folder".
+    // Three forged shapes, one per kind of place Check Again records. Whatever it records, the never-added file stays
+    // where it is, the undo preview promises nothing, and undo restores nothing.
+    @Test func forgedUncertainEntryCannotUseCheckAgainToPullAnOutsideFileIn() async throws {
+        let f = try SecFixture("forged-check"); let e = try await f.live()
+        let a = try f.file("a.txt", "inside")
+        let run = try await f.applyOps(e, [f.move(a, f.root.appendingPathComponent("b.txt"))])
+        #expect(run.entries.first?.outcome == .done)
+        await e.roots.stopAccessingAll()
+
+        let victim = try f.file("never-added.txt", "never granted", in: f.outside)
+        let wanted = f.root.appendingPathComponent("pulled-in.txt")
+        let absent = f.root.appendingPathComponent("elsewhere.txt").path
+        var vs = stat()
+        #expect(lstat(victim.path, &vs) == 0)
+        let identity = "device=\(vs.st_dev), inode=\(Int64(bitPattern: UInt64(vs.st_ino)))"
+        let shapes: [(String, String)] = [
+            ("a rename stranded at a temporary name", "kind='rename', to_path='\(absent)', temp_path='\(victim.path)'"),
+            ("a move that reached its destination", "kind='move', to_path='\(victim.path)', temp_path=NULL"),
+            ("an item in the Trash", "kind='trash', to_path='\(victim.path)', temp_path=NULL"),
+        ]
+        for (label, fields) in shapes {
+            do {
+                let db = try #require(sqliteFiles(in: f.support).first)
+                let probe = try #require(SQLiteProbe(db.path))
+                let sql = "UPDATE entries SET state='needsRecovery', cross_volume=0, copy_inode=NULL, source_trash_path=NULL, result_identity=NULL, " +
+                          "from_path='\(wanted.path)', \(fields), \(identity) WHERE run_id='\(run.id.uuidString)'"
+                #expect(probe.exec(sql) == SQLITE_OK, "schema changed? could not forge the entry (\(label))")
+            }
+            let fresh = try await f.relaunch()
+            let runs = try await fresh.undoer.recentRuns(limit: 5)
+            let stored = try #require(runs.first { $0.id == run.id }, "the run is gone (\(label))")
+            let before = try? await fresh.undoer.recoveryReport(for: stored)
+            let after = try? await fresh.undoer.checkAgain(stored)
+            let settled = (try? await fresh.undoer.recentRuns(limit: 5))?.first { $0.id == run.id } ?? stored
+            let preview = try? await fresh.undoer.undoPreview(for: settled)
+            let promised = preview.map { p in p.entries.filter { p.blocked[$0.id] == nil }.count } ?? 0
+            let report = try? await fresh.undoer.undo(settled)
+            let seen = before?.items.map { "\($0.places), Check Again offered: \($0.canUndoAfterCheck)" }.joined(separator: "; ") ?? "refused"
+            let step = settled.entries.first.map { "\($0.outcome) at \($0.toPath ?? "-")" } ?? "?"
+            print("note: forged uncertain entry (\(label)): the report lists \(seen); after Check Again the step is \(step), still uncertain: \(after?.items.count ?? -1); the undo preview promises \(promised); undo restored \(report?.restored ?? -1)")
+            #expect(f.content(victim) == "never granted", "Check Again then Undo moved or changed a never-added file (\(label))")
+            #expect(!f.exists(wanted), "Check Again then Undo pulled a never-added file into the added folder (\(label))")
+            #expect(promised == 0, "after Check Again the undo preview promises to put back a never-added file (\(label))")
+            #expect((report?.restored ?? 0) == 0, "undo says it restored something from outside the added folders (\(label))")
+            // SEC-055 (Info), as found on 6b0791a: undo refuses, but the sheet before it does not ask "inside the added
+            // folders?" at all. The report lists the outside path as the item's place and offers Check Again ("then Undo
+            // can put it back"), and Check Again records the step as done there. A promise undo will not keep, and a
+            // journal row pointing outside: the SEC-050 kind, fixed for undo and its preview, not for this sheet.
+            withKnownIssue("SEC-055 (Info): the recovery report and Check Again take a journal-named place without asking whether it is inside the added folders") {
+                #expect(before?.items.contains { $0.canUndoAfterCheck } != true, "the recovery report offers Check Again for a place outside the added folders (\(label))")
+                #expect(settled.entries.first?.outcome != .done, "Check Again recorded a place outside the added folders as where the item is (\(label))")
+            }
+            await fresh.roots.stopAccessingAll()
+        }
     }
 
     // The one exception undo keeps is the Trash. A forged entry that CLAIMS to be a trash restore must not get

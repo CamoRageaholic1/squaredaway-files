@@ -11,10 +11,13 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet.** As of 11:45 nothing is open in this review: the Low found at 11:05 (SEC-054: a
-folder move killed during its copy left a hidden copy folder for good; the original was intact) is fixed in
-`6b0791a` and retested, and the whole suite passes on that commit: 144 tests in 31 suites, no known issue. Both
-sanitizers have not yet been run on `6b0791a` (they were clean on `5f75484`). Since 09:45 the kind of bug behind SEC-052 and SEC-053 (a fact is checked, the world changes, the action
+**Would I ship today? Not yet.** As of 12:35 one finding is open in this review, an Info (SEC-055: the recovery
+sheet offers "Check again, then Undo can put it back" for an item outside the added folders; undo then refuses, so
+nothing on disk changes). Nothing above Info is open here. The Low found at 11:05 (SEC-054: a folder move killed
+during its copy left a hidden copy folder for good; the original was intact) is fixed in `6b0791a` and retested.
+On that commit the whole suite passes (144 tests in 31 suites), both sanitizers report nothing, and the fourth full
+run of the release gate was green at 12:14 (Fable). One more engine commit is on its way (a Low from the safety
+audit, AS-038), and everything here has to be run again on it. Since 09:45 the kind of bug behind SEC-052 and SEC-053 (a fact is checked, the world changes, the action
 relies on the old fact) was closed by construction: one place, `UserFiles`, makes every change to a user's file
 (`e90f3e5`, completed in `5f75484`), and the acceptance read of `5f75484` by a second reader calls the class closed.
 That verdict is theirs; mine is the fence that keeps it closed and the runs (see Checked and found clean). The one
@@ -58,6 +61,7 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
+| SEC-055 | The recovery report and Check Again take a journal-named place without asking whether it is inside the added folders: for an uncertain step whose item sits outside (forged journal, or a folder since removed from the app) the sheet offers "Check again, then Undo can put it back" and Check Again records the step as done there. Undo then refuses, so nothing on disk changes | Info | opus | **open**, found 12:30 at `6b0791a` (three forged shapes: the undo preview promises 0, undo restores 0, the never-added file untouched; `forgedUncertainEntryCannotUseCheckAgainToPullAnOutsideFileIn`, known issue) |
 | SEC-054 | A cross-volume move of a FOLDER killed during the copy leaves its hidden copy folder (up to the full size of the folder) in the destination for good: recovery cannot prove what is inside is its own, leaves it, and no later launch looks again. The original is intact and the step names the place | Low | opus | **fixed** 6b0791a, retested 11:40 (found 11:05 at `5f75484`: 5 of 8 kills left 44 to 96 MB; on `6b0791a` 0 of 12 kills leave anything hidden, and in 7 of 8 the copy folder is in the destination volume's Trash with its copy; a failed copy leaves nothing either) |
 | SEC-053 | Recovery sends whatever exists at the journal's `temp_path` to the Trash, with no identity, containment or name check: a forged interrupted entry gets a never-added file or folder trashed when the journal is next read (at launch) | **High** | opus | **fixed** 38bda54, retested 09:45 (the forged entry gets nothing trashed, outside or inside the added folders; found 09:24 in the journal-side sweep, and independently by astra as R5) |
 | SEC-052 | Undo's cross-volume cleanup sends the "verified copy" to the Trash without asking whether it is inside the added folders: a forged journal entry gets a never-added file trashed (the tampered-journal side of AS-028) | Medium | opus | **fixed** a07ce18, retested 09:30 (preview promises 0, undo restores 0 and says why, the never-added file stays) |
@@ -95,6 +99,38 @@ owner's trial would be well spent.
 | C-001 | Debug driver / mock env switches in release | (High) | sonnet | **verified fixed** 9134303 |
 
 ## Open findings
+
+### SEC-055 The recovery sheet does not ask "inside the added folders?" — Info (OPEN, found 12:30 at `6b0791a`)
+**What.** For a step the engine could not prove, the recovery report (`RecoveryReporting.swift:43`) looks for the
+journaled item at each place the journal names (the original place, the destination, the temporary name, the
+Trash place) and lists where it finds it. When it is at exactly one of them it offers Check Again with "Check
+again, then Undo can put it back", and Check Again (`:14`) records the step as done at that place. Neither asks
+whether the place is inside the folders added right now. Undo and its preview do ask, from the path alone and
+before looking at anything (SEC-050, `OperationUndoer.swift:115`), so the sheet promises something undo then
+refuses, and the journal ends up with a step recorded as done at a place outside the added folders.
+
+**Shown** on committed sources at `6b0791a`, jailed (`forgedUncertainEntryCannotUseCheckAgainToPullAnOutsideFileIn`):
+an ordinary one-step run, then that entry forged three ways to "needs recovery, the item is this never-added file
+(with its true identity)": as a rename stranded at a temporary name, as a move that reached its destination, and
+as an item in the Trash. Each time the report listed the never-added file's path as the item's place and offered
+Check Again; Check Again left the step "done" at that path. Then, each time: the undo preview promised 0, undo
+restored 0, and the never-added file was untouched with its content. So the safety property holds; that part of
+the test is required, not a known issue.
+
+**Without a forger.** The same promise is made for a genuine uncertain step whose item is in a folder the user has
+since removed from the app: the sheet says Undo can put it back, and Undo says it is outside the folders that were
+added.
+
+**Severity: Info.** Nothing on disk can change through this: every action still goes through undo's own check
+and the choke point. What is wrong is a sentence that is not kept and a journal row that points outside. It is the
+kind SEC-050 was (decide containment from the path, first), fixed there and not in this sheet. Found because my
+suite had no test at all that called Check Again or the recovery report; the lesson of SEC-048 (list every place
+the journal is read) had one more place.
+
+**Fix direction.** In the report, ask the containment question from the path alone before looking at a place, as
+`requireInside` does. A place outside is not looked at, is not offered for Check Again, and the explanation says
+to add that folder again. Check Again records no place outside the added folders. **Check:** the test above; the
+two expectations about the offer and the recorded place are a known issue until then.
 
 ### SEC-054 A killed folder copy leaves its hidden copy folder for good — Low (FIXED 6b0791a, retested)
 **Fix and retest (11:40 local, engine `6b0791a`, committed sources, jailed).** The top of a folder copy is now made
@@ -690,7 +726,10 @@ All retests ran inside the write jail against committed code (commit in the Stat
   source scans left out because they do not execute engine code): ThreadSanitizer 126 tests in 30 suites, pass, no
   reports; AddressSanitizer 126 tests in 30 suites, pass, no reports. The suite has since grown to 143 tests.
 - **`6b0791a` (11:40, committed sources, jailed):** plain build, 144 tests in 31 suites pass, no known issue; the
-  four fences read 0, 0, 0 and "declared once, called once". Sanitizers on this commit: not run yet.
+  four fences read 0, 0, 0 and "declared once, called once". Sanitizers on this commit (12:20 to 12:30, engine,
+  tests and scanned sources all taken from the commit, builds checked to be instrumented): ThreadSanitizer 144
+  tests in 31 suites, pass, no reports; AddressSanitizer 144, pass, no reports. The fourth full run of the release
+  gate, by the data-integrity lead, was green on the same engine at 12:14.
 - **A folder moved to another volume arrives as it left (`6b0791a`,
   `crossVolumeFolderMoveKeepsContentsModesAndAttributes`).** The folder path changed in that commit (top made first
   with mode 0700, items copied in, the folder's own attributes last), so this is new: 0 differences in names,
@@ -813,14 +852,9 @@ All retests ran inside the write jail against committed code (commit in the Stat
 - **The app's UI paths** beyond source reading: drag and drop, Quick Look and the preview sheet were not driven by
   me (Astra's app-model probes cover the plan-to-apply path).
 - **Folder contents during a folder move**: by contract only the top-level identity is validated.
-- **Both sanitizers on `6b0791a`**: not run yet. A run I had started was stopped for the fourth full check before
-  any test began. They were clean on `5f75484`, the commit before it.
-- **Check Again with a forged temporary path**: read, not run. Since `6b0791a` a stranded file is listed at its
-  journaled temporary name, and Check Again can record that place as where the item is. By reading, undo then still
-  asks "inside the added folders?" from the path alone before it looks at anything (`OperationUndoer.swift:120`),
-  so a forged temporary path outside the added folders is refused there. Check Again itself looks at the journaled
-  path before any containment question, which is the SEC-050 kind: it changes what is displayed, nothing on disk.
-  No test of mine drives this route yet; it is the next one I write.
+- **Recovery of FAILED steps** (the AS-038 change, not committed yet at 12:35): not tested. My forged-journal test
+  for recovery now forges "failed" entries as well as "started" ones, so it is ready for that commit; on `6b0791a`
+  recovery does not look at failed steps and the forgeries change nothing.
 - **A killed copy of a link, and the instant between making a copy's top item and journaling it**: neither was
   observed (see SEC-054).
 - **Names stored decomposed (HFS+) and attributes kept in `._` files (exFAT)** in the copy folder's contents check:
