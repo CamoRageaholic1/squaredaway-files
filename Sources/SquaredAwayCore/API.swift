@@ -314,6 +314,10 @@ public protocol OperationUndoing: Sendable {
 }
 
 /// What `undo` would do to a run right now. The app shows `entries`, never its own copy of the run.
+/// It is a check made at one moment, not a guarantee: `undo` re-checks every step when it acts. The engine blocks
+/// what it can see will fail (place occupied, item gone or replaced, outside the added folders, a locked item or a
+/// folder it may not change) and blocks when in doubt. It cannot see everything the system may refuse (access
+/// lists, system protection, a disk that goes away), so the app must not word an unblocked entry as certain.
 public struct UndoPreview: Sendable {
     public var runID: UUID
     /// The stored entries undo would act on now, in undo order (last change first).
