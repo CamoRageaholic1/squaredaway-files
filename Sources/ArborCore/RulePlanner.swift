@@ -226,7 +226,9 @@ final class PlanRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var issued: [UUID: Issued] = [:]
     private var order: [UUID] = []
-    private let capacity = 256
+    // The app re-plans in the background on every activation to spot stale previews; the preview on screen
+    // must not be evicted by those (O9). Entries are small (ops, snapshots).
+    private let capacity = 4_096
 
     func register(_ plan: Plan, name: String) {
         lock.lock(); defer { lock.unlock() }
