@@ -303,7 +303,7 @@ enum DemoDriver {
             rep.draw(in: NSRect(origin: .zero, size: view.bounds.size))
             // The sidebar column renders blank offscreen (its blur is drawn by the window server). Draw the real
             // SidebarView into that column instead; the traffic lights and title bar there are not captured.
-            if let model, let split = findSplitView(in: view), let column = split.arrangedSubviews.first {
+            if let model, w.sheetParent == nil, let split = findSplitView(in: view), let column = split.arrangedSubviews.first {
                 let rect = split.convert(column.frame, to: view)
                 if let image = renderedView(AnyView(SidebarView(model: model)), size: rect.size) { image.draw(in: rect) }
             }
