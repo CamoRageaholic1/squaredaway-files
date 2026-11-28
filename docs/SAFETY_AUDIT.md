@@ -356,6 +356,18 @@ Baseline: HEAD 9e290eb (Astra's `PersistenceCorrectnessTests.swift` committed as
 
 **Fix:** filter to valid `<uuid>.json` names first, then apply the cap (and report when it truncates). Optionally remove the store's own stale `.tmp-` files at load.
 
+### AS-016 — Medium: the identity re-check runs before the journal write, not immediately before the change
+
+**Severity reason:** a file the user never previewed is moved and reported done, contrary to `sourceChanged`. It takes a concurrent replacement at the same name (an app's atomic save does exactly this), and nothing is overwritten or lost; undo moves it back.
+
+**Status:** OPEN. **Owner:** opus. **Where:** `Sources/ArborCore/FileOps.swift:223-228` (Mover re-checks source identity and grant) then `:235` `await onCreatedFolder` and `:253/:261` `await onStart`. Each is a journal transaction with full fsync, and only after them does `renameSource` rename **by name** in the folder. `PlanApplier.swift:119-121`: the Trash step runs `verifiedTarget` and then `await log.markStarted`, then `FileOps.trash(target)` by path. A grant revoked during that await is also not seen (residual of AS-008).
+
+**Failing test:** `CheckToChangeWindowTests.sourceReplacedWhileStartIsJournaledIsNotMoved`. A second SQLite connection holds `BEGIN IMMEDIATE` on the fixture journal, so the engine's start write blocks after the re-check. The test renames the previewed `a.txt` aside and writes a different file at `a.txt`, then releases. Result: the replacement is at `b.txt`, `a.txt` is gone, outcome `.done` (three failed assertions). The previewed original is untouched at its parked name. Deterministic, fixture-only, nothing trashed.
+
+**Impact:** moves and renames act on whatever holds the name when the journal write returns. For Trash (same ordering, by source reading, not run: it would reach a Trash) the replacement goes to the Trash and the entry becomes needsRecovery, so the user has to fetch it by hand. This window is a journal fsync, milliseconds and longer under load, not the "last microseconds" SEC-042 describes.
+
+**Fix:** journal the start first (it already records the original identity), then build a fresh gate and re-check identity and grants, then make the change with no `await` in between. On a failed re-check, finish the entry as skipped/sourceChanged; recovery already settles a started entry whose original never left. Apply the same order to created-folder recording, the cross-volume source-Trash step and every undo step.
+
 ### Suspected, routed to mythos (durability lane)
 
 `PrivateFiles.writeAtomic`/`writeNew` (`RootAccess.swift:344-393`) use `fsync`, not `F_FULLFSYNC`, for bookmarks and rule sets. The rename is atomic (`atomicRuleSavesExposeOnlyWholeVersions` and `failedRuleReplacementPreservesLastCompleteSave` PASS), so no half-written rule set is ever visible to a reader. What survives power loss is **not established**: that needs a power-loss rig.
