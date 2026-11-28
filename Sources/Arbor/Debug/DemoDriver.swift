@@ -27,7 +27,10 @@ enum DemoDriver {
                 let arg = parts.count > 1 ? parts[1] : ""
                 switch parts[0] {
                 case "wait": try? await Task.sleep(nanoseconds: UInt64((Double(arg) ?? 1) * 1e9))
-                case "snap": snap(dir.appendingPathComponent(arg.isEmpty ? "snap" : arg))
+                case "snap":
+                    let bits = arg.split(separator: " ").map(String.init)
+                    snap(dir.appendingPathComponent(bits.first ?? "snap"), target: bits.count > 1 ? bits[1] : "", model: model)
+                case "demotree": await makeDemoTree(model: model, name: arg.isEmpty ? "Downloads" : arg)
                 case "expand": model.tree.debugExpand(named: arg)
                 case "select": model.tree.debugSelect(named: arg)
                 case "root": if let r = model.roots.first(where: { $0.lastPathComponent == arg }) { model.select(.root(r)) }
@@ -44,7 +47,7 @@ enum DemoDriver {
                 case "snapview":
                     let size = arg == "sidebar" ? CGSize(width: 240, height: 560) : CGSize(width: 520, height: 520)
                     let view: AnyView = arg == "sidebar" ? AnyView(SidebarView(model: model)) : AnyView(AboutView())
-                    snapView(view, size: size, to: dir.appendingPathComponent("view-\(arg).png"))
+                    snapView(view, size: size, to: dir.appendingPathComponent(arg == "about" ? "about.png" : "view-\(arg).png"))
                 case "maketree": smokeRoot = await makeSmokeTree(model: model)
                 case "smokerules": await saveSmokeRules(model: model)
                 case "mutate":      // change the temp tree behind an open preview (never outside it)
@@ -228,8 +231,30 @@ enum DemoDriver {
         return "demo: axaudit[\(tag)] nodes=\(seen) interactive=\(total) unlabeled=\(unlabeled.count)" + (unlabeled.isEmpty ? "" : " :: " + Set(unlabeled).sorted().joined(separator: " | "))
     }
 
+    private static func findSplitView(in view: NSView) -> NSSplitView? {
+        if let split = view as? NSSplitView, split.arrangedSubviews.count >= 2 { return split }
+        for sub in view.subviews { if let found = findSplitView(in: sub) { return found } }
+        return nil
+    }
+
+    /// A SwiftUI view rendered offscreen on the window background colour.
+    private static func renderedView(_ view: AnyView, size: CGSize) -> NSImage? {
+        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height)
+            .background(Color(nsColor: .windowBackgroundColor)))
+        host.frame = CGRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
+        host.cacheDisplay(in: host.bounds, to: rep)
+        let image = NSImage(size: size)
+        image.addRepresentation(rep)
+        return image
+    }
+
     private static func snapView(_ view: AnyView, size: CGSize, to url: URL) {
-        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height)
+            .background(Color(nsColor: .windowBackgroundColor)))
         host.frame = CGRect(origin: .zero, size: size)
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
@@ -239,16 +264,113 @@ enum DemoDriver {
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
     }
 
-    private static func snap(_ base: URL) {
-        let windows = NSApp.windows.filter { $0.isVisible && $0.contentView != nil && $0.frame.width > 50 }
+    private static var hiddenForSnapshot: [NSView] = []
+
+    /// Renders the app's own windows to PNG. `target`: "" = every visible window (main as base-N), "main" = the main
+    /// window only, "sheet" = the topmost sheet only (written to `base.png`).
+    private static func snap(_ base: URL, target: String = "", model: AppModel? = nil) {
+        var windows = NSApp.windows.filter { $0.isVisible && $0.contentView != nil && $0.frame.width > 50 }
+        switch target {
+        case "main": windows = windows.filter { $0.sheetParent == nil && $0.canBecomeMain }.prefix(1).map { $0 }
+        case "sheet": windows = windows.filter { $0.sheetParent != nil }.suffix(1).map { $0 }
+        default: break
+        }
         for (i, w) in windows.enumerated() {
-            guard let view = w.contentView?.superview ?? w.contentView,
-                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+            guard let view = w.contentView?.superview ?? w.contentView else { continue }
+            solidifyMaterials(in: view)
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
             view.cacheDisplay(in: view.bounds, to: rep)
-            let url = windows.count == 1 ? base.appendingPathExtension("png") : URL(fileURLWithPath: base.path + "-\(i).png")
-            try? rep.representation(using: .png, properties: [:])?.write(to: url)
+            // Parts the window server would normally paint behind translucent views (the sidebar) are left empty by an
+            // offscreen render. Put the render over the window's own background colour, in the window's appearance.
+            var background = NSColor.windowBackgroundColor
+            w.effectiveAppearance.performAsCurrentDrawingAppearance { background = NSColor(cgColor: NSColor.windowBackgroundColor.cgColor) ?? background }
+            let composed = NSImage(size: view.bounds.size)
+            composed.lockFocus()
+            background.setFill()
+            NSRect(origin: .zero, size: view.bounds.size).fill()
+            rep.draw(in: NSRect(origin: .zero, size: view.bounds.size))
+            // The sidebar column renders blank offscreen (its blur is drawn by the window server). Draw the real
+            // SidebarView into that column instead; the traffic lights and title bar there are not captured.
+            if let model, let split = findSplitView(in: view), let column = split.arrangedSubviews.first {
+                let rect = split.convert(column.frame, to: view)
+                if let image = renderedView(AnyView(SidebarView(model: model)), size: rect.size) { image.draw(in: rect) }
+            }
+            composed.unlockFocus()
+            let png = composed.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
+            let url = (windows.count == 1 || !target.isEmpty) ? base.appendingPathExtension("png") : URL(fileURLWithPath: base.path + "-\(i).png")
+            try? png?.write(to: url)
+            hiddenForSnapshot.forEach { $0.isHidden = false }; hiddenForSnapshot = []
             print("demo: wrote \(url.path) (\(w.title))")
         }
+    }
+
+    /// Translucent materials (the sidebar) are drawn by the window server, so an offscreen render of them comes out
+    /// blank white. For snapshots only, draw them inside the window instead.
+    private static func solidifyMaterials(in view: NSView) {
+        for sub in view.subviews where String(describing: type(of: sub)).contains("Backdrop") && !sub.isHidden {
+            sub.isHidden = true
+            hiddenForSnapshot.append(sub)      // the blur backdrop is drawn by the window server; offscreen it is opaque white
+        }
+        if let effect = view as? NSVisualEffectView {
+            effect.blendingMode = .withinWindow
+            effect.state = .active
+            effect.material = .windowBackground
+        }
+        for sub in view.subviews { solidifyMaterials(in: sub) }
+    }
+
+    /// A tidy demo tree in a fixed neutral place (/private/tmp/SquaredAwayDemo/<name>), added as a root. Folder names
+    /// are generic. Destinations the demo rules use already exist, and no rule trashes anything, so applying and
+    /// undoing creates no folders and leaves nothing in the real Trash.
+    private static func makeDemoTree(model: AppModel, name: String) async {
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: "/private/tmp/SquaredAwayDemo", isDirectory: true).appendingPathComponent(name, isDirectory: true)
+        let now = Date()
+        func put(_ rel: String, bytes: Int, daysOld: Double) {
+            let u = root.appendingPathComponent(rel)
+            try? fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if bytes <= 1_000_000 { try? Data(count: bytes).write(to: u) }
+            else if fm.createFile(atPath: u.path, contents: nil), let h = try? FileHandle(forWritingTo: u) { try? h.truncate(atOffset: UInt64(bytes)); try? h.close() }
+            try? fm.setAttributes([.modificationDate: now.addingTimeInterval(-daysOld * 86_400)], ofItemAtPath: u.path)
+        }
+        try? fm.createDirectory(at: root, withIntermediateDirectories: true)
+        if name == "Downloads" {
+            put("Report.pdf", bytes: 1_204_000, daysOld: 12)
+            put("Invoice-2025-03.pdf", bytes: 245_000, daysOld: 400)
+            put("invoice.pdf", bytes: 80_000, daysOld: 5)
+            put("notes.txt", bytes: 2_300, daysOld: 2)
+            put("Screenshot 2026-11-20 at 18.40.02.png", bytes: 910_000, daysOld: 7)
+            put("Archive.zip", bytes: 22_000_000, daysOld: 60)
+            put("setup-tool.dmg", bytes: 128_000_000, daysOld: 200)
+            put("Documents/PDF/Report.pdf", bytes: 1_100_000, daysOld: 50)        // makes Report.pdf's move blocked
+            let month = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: now.addingTimeInterval(-90 * 86_400))
+            let folder = String(format: "Pictures/%04d-%02d", month.year ?? 0, month.month ?? 0)
+            try? fm.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true)   // exists up front
+            for (i, n) in ["IMG_0012.JPG", "IMG_0013.jpg", "IMG_0014.jpg"].enumerated() { put(n, bytes: 3_100_000 + i * 90_000, daysOld: 90) }
+            for i in 1...14 { put(String(format: "Photos/DSC%04d.jpg", i), bytes: 2_000_000 + i * 41_000, daysOld: Double(20 + i)) }
+            put("Projects/site/index.html", bytes: 4_200, daysOld: 20)
+            put("Projects/site/style.css", bytes: 1_900, daysOld: 20)
+            put("Projects/Site Backup.zip", bytes: 9_800_000, daysOld: 40)
+        } else {
+            put("scan-001.pdf", bytes: 300_000, daysOld: 30)
+        }
+        do {
+            try await model.engine.roots.addRoot(root)
+            let canonical = root.resolvingSymlinksInPath()
+            model.roots.append(canonical)
+            model.select(.root(canonical))
+            if name == "Downloads" {
+                model.saveRuleSet(RuleSet(name: "Tidy Downloads", rules: [
+                    Rule(name: "Fix the capital I", conditions: [.nameGlob("invoice.pdf")], action: .rename(template: "Invoice.pdf")),
+                    Rule(name: "PDFs by type", conditions: [.extensionIn(["pdf"])], action: .move(toFolder: "Documents/PDF")),
+                    Rule(name: "Tidy screenshots", conditions: [.nameGlob("Screenshot *")], action: .rename(template: "Screenshot {year}-{month}-{day}.{ext}")),
+                    Rule(name: "Photos by month", conditions: [.extensionIn(["jpg", "jpeg"])], action: .move(toFolder: "Pictures/{year}-{month}")),
+                    Rule(name: "Flag big files", conditions: [.sizeAtLeast(100_000_000)], action: .addTag("Big")),
+                ]))
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            print("demo: demo tree ready at \(canonical.path)")
+        } catch { print("demo: demotree failed: \(error)") }
     }
 }
 

@@ -15,12 +15,6 @@ struct ContentView: View {
             InspectorView(model: model)
                 .navigationSplitViewColumnWidth(min: 240, ideal: 300)
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 0) {
-                if !model.restoreIssues.isEmpty { RestoreIssuesBanner(model: model) }
-                if !model.ruleSetIssues.isEmpty { RuleSetIssuesBanner(model: model) }
-            }
-        }
         .navigationTitle(model.selectedRoot?.lastPathComponent ?? AppInfo.name)
         .toolbar { toolbar }
         .sheet(item: $model.planSession) { _ in PlanSheet(model: model) }
@@ -125,6 +119,10 @@ struct TreePane: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // In this column, not as a window-level inset: the split view's columns are AppKit views and ignore a
+            // SwiftUI safe-area inset, so a window-level banner would overlay the tree header instead of pushing it down.
+            if !model.restoreIssues.isEmpty { RestoreIssuesBanner(model: model) }
+            if !model.ruleSetIssues.isEmpty { RuleSetIssuesBanner(model: model) }
             if model.selectedRoot == nil {
                 ContentUnavailableView {
                     Label("No Folder", systemImage: "folder")
