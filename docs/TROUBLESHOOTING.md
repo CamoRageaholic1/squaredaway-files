@@ -76,7 +76,7 @@ KB, MB, and GB in the size fields are multiples of 1,000, not 1,024.
 
 A rule with no condition is refused. Add one before Save.
 
-The audit lists two open editor findings this note did not retest. Saving a rule you only opened can drop a leading or trailing space from "name contains", "name matches pattern", or "has tag", so a later preview can match more names (AS-022). A size or a day count far outside a normal range is still accepted, and the audit says that save can quit the app (AS-023). Type ordinary numbers.
+The audit header still lists two editor findings this note did not retest. The editor code keeps an unedited "name contains", "name matches pattern", or "has tag" exactly, and trims only text you changed (AS-022). It refuses a size above 1e15 and a day count above 100,000 or not a whole number (AS-023). The audit header still describes the older behavior, including a save that can quit the app. Fable has not verified the newer code. Type ordinary numbers.
 
 ## "A saved rule set needs fixing"
 
@@ -141,7 +141,7 @@ Orange notes still run:
 
 Removing a folder from the sidebar during a run makes the next step read the folders you still have. A step whose folder was removed is not supposed to run. The safety audit marks AS-017 fixed: grants are read again after the journal write that starts the step, on apply and on undo. This note did not repeat that check.
 
-Quitting during Apply shows "Finishing the current change before quitting…" and does not ask you to confirm. The next launch does not say the run was cut short. The audit lists that as AS-021, Medium, still open. Changes that finished stay. Undo Last Run can reverse them. The audit says a case-only rename caught in the middle can keep a hidden temporary name until that undo, or the next apply, reads the journal. The current engine calls that name `.squaredaway-case-` plus a short id (`086c402`). The audit text still says `.arbor-case-`.
+Quitting during Apply asks first: "A run is still in progress", with Keep Running and Stop and Quit. Quitting during Undo asks "An undo is still in progress", with Keep Running and Wait and Quit. After you confirm, the window shows "Finishing the current change before quitting…" while that work ends. The next launch shows "The last run did not finish" when a recent run did not complete, was not undone, and was not dismissed. The audit header still lists that as AS-021, Medium, open. Fable has not verified the newer code. Changes that finished stay. Undo Last Run can reverse them. The audit says a case-only rename caught in the middle can keep a hidden temporary name until that undo, or the next apply, reads the journal. The current engine calls that name `.squaredaway-case-` plus a short id (`086c402`). The audit text still says `.arbor-case-`.
 
 ## Undo did nothing, or skipped items
 

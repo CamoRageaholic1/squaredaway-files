@@ -26,13 +26,15 @@ That script writes `.build/local/Arbor`. `swift build` writes `.build/debug/Arbo
 
 Tests use Swift Testing (`import Testing`, `@Test`, `#expect`). There is no XCTest target.
 
-With Xcode:
+The path this repo expects is `scripts/test.sh`. It compiles each suite and runs the binary inside the write jail. `swift test` does not enter that jail.
+
+With Xcode, `swift test` is the package entry. It is not the run this repo records:
 
 ```sh
 swift test
 ```
 
-With only the Command Line Tools:
+With only the Command Line Tools, and for any recorded run:
 
 ```sh
 ./scripts/test.sh

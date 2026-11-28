@@ -140,3 +140,18 @@ Still unclear:
 2. The banner title "A saved rule set needs fixing", or "N saved rule sets need fixing", is used for every load issue (`ContentView.swift`). That includes a file that could not be read, a file that was not loaded because the id does not match, and more than 1000 saved sets. Those are not all editor fixes. A validation failure then says "It needs fixing:" again under a title that already says it. The over-cap issue has no rule-set name, so the line starts with the folder name `rulesets` (`RuleSetStore.directoryName`). Suggest a title that means the set was not loaded, and do not show `rulesets` as if it were a set.
 3. One engine reason shown on a blocked row lists four causes in one sentence: "The new name cannot be used: it is empty, longer than 255 bytes, looks like \".\" or \"..\", or would hide the file." The row does not say which one applied. That sentence is in `RulePlanner.swift`, outside this app target. Left for the engine pane.
 4. A result row uses `OperationEntry.summary` for every outcome (`Formatting.swift`). A move always reads "Moved [name] to [folder]", including when the label beside it is "Skipped". Suggest a summary that follows the outcome, so a row that did not move does not say Moved.
+
+## Strings after S15
+
+Read from committed `Sources/Arbor` on 2026-11-28, after the status line that says S15 is done. Sonnet's line says the earlier 25 items were applied in S11, with the differences named there. This section is G16. No Swift was edited. The S13 list above stays as the earlier record. Its four unclear spots are still the strings in the tree. The rule-set banner now puts a set name in quotes (`ContentView.swift`).
+
+Still unclear:
+
+1. The interrupted-run banner says "The last run did not finish" and then "N changes were made and M were not. Nothing was deleted." Made is `outcome == .done`. Everything else counts as not made, including skipped, failed, and uncertain. The sentence does not say which. "Nothing was deleted" does not say an item may already be in the Trash or under a temporary name. The recovery sheet does name those places.
+2. The banner button is "Where Are My Files?" and the sheet title is "Where are my files?" One action, two capitalizations.
+3. The sheet says "Nothing is deleted, and nothing was changed by looking." Check Again is a separate button. Its help text says items that can now be proven become undoable. The button does not say Check Again writes only the journal and does not move a file. Suggest saying that on the button or under it.
+4. An empty sheet says "Nothing Is Uncertain" and "Every change in this run is accounted for." A banner that said some changes were not made can lead here. "Accounted for" does not say those changes never started.
+5. A row says "Can be undone once checked." "Checked" means the Check Again button. Suggest "Can be undone after Check Again".
+6. A recovery row uses `entry.summary`, so a move that did not finish can still read "Moved [name] to [folder]". Same as item 4 above.
+7. Dismiss on the interrupted banner stores the run id and does not show that banner again (`AppModel.acknowledge`, the last 200 ids). The hint is only "Hides this message". It does not say the warning stays dismissed.
+8. The undo sheet still says "Also moved one empty folder to the Trash:" and does not say the run created that folder (`UndoSheet.swift`). Same as S13 item 1.
