@@ -33,12 +33,13 @@ public struct OperationUndoer: OperationUndoing {
         guard let stored = try await log.run(id: run.id) else { throw ArborError.runNotFound(run.id) }
         guard stored.isFinished else { throw ArborError.busy }
 
-        let gate = SafetyGate(grantedRoots: await grantedRoots())
         var restored = 0
         var skipped: [OperationEntry] = []
         for entry in stored.entries.reversed() {
             switch entry.state {
             case .done:
+                // Grants are read again for every step: a folder removed mid-undo is not acted on (AS-008).
+                let gate = SafetyGate(grantedRoots: await grantedRoots())
                 // The intent to undo this step is durable before the step touches the disk (SEC-025).
                 try await log.markUndoing(entry.id)
                 do {
@@ -59,7 +60,7 @@ public struct OperationUndoer: OperationUndoing {
                 continue
             }
         }
-        await trashEmptyCreatedFolders(run: stored.id, gate: gate)
+        await trashEmptyCreatedFolders(run: stored.id, gate: SafetyGate(grantedRoots: await grantedRoots()))
         try await log.markRunUndone(stored.id)
         return UndoReport(restored: restored, skipped: skipped)
     }

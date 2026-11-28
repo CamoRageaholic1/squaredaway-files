@@ -35,7 +35,6 @@ public struct PlanApplier: PlanApplying {
         // Invariant 7: the whole intent is durable before the first change. If this fails, nothing changed.
         try await log.beginRun(id: runID, date: Date(), ruleSetName: issued.name, entries: entries)
 
-        let gate = SafetyGate(grantedRoots: await grantedRoots())
         var completion = RunCompletion.completed
         do {
             for (i, item) in chosen.enumerated() {
@@ -45,6 +44,8 @@ public struct PlanApplier: PlanApplying {
                     break
                 }
                 progress(ApplyProgress(completed: i, total: chosen.count, current: item))
+                // Grants are read again for every step: a folder removed mid-run is not acted on (AS-008).
+                let gate = SafetyGate(grantedRoots: await grantedRoots())
                 try await step(item, entry: entries[i], gate: gate, runID: runID)
             }
             try await log.finishRun(runID, completion: completion)
