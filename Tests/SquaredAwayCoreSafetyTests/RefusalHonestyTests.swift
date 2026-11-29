@@ -185,7 +185,7 @@ struct RefusalHonestyTests {
     /// Journals one cross-volume step that had made its copy folder and then stopped, with the engine's own
     /// calls, and creates that folder under the exact name recovery expects. Returns the folder.
     private func seedInterruptedCopy(_ f: SafetyFixture, log: OperationLog, into destinationRoot: URL,
-                                     journaledDeviceOffset: Int64 = 0) async throws -> (run: UUID, box: URL, source: URL) {
+                                     journaledDeviceOffset: Int64 = 0, journalIdentity: Bool = true) async throws -> (run: UUID, box: URL, source: URL) {
         let source = try f.file("f2c-\(UUID().uuidString).txt", "original")
         let runID = UUID(), step = UUID()
         let box = destinationRoot.appendingPathComponent(".squaredaway-partial-\(runID.uuidString.prefix(8))-\(step.uuidString.prefix(8))", isDirectory: true)
@@ -198,8 +198,11 @@ struct RefusalHonestyTests {
         // Since 85fd7ee a folder is known by its volume's UUID and its inode; the mount number only routes.
         // A non-zero offset therefore also journals ANOTHER volume's UUID: "the right inode and name, but a
         // different disk", which is what the offset stood for before.
-        try await log.recordTempIdentity(step, device: identity.device + journaledDeviceOffset, inode: identity.inode,
-                                         volume: journaledDeviceOffset == 0 ? identity.volume : UUID())
+        // `journalIdentity: false` is a stop between making the folder and writing its identity down.
+        if journalIdentity {
+            try await log.recordTempIdentity(step, device: identity.device + journaledDeviceOffset, inode: identity.inode,
+                                             volume: journaledDeviceOffset == 0 ? identity.volume : UUID())
+        }
         return (runID, box, source)
     }
 
@@ -255,6 +258,35 @@ struct RefusalHonestyTests {
         #expect(boxStill, "recovery changed a volume the engine refuses to change: the copy folder is gone from its place")
         #expect(before == after, "recovery changed what the folder on that volume holds")
         #expect((entry.message ?? "").contains(seeded.box.lastPathComponent), "the step must name the folder it left")
+        #expect(try f.content(seeded.source) == "original", "the original must be untouched")
+    }
+
+    /// Opus saw, once and under load, an engine copy folder left behind after the app was killed in the
+    /// middle of a move (20:46: his suspicion is the stop between MAKING the copy folder and JOURNALING
+    /// its identity). This seeds exactly that stop, with no timing: the journal holds the step and the
+    /// folder's path, the folder is on disk, its identity was never written down. It records what the
+    /// engine does then, at the next launch and at the one after: the folder may be left (it cannot be
+    /// proven to be the engine's), but it must be named each time, and the original must be untouched.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aStopBeforeTheCopyFoldersIdentityIsJournaledLeavesItNamed() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let destinationRoot = f.base.appendingPathComponent("destination", isDirectory: true)
+        try f.fm.createDirectory(at: destinationRoot, withIntermediateDirectories: false)
+        let root = f.root
+        let seeded: (run: UUID, box: URL, source: URL)
+        do { seeded = try await seedInterruptedCopy(f, log: OperationLog(supportDirectory: f.support), into: destinationRoot, journalIdentity: false) }
+        var notes: [String] = []
+        for launch in 1...2 {
+            let p = parts(f, grants: { [root, destinationRoot] })
+            let run = try #require(try await p.undoer.recentRuns(limit: 5).first { $0.id == seeded.run })
+            let entry = try #require(run.entries.first)
+            let boxStill = f.fm.fileExists(atPath: seeded.box.path)
+            notes.append("launch \(launch): step \(entry.outcome), folder still there: \(boxStill), named: \((entry.message ?? "").contains(seeded.box.lastPathComponent))")
+            if boxStill { #expect((entry.message ?? "").contains(seeded.box.lastPathComponent), "launch \(launch): a folder the engine left behind must be named in the step's message") }
+            #expect(entry.outcome != .done, "launch \(launch): an interrupted copy must not be recorded as done")
+        }
+        print("REFUSAL-NOTE stop before the copy folder's identity is journaled: \(notes); original: \((try? f.content(seeded.source)) ?? "GONE")")
         #expect(try f.content(seeded.source) == "original", "the original must be untouched")
     }
 
