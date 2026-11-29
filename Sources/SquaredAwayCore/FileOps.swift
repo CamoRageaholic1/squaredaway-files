@@ -88,8 +88,8 @@ enum FileOps {
         /// The kernel answered ENOENT for it through a folder held open on `volume`, and the recorded path still
         /// leads to that same folder (its volume and inode) with the same names missing below it.
         case absent
-        /// An item at the name, on the held folder's own device, so with the held folder's UUID. A different item
-        /// proved there is not the record's; it is left alone.
+        /// An item at the name, on the held folder's own device, so with the held folder's UUID, and the recorded path
+        /// still leads to that same folder (C2). A different item proved there is not the record's; it is left alone.
         case present(FileIdentity)
         /// The folder there now is on another disk, by its UUID: the record's disk is not plugged in there.
         case away
@@ -109,7 +109,8 @@ enum FileOps {
     /// canonical spelling, O_NOFOLLOW_ANY, walking up only past ENOENT), so a link never redirects the look and a
     /// folder that cannot be opened is never taken as missing. Below the deepest folder that opens, only the next
     /// name is asked, through that same held handle proved on `volume` (astra 00:06): ENOENT there answers for the
-    /// whole path; something found there that the walk did not find means the path changed.
+    /// whole path; something found there that the walk did not find means the path changed. Either answer counts only
+    /// once the recorded path, opened again, still leads to the held folder (C2); otherwise it is unknown.
     static func look(_ path: String, onVolume volume: UUID?) -> Look {
         guard let volume else { return .unknown("the record does not say which disk it is on") }
         let spelled = Paths.standardized(path), parent = Paths.parent(spelled), name = Paths.lastComponent(spelled)
@@ -127,21 +128,29 @@ enum FileOps {
         let answer: Int32
         if case .error(let injected)? = fault { answer = injected }
         else { answer = fstatat(held.fd, next, &st, AT_SYMLINK_NOFOLLOW) == 0 ? 0 : errno }
+        // fable-review (C), and C2 (astra 04:59, chief 05:02; the plan as agreed with fable-review 05:03 and astra 05:03):
+        // an answer about the name is about the RECORDED path only while that path, opened again the same way, still
+        // leads to the held folder (its volume and inode) with the same names missing below it (the walk-up case
+        // included). BOTH definite answers need it: absent, and present (a different item, or the record's own seen
+        // through a folder that is no longer at that path). A change after this check is not seen; that limit stays.
+        func stillLeadsToHeld() -> Bool {
+            guard let again = try? nearestExistingFolder(parent), again.missing.count == missing.count,
+                  zip(again.missing, missing).allSatisfy({ Paths.sameBytes($0, $1) }),
+                  let now = identity(in: again.0), let before = identity(in: held), now.isSameItem(before) else {
+                return false
+            }
+            return true
+        }
         switch answer {
         case 0:
             guard missing.isEmpty else { return .unknown("\(Paths.join(held.realPath, next)) appeared while it was checked") }
             guard Int64(st.st_dev) == held.device else { return .unknown("another disk is mounted at \(spelled)") }
+            guard stillLeadsToHeld() else { return .unknown("\(held.realPath) changed while it was checked") }
             let type = st.st_mode & S_IFMT
             return .present(FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino), isDirectory: type == S_IFDIR,
                                          isSymlink: type == S_IFLNK, volume: heldVolume))
         case ENOENT:
-            // fable-review (C): the answer is about the RECORDED path only while that path still leads to the held
-            // folder, with the same names missing below it (the walk-up case included).
-            guard let again = try? nearestExistingFolder(parent), again.missing.count == missing.count,
-                  zip(again.missing, missing).allSatisfy({ Paths.sameBytes($0, $1) }),
-                  let now = identity(in: again.0), let before = identity(in: held), now.isSameItem(before) else {
-                return .unknown("\(held.realPath) changed while it was checked")
-            }
+            guard stillLeadsToHeld() else { return .unknown("\(held.realPath) changed while it was checked") }
             return .absent
         default:
             return .unknown(String(cString: strerror(answer)))
