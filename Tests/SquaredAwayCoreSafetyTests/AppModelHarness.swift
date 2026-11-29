@@ -129,6 +129,25 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         model.planSession = PlanSession(title: "Probe", scope: "fixture", plan: ModelProbeEngine.plan())
     }
 
+    /// P11: with no rule set the toolbar menu says so in words (never an empty pill), explains what a rule set is,
+    /// and Preview says why it is unavailable.
+    @Test func noRuleSetSaysSo() async throws {
+        let (model, service) = fixture()
+        model.ruleSets = []; model.activeRuleSetID = nil
+        #expect(model.ruleSetMenuTitle == "No rule set loaded")
+        #expect(model.ruleSetMenuHelp.contains("tells SquaredAway Files how to tidy a folder"))
+        #expect(model.previewDisabledReason == "Import or choose a rule set first")
+        model.selectedRoot = nil
+        #expect(model.previewDisabledReason == "Add a folder first")
+        model.selectedRoot = ModelProbeEngine.root
+        let set = RuleSet(name: "Downloads", rules: [])
+        model.ruleSets = [set]; model.activeRuleSetID = set.id
+        #expect(model.ruleSetMenuTitle == "Downloads")
+        #expect(model.ruleSetMenuHelp == "Rule set to preview")
+        #expect(model.previewDisabledReason == nil)
+        await service.drain()
+    }
+
     /// AS-021: a run cut short by Quit, a crash or power loss can only be reported if launch asks the
     /// journal about the last run (which is also what makes the engine settle interrupted work).
     @Test func launchReadsTheLastRun() async throws {

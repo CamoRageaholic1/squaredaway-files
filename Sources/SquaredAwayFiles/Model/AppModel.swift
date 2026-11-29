@@ -215,6 +215,22 @@ final class AppModel {
     }
 
     var activeRuleSet: RuleSet? { ruleSets.first { $0.id == activeRuleSetID } }
+
+    /// What the toolbar's rule set menu says. Never empty: with no rule set it says so in plain words.
+    var ruleSetMenuTitle: String { activeRuleSet?.name ?? "No rule set loaded" }
+    /// Hover text for that menu.
+    var ruleSetMenuHelp: String {
+        ruleSets.isEmpty
+            ? "A rule set tells SquaredAway Files how to tidy a folder. Import one or make your own."
+            : "Rule set to preview"
+    }
+    /// Why Preview is unavailable right now, or nil when it is available. Used for the button's state and its hover text.
+    var previewDisabledReason: String? {
+        if isBusy { return "Wait for the current task to finish" }
+        if selectedRoot == nil { return "Add a folder first" }
+        if activeRuleSet == nil { return "Import or choose a rule set first" }
+        return nil
+    }
     /// True while any sheet is up, any request is in flight, or the app is quitting. Every command that starts
     /// something checks this first, and the buttons and menu items are disabled by it.
     var isBusy: Bool {
