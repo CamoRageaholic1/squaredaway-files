@@ -11,7 +11,16 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 06:25: the tenth full check is green on
+**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 07:05: the eleventh full check is green
+(reported by the data-integrity lead at 07:02) on the tree that is `52dc132` plus the two wording commits: every
+step passed, core 157, safety 194, security 162 (my suite, unchanged), app model 17, soak flat, no known issue in
+any suite. This is the build meant for the owner's trial; the tag is the chief's to set. What I can say of it
+from my seat: the engine that decides and acts is the one I ran in three builds at 05:30 (`52dc132`); on top of
+it are sentences only, which I read and did not run under the sanitizers; my suite ran on it once, inside this
+check. One cosmetic point is unanswered and not mine (the app's new "add the folder back" hint may show on a row
+whose path happens to hold those words). Everything listed below as not covered still is. My answer: yes for
+the owner's own trial with a backup, on the internal disk; not yet for anyone else.** **2026-11-29 06:25: the
+tenth full check is green on
 the tree at `52dc132` (reported by the data-integrity lead at 06:03: every step passed, core 157, safety 194,
 security 162, app model 17, soak flat at 1580 s, no known issue in any suite), and the chief tagged
 `release-gate-green-5` on it at 06:06. C2 is verified fixed the full way: the new cases fail on the old code (the
