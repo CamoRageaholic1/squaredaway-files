@@ -87,6 +87,12 @@ struct CrossVolumeKillTests {
             // it is .squaredaway- since 086c402).
             let hidden = ((try? f.fm.contentsOfDirectory(atPath: dest.path)) ?? [])
                 .filter { $0.utf8.first == UInt8(ascii: ".") && $0 != ".DS_Store" }
+            for name in hidden {   // what exactly is left, and what the settled step says about it
+                let inside = (try? f.snapshot(dest.appendingPathComponent(name))) ?? [:]
+                let bytesLeft = inside.values.reduce(0) { $0 + ($1.bytes?.count ?? 0) }
+                let said = (try? await fresh.undoer.lastRun())?.entries.first.map { "\($0.outcome): \($0.message ?? "no message")" } ?? "no run in the log"
+                print("note: \(label): LEFT \(name) holding \(inside.count) item(s) \(inside.keys.sorted()), \(bytesLeft) bytes; the step says: \(said)")
+            }
             #expect(hidden.isEmpty, "\(label): the interrupted copy left hidden partial files in the destination: \(hidden)")
             await fresh.roots.stopAccessingAll()
         }
