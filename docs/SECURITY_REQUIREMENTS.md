@@ -265,6 +265,24 @@ unproved. The lines below are what closed it at `2b5b775`. Checks named without 
 - **SR-I10 Test seams stay test seams.** The four hooks in the choke point are the only ones, are never assigned
   under `Sources/`, and a new hook of that shape fails the suite. Open note T2: they are unsynchronized globals in
   a test binary that runs suites in parallel. **Check:** `theTestSeamsInTheChokePointAreNeverSetByShippedCode`.
+  Since `95e9f3d` there is a fifth, outside the choke point: `FileOps.lookSeam`, declared once and called once in
+  `FileOps.look`, never assigned under `Sources/` (same check, which now also tests itself against a line that
+  sets it). It weighs more than the four: it RETURNS an answer in the kernel's place (an errno, or "no UUID"), so
+  code that set it could tell undo and recovery that a copy is gone. T2 applies to it as well.
+- **SR-I13 A copy is gone only when the disk says so** (added 2026-11-29, from the second vendor's C1, the audit's
+  AS-055, fixed in `95e9f3d`). Before undo or recovery treats the copy of a cross-volume step as no longer there,
+  ONE look must answer: ENOENT for its name, through a folder held open on the copy's own volume (by its UUID),
+  with the recorded path still leading to that same folder. A different item proved at the place is not the copy
+  and is left alone. Everything else (any other error, a folder that cannot be opened, a disk without a UUID,
+  another disk mounted there, a path that changed during the look) is UNKNOWN, and unknown never ends as "undone"
+  or "skipped": the step stays to be undone or uncertain, and its message names the copy's path and the reason.
+  The look opens folders only, never the item (SR-I9), and follows no link.
+  **Check (neither is mine):** core suite `CopyLookTests` (the engine lead's: every outcome of the look, some by
+  the seam) and safety suite `UnreadableCopyTests` (the data-integrity lead's: 15 cases over a folder that cannot
+  be searched, one that cannot be opened, another disk mounted over the copy, with controls, without the seam);
+  in this suite the two source fences that hold its shape: the one direct comparison in `look` is a listed line
+  (`volumeNumbersAndInodesAreComparedOnlyWhereReviewed`) and its seam is never set (SR-I10). Not tested by anyone:
+  an I/O error from a failing disk (only injected), a network volume.
 - **SR-I12 A copy that is stopped leaves nothing hidden, with one accepted limit for v1** (added 2026-11-29, the
   chief's decision of 2026-11-28 23:50, option (b)). After the app dies in the middle of a move to another volume,
   the next launch settles the step, the original is intact, nothing partial carries the final name, and the

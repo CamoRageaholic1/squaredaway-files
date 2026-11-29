@@ -11,7 +11,25 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 00:10: the verdict of 20:50 below stands;
+**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 00:50: on the engine lead's `95e9f3d`
+(the fix for the second vendor's C1, the audit's AS-055) my suite passes in all three builds: 162 tests in 31
+suites, plain, ThreadSanitizer and AddressSanitizer, no reports, no known issue (jailed, one at a time, on my test
+commit `7f7013c`). What changed in the engine: before undo or recovery takes the copy of a move to another disk as
+gone, one look must get "no such file" for it through a folder held open on the copy's own disk, with the
+recorded path still leading there; anything it cannot read or prove is "unknown", and unknown never ends as
+"undone": the step stays to be undone and names the copy and the true reason. I read the change from the security
+seat: it adds no place where anything is changed, opens folders only and never the item, and follows no link. It
+adds one test hook, which unlike the four older ones answers in the kernel's place; my fence holds that it is
+declared once, called once and never set by the app's own code, and now tests itself against a line that sets
+it. The one new direct comparison of volume numbers is a listed line with its reason. The behaviour itself is
+shown by the data-integrity lead's 15 cases (all pass without the wrapper, 00:36) and the engine lead's core
+tests, not by me; the first reader closed the class at this commit by source read (00:30); the app check is green
+(00:34). In all three of my runs on this engine the two test disks got the same volume number, so the swapped-disk
+case counted each time. STILL OUTSTANDING: the ninth full check (next), the second vendor's read of `95e9f3d`
+(after 04:55; by the owner's rule the tag does not wait for it, but she has found something on every read so far),
+and the owner's written acceptance of SEC-042, SEC-043 and the leftover limit. No finding of mine is open. My
+answer is unchanged: yes for the owner's own trial with a backup, on the internal disk or an APFS or Mac OS
+Extended external disk; not yet for anyone else.** **2026-11-29 00:10: the verdict of 20:50 below stands;
 one limit is now accepted for version 1 by the chief (23:50, option (b)) and my suite is brought in line with it.
 The engine is unchanged and frozen at `85fd7ee`. THE LIMIT (Low, part of SEC-054): if the app dies in the instant
 after it made its hidden copy folder on the other disk, or the empty copy file inside it, and before that reached
@@ -922,6 +940,19 @@ All retests ran inside the write jail against committed code (commit in the Stat
   no network framework linked. The only environment reads left are inside `#if DEBUG`.
 
 ## Checked and found clean
+- **`95e9f3d` (C1 / AS-055), read 2026-11-29 00:30 to 00:50, from the security seat.** `FileOps.look` and its six
+  call sites (undo's preview and its action, the settling of an interrupted undo, the settling of a move stopped
+  after its verified copy, and two in the recovery sheet, which still asks "is this place inside the added
+  folders" before it looks, SR-I6). It changes nothing: it opens folders the way every action does (canonical
+  spelling, no link followed, walking up only past a missing folder), asks ONE name through the held folder
+  without following, and never opens the item. "Present" carries the held folder's UUID and only on that folder's
+  mount; "absent" needs the recorded path to lead to the same folder again. What a journal forger gains from it:
+  nothing new. A forged row could already make launch look at a path it names (the settling has always read
+  identities at journaled paths) and can write "undone" itself; the look adds an error text to a step's message,
+  no change to any file. The seam `lookSeam` is the one thing here that could turn "unknown" into "gone", and
+  only if something set it: `theTestSeamsInTheChokePointAreNeverSetByShippedCode` holds that nothing under
+  `Sources/` does. Not checked by me: the wording of the new sentences in the window; behaviour on a real failing
+  disk (the I/O error is only injected, in the engine lead's tests).
 - **No network, no process, no script surface** (source tripwires over all of `Sources/`; release binary links and
   symbols). One reviewed exception since Phase D (fadf6e2, 6b6a93a): the "Open Privacy Settings" button calls
   `NSWorkspace.shared.open` once. `SourceSurfaceTests.privacySettingsLinksAreFixedSystemAddresses` allows exactly
