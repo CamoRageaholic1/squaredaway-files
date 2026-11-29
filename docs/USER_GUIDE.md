@@ -50,7 +50,7 @@ Each row can show a name, a size, an item count, and a modified date. A size tha
 
 The inspector shows Kind, Size, Contains (folders only), Modified, Where, iCloud when the file is not downloaded, and Tags. With nothing selected it says "No Selection".
 
-Quick Look: select an item and press Space, or click Show Preview in the inspector. Settings has "Preview files in the inspector as I select them", off by default. An iCloud file that is not downloaded is not previewed, and neither is a symlink.
+Quick Look: select an item and press Space, or click Quick Look in the inspector. Settings has "Show files with Quick Look in the inspector as I select them", off by default. Its caption says files are only rendered when you click Quick Look or press Space. An iCloud file that is not downloaded is not previewed, and neither is a symlink.
 
 Shortcuts are in [KEYBOARD.md](KEYBOARD.md). Arrow keys move in the tree. Return renames in place. Command-Delete moves the selection to the Trash, after a preview. Type the start of a name to jump to that row. Double-click a folder to expand or collapse it. Double-click a file for Quick Look.
 
@@ -59,6 +59,8 @@ Drag stays inside this tree. Drop a row onto a folder to raise a move preview. A
 ## Writing a rule
 
 A rule set is an ordered list of rules. The sidebar shows each set and how many of its rules are enabled. The check mark is the set the toolbar will preview. Choose a set in the Rule Set menu, or click the row.
+
+Until there is a rule set, a bar above the tree says "No rule set yet. A rule set is a list of rules for tidying a folder. Make one to see what it would do to this folder." and offers New Rule Set…. After a save, that place says "Rules saved. Preview what they would do to this folder." with a Preview button.
 
 New Rule Set opens the editor with the name "New Rule Set" and one rule named "New Rule": extension `pdf`, move to `Documents`. Nothing is stored until you click Save. Cancel discards the editor.
 
@@ -111,7 +113,7 @@ The file the app writes looks like `{"formatVersion": 1, "ruleSet": { ... }}`. A
 
 ## Reading a preview
 
-Preview (Command-R) runs the active rule set against the selected folder. With no rule set, the alert is "No rule set" / "Create a rule set first." With no folder, it is "No folder" / "Add or select a folder first."
+Preview (Command-R) runs the active rule set against the selected folder. With no rule set, the alert is "No rule set". If you have none yet, it says "Make a rule set first, or import one." If you have some and none is chosen, it says "Choose a rule set first." With no folder, it is "No folder" / "Add a folder first."
 
 The sheet title is "Preview:" plus the rule set name, and "in" plus the folder name. Under that, a rule preview says: "Rules act on items directly inside [folder]. Subfolders are not searched." Expanding the tree does not change that. Rules do not look inside subfolders, and they do not read what is inside a file.
 
@@ -123,9 +125,9 @@ The header counts three things:
 
 Rows are grouped by rule, in rule order. Each row names the action (Move, Rename, Tag "…", or Move to Trash), the item, and the destination when there is one. A blocked row is struck through and ends with "Skipped".
 
-If no enabled rule matches, the sheet says "Nothing to Change".
+If no enabled rule matches, the sheet says "Nothing to Change". Under that, a rule preview says "No item directly inside [folder] matches an enabled rule. Rules look only at items directly inside [folder], not inside its subfolders. Change the rules, or add the subfolder itself with Add Folder." The buttons are Edit Rules… and Close. A preview of one item you asked for, a rename or a move, says "No item in [folder] would change." and the button is Close.
 
-The footer says "Nothing changes until you click Apply. Every run can be undone." Cancel closes the sheet and writes nothing. Apply N Changes is the count of items that will change. It does not include blocked rows or rows that are already in place. When that count is zero, Apply stays off.
+When the sheet has rows, the footer says "Nothing changes until you click Apply. Applying a preview is one run. Undo Last Run puts back what that run changed, and lists anything it cannot." Cancel closes the sheet and writes nothing. Apply N Changes is the count of items that will change. It does not include blocked rows or rows that are already in place. When that count is zero, the button reads "Nothing to Apply" and stays off.
 
 While the sheet is open, the tree marks planned rows and blocked rows.
 

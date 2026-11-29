@@ -94,15 +94,15 @@ Leave the file on disk. Export a current set from the editor if you still have a
 
 ## Preview will not open
 
-- "No rule set" / "Create a rule set first."
-- "No folder" / "Add or select a folder first."
+- "No rule set" / "Make a rule set first, or import one." If rule sets exist and none is chosen, the second line is "Choose a rule set first."
+- "No folder" / "Add a folder first."
 - "Could not build the preview" — the message quotes the rule name when a saved rule is invalid, or it says another apply or undo is still running.
 
 The toolbar Preview button is off while the app is busy, or when no folder or no rule set is selected.
 
 ## The preview does not mention files I can see
 
-Rules match only the direct children of the folder in the sidebar. The sheet says subfolders are not searched. Open the subfolder as its own sidebar folder if you want rules there.
+Rules match only the direct children of the folder in the sidebar. An empty rule preview says "Nothing to Change" and then "No item directly inside [folder] matches an enabled rule." It says rules do not look inside subfolders, and offers Edit Rules… and Close. Open the subfolder as its own sidebar folder if you want rules there.
 
 A package is one item. Files inside it are not listed for rules.
 
@@ -113,7 +113,8 @@ The safety audit marks AS-019 fixed: a rule that matches a file the gate will no
 ## Apply is disabled
 
 - The banner starts "Out of date". Click Refresh Preview. If that fails, the alert says "Close this preview and make a new one."
-- The count on the button is zero. Every row is blocked, already in place, or the sheet says "Nothing to Change".
+- The sheet lists rows and the count is zero. The button reads "Nothing to Apply" and stays off. Every listed row is blocked or already in place.
+- The sheet says "Nothing to Change" and offers Close, or Edit Rules… on a rule preview. There is nothing to apply.
 - Another request is in flight. Wait, or quit and let "Finishing the current change before quitting…" clear.
 
 ## A row says Skipped, or the result says Failed

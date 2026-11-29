@@ -24,7 +24,7 @@ The tree can expand a folder and show the next level. Rules do not. The preview 
 
 ## Does a rule read what is in the file?
 
-No. Conditions are extension, name, size, age, Finder tag, and kind. Quick Look can render a file when you press Space or click Show Preview. That is separate from rules, and it is off in the inspector until you ask.
+No. Conditions are extension, name, size, age, Finder tag, and kind. Quick Look can render a file when you press Space or click Quick Look in the inspector. That is separate from rules, and it is off in the inspector until you ask.
 
 ## Which rule runs when several match?
 
@@ -58,7 +58,7 @@ The open preview is no longer the one Apply will trust. Apply is disabled. Click
 
 ## Why did Apply do nothing, or stay disabled?
 
-Apply stays off when every row is blocked or already in place, when the preview is out of date, or while another request is running. A blocked row is labeled "Skipped" and is not part of the "N will change" count. An empty match says "Nothing to Change".
+Apply stays off when every row is blocked or already in place, when the preview is out of date, or while another request is running. A blocked row is labeled "Skipped" and is not part of the "N will change" count. When rows are listed and none of them will change, the button reads "Nothing to Apply" and stays off. An empty match says "Nothing to Change". For a rule preview it also says that rules look only at items directly inside the folder, not inside its subfolders, and the buttons are Edit Rules… and Close.
 
 ## Why is a row red?
 
