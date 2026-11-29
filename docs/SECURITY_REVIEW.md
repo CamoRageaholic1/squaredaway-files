@@ -11,7 +11,18 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 00:50: on the engine lead's `95e9f3d`
+**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 01:20: the ninth full check is green on
+`fa2dd0a` (engine `95e9f3d`; reported by the data-integrity lead at 01:18): every step passed, core 153, safety
+193, security 162 (my suite as it stands, with the fences for this engine), app model 17, the soak flat and no
+slower than before the volume change (1633 s; the eighth check's 1877 s did not repeat). No known issue in any
+suite; no finding is open in the safety audit and none of mine is open (SEC-042 and SEC-043 are residuals that
+wait for the owner). What that green does not cover is unchanged and listed in its line: the
+second vendor has not read `95e9f3d` (after 04:55); no check shows a real failing disk, a real stick, a real
+iCloud placeholder, power loss, the rendered windows or the real privacy prompts; clones and network disks are
+out. The limit accepted for version 1 (an empty hidden copy folder after a kill at one instant) stands. Waiting on
+the owner: written acceptance of SEC-042, SEC-043 and that limit. My answer: yes for the owner's own trial with
+a backup, on the internal disk or an APFS or Mac OS Extended external disk; not yet for anyone else. The gate's
+own last line stands: not permission to distribute.** **2026-11-29 00:50: on the engine lead's `95e9f3d`
 (the fix for the second vendor's C1, the audit's AS-055) my suite passes in all three builds: 162 tests in 31
 suites, plain, ThreadSanitizer and AddressSanitizer, no reports, no known issue (jailed, one at a time, on my test
 commit `7f7013c`). What changed in the engine: before undo or recovery takes the copy of a move to another disk as
@@ -1366,6 +1377,12 @@ All retests ran inside the write jail against committed code (commit in the Stat
 - Apple's frameworks and Quick Look generators: out of scope (`THREAT_MODEL.md`).
 
 ## Mistakes of mine this pass (so nobody repeats them)
+- A status line of mine set off two watchers, 2026-11-29 00:37 to 00:42. My MACHINE TAKEN line named the
+  hand-over phrase for the full check in its "next" field. The chief's watcher and the data-integrity lead's both
+  fired on the words, and the chief nudged for a full check while my sanitizer builds were running and one of my
+  documents was uncommitted. The data-integrity lead read the board instead of the nudge and waited, so nothing ran
+  beside my builds and the ninth check started on a clean tree. Others match on my words: a hand-over phrase goes
+  only in the line that hands over.
 - Two tests of mine disagreed about the same instant for half a day, and one of them could have turned a full
   check red for nothing. Since `6b0791a` (11:40) my folder kill test allowed the engine's empty copy folder left
   by a kill that falls before its identity is journaled, and its comment said "for files and folders alike"; my
