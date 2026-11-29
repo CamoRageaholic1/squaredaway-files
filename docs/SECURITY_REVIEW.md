@@ -11,7 +11,7 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 10:02: THE SECOND VENDOR HAS READ
+**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 10:00: THE SECOND VENDOR HAS READ
 `52dc132` AND CLOSED THE CLASS (her line on the board at 09:59).** She read the diff from `95e9f3d` to `52dc132`
 against her own C2 and traced all six users of the look: C2 / AS-057 is fixed and no caller goes around it. She
 ran nothing; the runs are the data-integrity lead's and mine (three builds at 05:30). That was the one item
