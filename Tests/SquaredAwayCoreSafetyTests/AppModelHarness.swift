@@ -161,6 +161,23 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         await service.drain()
     }
 
+    /// U4: an empty preview of rules says why and leads to the rule editor, not a dead end.
+    @Test func nothingToChangeLeadsToTheRules() async throws {
+        let (model, service) = fixture()
+        let set = RuleSet(name: "Downloads", rules: [])
+        model.ruleSets = [set]; model.activeRuleSetID = set.id
+        model.planSession = PlanSession(title: "Downloads", scope: "Downloads", plan: Plan(roots: [ModelProbeEngine.root], items: []),
+                                        ruleOrder: [], source: .rules(set, root: ModelProbeEngine.root))
+        #expect(model.planSession?.isFromRules == true)
+        let text = AppModel.nothingToChangeMessage(scope: "Downloads", fromRules: true)
+        #expect(text.contains("not inside its subfolders"))
+        #expect(text.contains("Add Folder"))
+        model.editRulesFromPreview()
+        #expect(model.planSession == nil)
+        #expect(model.editingRuleSet?.id == set.id)
+        await service.drain()
+    }
+
     /// AS-021: a run cut short by Quit, a crash or power loss can only be reported if launch asks the
     /// journal about the last run (which is also what makes the engine settle interrupted work).
     @Test func launchReadsTheLastRun() async throws {

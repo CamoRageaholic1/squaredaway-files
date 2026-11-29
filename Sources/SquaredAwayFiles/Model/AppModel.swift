@@ -36,6 +36,7 @@ struct PlanSession: Identifiable {
         case manual(PlanItem.Op, roots: [URL])
     }
 
+    var isFromRules: Bool { if case .rules = source { return true }; return false }
     var applicableCount: Int { plan.items.filter { !$0.isBlocked && !$0.issues.contains(.noChange) }.count }
     var blockedCount: Int { plan.items.filter(\.isBlocked).count }
     var warningCount: Int { plan.items.filter { !$0.isBlocked && !$0.issues.isEmpty && !$0.issues.contains(.noChange) }.count }
@@ -816,6 +817,20 @@ final class AppModel {
 
     /// From the result sheet: undo the run THAT SHEET SHOWS, not whichever run is newest by now (AS-006). The
     /// engine resolves its own stored run by this run's id and never executes the entries passed in.
+    /// U4: from an empty preview of rules, straight to editing those rules. Uses the saved copy, not the sealed one.
+    func editRulesFromPreview() {
+        guard case .rules(let sealed, _) = planSession?.source else { return }
+        closePlanSession()
+        guard planSession == nil, !isBusy else { return }
+        editingRuleSet = ruleSets.first { $0.id == sealed.id } ?? sealed
+    }
+
+    /// U4: what an empty preview says. For rules it names the likely reason and the way out.
+    static func nothingToChangeMessage(scope: String, fromRules: Bool) -> String {
+        guard fromRules else { return "No item in \(scope) would change." }
+        return "No item directly inside \(scope) matches an enabled rule. Rules look only at items directly inside \(scope), not inside its subfolders. Change the rules, or add the subfolder itself with Add Folder."
+    }
+
     func undoFromResult() {
         var shown: OperationRun?
         switch planSession?.phase {

@@ -104,7 +104,7 @@ private struct PreviewContent: View {
             Divider()
             if session.plan.items.isEmpty {
                 ContentUnavailableView("Nothing to Change", systemImage: "checkmark.seal",
-                                       description: Text("No item in \(session.scope) matches an enabled rule."))
+                                       description: Text(AppModel.nothingToChangeMessage(scope: session.scope, fromRules: session.isFromRules)))
             } else {
                 List {
                     ForEach(groups, id: \.name) { g in
@@ -117,15 +117,26 @@ private struct PreviewContent: View {
             }
             Divider()
             HStack {
-                Text("Nothing changes until you click Apply. Every run can be undone.")
-                    .font(.callout).foregroundStyle(.secondary)
+                if !session.plan.items.isEmpty {
+                    Text("Nothing changes until you click Apply. Every run can be undone.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 Spacer()
+                if session.plan.items.isEmpty {
+                    if session.isFromRules {
+                        Button("Edit Rules\u{2026}") { model.editRulesFromPreview() }
+                            .disabled(model.pending != nil)
+                    }
+                    Button("Close") { model.closePlanSession() }
+                        .keyboardShortcut(.defaultAction)
+                } else {
                 Button("Cancel", role: .cancel) { model.closePlanSession() }.keyboardShortcut(.cancelAction)
                 Button(session.applicableCount == 0 ? "Nothing to Apply" : session.applicableCount == 1 ? "Apply 1 Change" : "Apply \(session.applicableCount) Changes") {
                     model.apply()
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(!model.previewOnScreen || session.applicableCount == 0 || session.isStale || model.pending != nil)
+                }
             }
             .padding()
         }
