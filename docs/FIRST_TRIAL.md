@@ -81,6 +81,7 @@ Two residual risks need your written acceptance (`docs/OWNER_DECISIONS.md`):
 - A file is gone from the folder and is neither at its destination nor in the Trash.
 - A step says "Needs recovery" and you cannot see why.
 - Undo does not put a spot-checked item back, and its reason is not one you accept.
+- macOS shows a privacy prompt for a folder you did not add, or a firewall prompt at all. The app opens only folders you choose and makes no network connection, so either would be news.
 
 At the first stop sign, stop. Do not start another stage, and leave the operation log as it is.
 
@@ -97,7 +98,7 @@ For each stage, write down:
 Also report:
 
 - the time of the backup you made first;
-- every sentence from the app that surprised you, copied exactly;
+- every sentence from the app that surprised you, copied exactly, except that the private part of any path in it is replaced with a placeholder such as `[my folder]/[file]` (the wording around the path is what matters);
 - any macOS permission prompt, and what you answered;
 - roughly how many items each preview and apply covered, and how long each took;
 - anything in the windows that was unclear (a screenshot helps, with no private names visible);
@@ -107,4 +108,4 @@ Describe files by type and count, not by name, and never paste file contents. Th
 
 ## The operation log
 
-The log is the folder `Journal` inside `~/Library/Application Support/SquaredAway Files/`. Its database is `operations.sqlite`, and SQLite may keep `operations.sqlite-wal` and `operations.sqlite-shm` beside it. It stores paths and the identities, steps and recovery details of each run, never file contents. Quit the app before you copy that folder for a report. Do not delete it to retry a run you still want to undo, and do not empty the Trash during the trial.
+The log is the folder `Journal` inside `~/Library/Application Support/SquaredAway Files/`. Its database is `operations.sqlite`, and SQLite may keep `operations.sqlite-wal` and `operations.sqlite-shm` beside it. It stores the identities, steps and recovery details of each run, never file contents, but it does hold the full path, and so the name, of every item a run touched, plus the rule set names and the Trash paths. So a copy of it never goes into this repository. Copy it only if a stop sign needs it. Quit the app first, and hand the copy to the chief on this Mac only. Do not delete the log to retry a run you still want to undo, and do not empty the Trash during the trial.
