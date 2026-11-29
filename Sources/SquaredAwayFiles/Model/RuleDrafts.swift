@@ -293,6 +293,7 @@ enum Destination {
     }
 
     enum Choice: Equatable { case store(String), refused(String) }
+    static let notPlain = "That folder's name has a character the rules read as a pattern. Rename it or type another path."
     static let notInside = "Choose a folder inside the folder being organized. To use another folder, type its full path."
 
     /// Path components for comparison: links resolved, Unicode composed, case folded (as this disk compares names).
@@ -310,6 +311,10 @@ enum Destination {
         }
         // Keep the user's own spelling of the remaining components.
         let shown = picked.standardizedFileURL.resolvingSymlinksInPath().pathComponents.suffix(p.count - r.count)
-        return .store(shown.joined(separator: "/"))
+        let stored = shown.joined(separator: "/")
+        // AS-058: the stored text must be exactly what the engine will read and exactly what the editor keeps
+        // (it trims the field), or the rule would point at another folder than the one picked.
+        guard isPlain(stored), stored == stored.trimmingCharacters(in: .whitespaces) else { return .refused(notPlain) }
+        return .store(stored)
     }
 }

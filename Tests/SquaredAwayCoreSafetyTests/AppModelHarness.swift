@@ -261,6 +261,31 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         await service.drain()
     }
 
+    /// AS-058 (Fable; the same flaw as mythos's U3-1): Choose must never store text that the engine, or the editor's
+    /// own trim, turns into another place than the folder picked. The engine sends a destination that is "~" or
+    /// starts with "~/" to the user's HOME folder and fills in {tokens} per item (RulePlanner.swift:133-136); the
+    /// editor trims spaces from both ends of the destination before it becomes a rule. A picked folder under one
+    /// literally named "~" (the usual leftover of a quoted "~/..." in a script), with a token in a name, or with a
+    /// name that begins or ends with a space would be stored as exactly such text. Each must be refused.
+    @Test(arguments: ["~/Desktop/Sorted", "~", "Bills/{year}", "{name}", "a{ext}b", " PDFs", "PDFs "])
+    func aPickedFolderIsNeverStoredAsTextReadAsAnotherPlace(_ below: String) {
+        let root = URL(fileURLWithPath: "/Users/probe/Downloads")
+        let picked = root.appendingPathComponent(below)
+        let choice = Destination.choose(picked, selectedRoot: root)
+        print("AS-058-NOTE picked \"\(picked.path)\": \(choice)")
+        if case .store(let text) = choice {
+            Issue.record("picked \"\(below)\" inside the selected folder: stored \"\(text)\", which is not read as that folder")
+        }
+    }
+
+    /// AS-058, the other side: an ordinary name is still taken, with a space inside it or at the start of an inner
+    /// name (the editor's trim touches only the two ends of the whole destination).
+    @Test(arguments: ["My PDFs", "Bills/ 2026", "PDFs/2026"])
+    func anOrdinaryPickedFolderIsStillTaken(_ below: String) {
+        let root = URL(fileURLWithPath: "/Users/probe/Downloads")
+        #expect(Destination.choose(root.appendingPathComponent(below), selectedRoot: root) == .store(below))
+    }
+
     /// AS-021: a run cut short by Quit, a crash or power loss can only be reported if launch asks the
     /// journal about the last run (which is also what makes the engine settle interrupted work).
     @Test func launchReadsTheLastRun() async throws {
