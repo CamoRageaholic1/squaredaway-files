@@ -11,7 +11,20 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 07:05: the eleventh full check is green
+**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 10:02: THE SECOND VENDOR HAS READ
+`52dc132` AND CLOSED THE CLASS (her line on the board at 09:59).** She read the diff from `95e9f3d` to `52dc132`
+against her own C2 and traced all six users of the look: C2 / AS-057 is fixed and no caller goes around it. She
+ran nothing; the runs are the data-integrity lead's and mine (three builds at 05:30). That was the one item
+"not covered by anything" that another reader could close; it is closed. **The owner has been trying the trial
+build since about 09:40.** His first finding (an empty rule set picker) was fixed in the app only (`7a07943`):
+I read it (wording and one control, two functions the app already had, no new way to a file) and the engine is
+unchanged since the trial build (the diff over `Sources/SquaredAwayCore` from `ae60574` is empty), so my three
+builds on engine `52dc132` still speak for it. I did NOT run my suite on `7a07943`, and nobody has seen the new
+menu on a screen. More app-only wording fixes are being made while he tries it; the twelfth full check waits
+until he is done with the Mac. Still not covered by anything: a real failing disk, a real stick, a real iCloud
+placeholder, power loss, the rendered windows, the real privacy prompts, clones, network disks. Still waiting on
+the owner: written acceptance of SEC-042, SEC-043 and the leftover limit. My answer is unchanged: yes for the
+owner's own trial with a backup, on the internal disk; not yet for anyone else.** **2026-11-29 07:05: the eleventh full check is green
 (reported by the data-integrity lead at 07:02) on the tree that is `52dc132` plus the two wording commits: every
 step passed, core 157, safety 194, security 162 (my suite, unchanged), app model 17, soak flat, no known issue in
 any suite. This is the build meant for the owner's trial; the tag is the chief's to set. What I can say of it
