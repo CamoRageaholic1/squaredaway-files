@@ -9,7 +9,9 @@ import Testing
 //   - the original's bytes exist intact, at its place or in the test-owned Trash at the recorded location;
 //   - the destination NAME is absent or complete, never partial;
 //   - a fresh engine's log knows about anything that changed, and undo leaves the original at its place;
-//   - no hidden partial files are left lying in the destination folder.
+//   - no hidden partial files are left lying in the destination folder, with one exception accepted for v1 (chief
+//     23:50): the engine's own copy folder, holding nothing or one EMPTY copy file, left by a kill that falls before
+//     its identity reached the journal, and named in the step's message. Anything else hidden fails.
 // Knobs: SQUAREDAWAY_SEC_XKILL_ITERATIONS (default 6), SQUAREDAWAY_SEC_XKILL_MB (default 192).
 
 @Suite("Child entry points (cross-volume)", .enabled(if: Env.isChild))
@@ -27,6 +29,23 @@ struct CrossVolumeChildEntryPoints {
         _ = try await e.applier.apply(plan, progress: { _ in })
         childMark("apply-end")
     }
+}
+
+/// (b) for v1 (chief 23:50): what a hidden name left in the destination folder after a killed copy of the FILE `item`
+/// must be to pass. The engine's own copy folder, holding nothing or the one EMPTY copy file under the destination
+/// name, and named in the settled step's message. Returns what is wrong with it; empty means allowed.
+func leftoverFaults(_ name: String, holding inside: [String: SecEntry], message: String, copyOf item: String) -> [String] {
+    var faults: [String] = []
+    if !name.hasPrefix(".squaredaway-partial-") { faults.append("\(name) is not the engine's copy folder") }
+    if inside["."]?.type != "dir" { faults.append("\(name) is not a folder") }
+    let more = inside.filter { key, entry in
+        key != "." && !(key == "./" + item && entry.type == "file" && entry.bytes?.isEmpty == true)
+    }
+    if !more.isEmpty {
+        faults.append("\(name) holds more than the one empty copy file: \(more.sorted { $0.key < $1.key }.map { "\($0.key) (\($0.value.type), \($0.value.bytes?.count ?? 0) bytes)" })")
+    }
+    if !message.contains(name) { faults.append("the step's message does not name \(name): \(message.isEmpty ? "no message" : message)") }
+    return faults
 }
 
 @Suite("Durability: SIGKILL mid cross-volume copy", .enabled(if: SecurityRuntime.engineAvailable && TrashVolume.available), .serialized)
@@ -66,37 +85,130 @@ struct CrossVolumeKillTests {
             let destination = f.exists(target) ? (holds(target) ? "complete" : "PARTIAL") : "absent"
             #expect(destination != "PARTIAL", "\(label): a partial copy carries the final name")
             #expect(sourceIntact || destination == "complete", "\(label): the original is gone and there is no complete copy")
-            outcomes["source \(sourceIntact ? "in place" : "moved"), destination \(destination)", default: 0] += 1
 
             let fresh = try await f.relaunch()
-            let run = try await fresh.undoer.lastRun()
+            let run = try await fresh.undoer.lastRun()             // the launch that settles the interrupted step
+            let entry = run?.entries.first
             if !sourceIntact || destination == "complete" {
                 #expect(run != nil, "\(label): the disk changed but the log has no run (intent not written first)")
             }
+
+            // What the settled step left in the destination folder, and what it says about it. Any hidden name counts,
+            // whatever prefix it has. ONE leftover is allowed, the same as in the folder test below (chief 23:50: a Low
+            // limit accepted for v1): killed after the engine made its copy folder, or the empty copy file inside it, and
+            // before that identity reached the journal, recovery cannot prove the folder is its own, so it leaves it and
+            // names it in the step's message. fable's two stop tests in RefusalHonestyTests show both stops without any
+            // timing. So: the engine's copy folder, holding nothing or the one EMPTY copy file under the destination name,
+            // named in the settled step's message. Anything else fails: another hidden name, another item inside, a single
+            // copied byte, a leftover the message does not name.
+            let message = entry?.message ?? ""
+            func hiddenNames() -> [String] {
+                ((try? f.fm.contentsOfDirectory(atPath: dest.path)) ?? []).filter { $0.utf8.first == UInt8(ascii: ".") && $0 != ".DS_Store" }
+            }
+            let hidden = hiddenNames()
+            for name in hidden {
+                let inside = (try? f.snapshot(dest.appendingPathComponent(name))) ?? [:]
+                let bytesLeft = inside.values.reduce(0) { $0 + ($1.bytes?.count ?? 0) }
+                print("note: \(label): LEFT \(name) holding \(inside.count) item(s) \(inside.keys.sorted()), \(bytesLeft) bytes; step \(entry.map { "\($0.outcome)" } ?? "none") says: \(message.isEmpty ? "no message" : message)")
+                let faults = leftoverFaults(name, holding: inside, message: message, copyOf: "big.bin")
+                #expect(faults.isEmpty, "\(label): a hidden leftover in \(dest.path) that is not the one allowed: \(faults)")
+            }
+            outcomes["source \(sourceIntact ? "in place" : "moved"), destination \(destination)\(hidden.isEmpty ? "" : ", copy folder LEFT")", default: 0] += 1
+
             if let run {
                 if !sourceIntact {
-                    let entry = try #require(run.entries.first)
-                    let trashed = try #require(entry.sourceTrashPath, "\(label): the original left its place and the log does not say where it is (\(entry.outcome), \(entry.message ?? ""))")
+                    let settled = try #require(entry)
+                    let trashed = try #require(settled.sourceTrashPath, "\(label): the original left its place and the log does not say where it is (\(settled.outcome), \(settled.message ?? ""))")
                     #expect(TrashVolume.owns(trashed), "\(label): the original went to a Trash the test does not own: \(trashed)")
                     #expect(holds(URL(fileURLWithPath: trashed)), "\(label): the original in the Trash is not intact")
                 }
                 _ = try await fresh.undoer.undo(run)
-                #expect(holds(source), "\(label): after undo the original is not back at its place (run \(run.completion), entry \(run.entries.first.map { "\($0.outcome) \($0.message ?? "")" } ?? "none"))")
+                #expect(holds(source), "\(label): after undo the original is not back at its place (run \(run.completion), entry \(entry.map { "\($0.outcome) \($0.message ?? "")" } ?? "none"))")
             }
-            // Any hidden leftover counts, whatever prefix the engine uses for its partial copies (it was .squaredaway-,
-            // it is .squaredaway- since 086c402).
-            let hidden = ((try? f.fm.contentsOfDirectory(atPath: dest.path)) ?? [])
-                .filter { $0.utf8.first == UInt8(ascii: ".") && $0 != ".DS_Store" }
-            for name in hidden {   // what exactly is left, and what the settled step says about it
-                let inside = (try? f.snapshot(dest.appendingPathComponent(name))) ?? [:]
-                let bytesLeft = inside.values.reduce(0) { $0 + ($1.bytes?.count ?? 0) }
-                let said = (try? await fresh.undoer.lastRun())?.entries.first.map { "\($0.outcome): \($0.message ?? "no message")" } ?? "no run in the log"
-                print("note: \(label): LEFT \(name) holding \(inside.count) item(s) \(inside.keys.sorted()), \(bytesLeft) bytes; the step says: \(said)")
-            }
-            #expect(hidden.isEmpty, "\(label): the interrupted copy left hidden partial files in the destination: \(hidden)")
+            // Undo may take the allowed leftover away, but it must not leave anything new.
+            let afterUndo = hiddenNames().filter { !hidden.contains($0) }
+            #expect(afterUndo.isEmpty, "\(label): undo left hidden items that were not there before it: \(afterUndo)")
             await fresh.roots.stopAccessingAll()
         }
-        print("note: cross-volume kill outcomes: \(outcomes.sorted { $0.key < $1.key }.map { "\($0.value)x \($0.key)" }.joined(separator: "; "))")
+        let left = outcomes.filter { $0.key.hasSuffix("copy folder LEFT") }.values.reduce(0, +)
+        print("note: cross-volume kill outcomes: \(outcomes.sorted { $0.key < $1.key }.map { "\($0.value)x \($0.key)" }.joined(separator: "; ")); copy folder left (empty, named) in \(left) of \(iterations)")
+    }
+
+    // The allowed leftover WITHOUT any timing. On an idle machine the kills above never fell in these instants (0 of 104
+    // killed file copies on 85fd7ee), so the kill test alone cannot show that its rule fits what the engine really
+    // leaves, nor that the rule refuses anything else. Here the journal is written with the engine's own calls up to
+    // each of the two stops (as the data-integrity lead's two stop tests do in the safety suite), across two volumes:
+    //   false: the copy folder is made, its identity never reached the journal;
+    //   true:  the copy folder's identity is journaled, the empty copy file is made inside it, the file's is not.
+    // Required: the next launch leaves exactly that folder, the kill test's rule passes it as it is, and the same rule
+    // fails it with one byte in the copy file, one more item inside, another name, or a message that does not name it.
+    // The premise is required too: if a later engine removes the folder at these stops (BACKLOG P1), this test fails
+    // and says so, and the allowance in the kill test above can go.
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
+    func aStopBeforeAnIdentityIsJournaledLeavesOnlyWhatTheKillTestAllows(_ copyFileMade: Bool) async throws {
+        let (f, _, mounted, e) = try await twoVolumeFixture("xstop")
+        await e.roots.stopAccessingAll()
+        let dest = URL(fileURLWithPath: try #require(realPath(mounted.path)), isDirectory: true)
+        let source = try f.file("big.bin", "original"), target = dest.appendingPathComponent("big.bin")
+        let runID = UUID(), step = UUID()
+        let box = dest.appendingPathComponent(".squaredaway-partial-\(runID.uuidString.prefix(8))-\(step.uuidString.prefix(8))", isDirectory: true)
+        do {
+            let log = OperationLog(supportDirectory: f.support)
+            try await log.beginRun(id: runID, date: Date(), ruleSetName: "Stopped before an identity was journaled", entries: [
+                OperationLog.Entry(id: step, position: 0, kind: "move", fromPath: source.path, toPath: target.path, state: .pending, crossVolume: false)])
+            let original = try #require(FileIdentity.of(source.path))
+            try await log.markStarted(step, original: original, tempPath: box.path, crossVolume: true)
+            try f.fm.createDirectory(at: box, withIntermediateDirectories: false)
+            if copyFileMade {
+                let boxIdentity = try #require(FileIdentity.of(box.path))
+                try await log.recordTempIdentity(step, boxIdentity)
+                #expect(f.fm.createFile(atPath: box.appendingPathComponent("big.bin").path, contents: Data()), "the empty copy file could not be made")
+            }
+        }
+        func hiddenNames() -> [String] {
+            ((try? f.fm.contentsOfDirectory(atPath: dest.path)) ?? []).filter { $0.utf8.first == UInt8(ascii: ".") && $0 != ".DS_Store" }
+        }
+
+        let fresh = try await f.relaunch()                         // the launch that settles the stopped step
+        let run = try #require(try await fresh.undoer.lastRun(), "the journaled run is not in the log")
+        #expect(run.id == runID, "the last run in the log is not the one journaled here")
+        let entry = try #require(run.entries.first)
+        let message = entry.message ?? ""
+        let hidden = hiddenNames()
+        let stop = copyFileMade ? "copy file made, its identity not journaled" : "copy folder made, its identity not journaled"
+        print("note: stop (\(stop)): step \(entry.outcome); left in the destination: \(hidden); message: \(message.isEmpty ? "no message" : message)")
+        #expect(entry.outcome != .done, "a copy that stopped before anything was copied is recorded as done")
+        #expect(f.content(source) == "original", "the original is not intact at its place")
+        #expect(!f.exists(target), "something carries the destination name")
+        #expect(hidden == [box.lastPathComponent], "the premise does not hold: at this stop the engine no longer leaves exactly its copy folder (left: \(hidden)); the allowance in the kill test can go")
+
+        for name in hidden {
+            let inside = try f.snapshot(dest.appendingPathComponent(name))
+            #expect(inside.count == (copyFileMade ? 2 : 1), "the leftover does not hold what this stop made: \(inside.keys.sorted())")
+            let faults = leftoverFaults(name, holding: inside, message: message, copyOf: "big.bin")
+            #expect(faults.isEmpty, "what the engine leaves at this stop is not what the kill test allows: \(faults)")
+            // The rule must refuse everything else.
+            func item(_ type: String, _ bytes: Data?) -> SecEntry { SecEntry(type: type, bytes: bytes, link: nil, xattrs: [:], mtime: nil, mode: 0o600) }
+            var withAByte = inside; withAByte["./big.bin"] = item("file", Data([0xC3]))
+            var withMore = inside; withMore["./other.txt"] = item("file", Data())
+            var withAFolder = inside; withAFolder["./big.bin"] = item("dir", nil)
+            let refused: [(String, [String])] = [
+                ("one copied byte", leftoverFaults(name, holding: withAByte, message: message, copyOf: "big.bin")),
+                ("one more item inside", leftoverFaults(name, holding: withMore, message: message, copyOf: "big.bin")),
+                ("a folder under the copy's name", leftoverFaults(name, holding: withAFolder, message: message, copyOf: "big.bin")),
+                ("a file, not a folder", leftoverFaults(name, holding: [".": item("file", Data())], message: message, copyOf: "big.bin")),
+                ("another hidden name", leftoverFaults(".other-" + name, holding: inside, message: message + " .other-" + name, copyOf: "big.bin")),
+                ("a message that does not name it", leftoverFaults(name, holding: inside, message: "Interrupted while copying; the original was not moved.", copyOf: "big.bin")),
+                ("no message", leftoverFaults(name, holding: inside, message: "", copyOf: "big.bin")),
+            ]
+            for (what, found) in refused { #expect(!found.isEmpty, "the kill test's rule would pass a leftover with \(what)") }
+        }
+
+        _ = try await fresh.undoer.undo(run)
+        #expect(f.content(source) == "original", "after undo the original is not intact at its place")
+        let afterUndo = hiddenNames().filter { !hidden.contains($0) }
+        #expect(afterUndo.isEmpty, "undo left hidden items that were not there before it: \(afterUndo)")
+        await fresh.roots.stopAccessingAll()
     }
 
     // A pipe inside a folder that is moved to another volume. A copy that opens the pipe for reading waits for a writer
