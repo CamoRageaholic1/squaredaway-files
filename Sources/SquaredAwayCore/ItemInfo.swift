@@ -62,9 +62,21 @@ enum ItemReader {
 
     /// lstat plus at most two cheap calls. URL resource values are avoided on purpose: prefetching tags,
     /// package and iCloud keys for 100,000 items costs seconds, this costs milliseconds.
-    static func read(path: String, name diskName: String) throws -> ItemInfo {
+    /// AS-051/AS-052: the stat and the volume's UUID are ONE observation (FileOps.observe): through `folder` when the
+    /// caller holds the item's folder open (the scanner, once per listing), else through the parent folder opened
+    /// here, else (a Trash place) through `witness`. The item itself is never opened.
+    static func read(path: String, name diskName: String, in folder: FileOps.Folder? = nil, witness: FileOps.Folder? = nil) throws -> ItemInfo {
         var st = stat()
-        guard lstat(path, &st) == 0 else { throw SquaredAwayError.notFound(path: path) }
+        let volume: UUID?
+        if let folder {
+            guard (try? FileOps.requireOneComponent(diskName)) != nil, fstatat(folder.fd, diskName, &st, AT_SYMLINK_NOFOLLOW) == 0 else {
+                throw SquaredAwayError.notFound(path: path)
+            }
+            volume = Int64(st.st_dev) == folder.device ? folder.volume : nil
+        } else {
+            guard let seen = FileOps.observe(path, witness: witness) else { throw SquaredAwayError.notFound(path: path) }
+            (st, volume) = seen
+        }
         let type = st.st_mode & S_IFMT
 
         let kind: FileNode.Kind
@@ -92,8 +104,8 @@ enum ItemReader {
             isHidden: stubName == nil && (Paths.hasBytePrefix(diskName, ".") || hiddenFlag),
             isSpecial: type == S_IFIFO || type == S_IFCHR || type == S_IFBLK || type == S_IFSOCK,
             identity: FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino),
-                                   isDirectory: type == S_IFDIR, isSymlink: type == S_IFLNK),
-            snapshot: FileSnapshot(stat: st, kind: kind))
+                                   isDirectory: type == S_IFDIR, isSymlink: type == S_IFLNK, volume: volume),
+            snapshot: FileSnapshot(stat: st, kind: kind, volume: volume))
     }
 
     static func isPackageFolder(_ url: URL) -> Bool {
@@ -117,22 +129,29 @@ enum ItemReader {
 }
 
 extension FileSnapshot {
-    init(stat st: stat, kind: FileNode.Kind) {
+    init(stat st: stat, kind: FileNode.Kind, volume: UUID?) {
         self.init(device: Int64(st.st_dev), fileID: UInt64(st.st_ino), size: Int64(st.st_size),
                   modifiedNanoseconds: Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec),
                   changedNanoseconds: Int64(st.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(st.st_ctimespec.tv_nsec),
-                  kind: kind)
+                  kind: kind, volume: volume)
     }
 
-    static func of(_ path: String) -> FileSnapshot? {
-        (try? ItemReader.read(path: path, name: Paths.lastComponent(path)))?.snapshot
+    /// `witness`: for a Trash place, a folder held open on the item's volume (see FileOps.observe).
+    static func of(_ path: String, witness: FileOps.Folder? = nil) -> FileSnapshot? {
+        (try? ItemReader.read(path: path, name: Paths.lastComponent(path), witness: witness))?.snapshot
     }
 
-    /// The same object as when the snapshot was taken. Identity always; for a regular file also its size
-    /// and modification time, because a rule chose it by those. Not ctime: the system rewrites metadata
-    /// (quarantine, Spotlight) on its own. A folder or package is checked at the top level only.
+    /// The identity this snapshot records, for isSameItem: volume and inode (the device number only for routing).
+    var identity: FileIdentity {
+        FileIdentity(device: device, inode: fileID, isDirectory: kind == .folder || kind == .package, isSymlink: kind == .symlink, volume: volume)
+    }
+
+    /// The same object as when the snapshot was taken. Identity always, by the volume's UUID and the file ID (a
+    /// snapshot without a volume matches nothing, AS-052); for a regular file also its size and modification time,
+    /// because a rule chose it by those. Not ctime: the system rewrites metadata (quarantine, Spotlight) on its own.
+    /// A folder or package is checked at the top level only.
     func isSameObject(as now: FileSnapshot) -> Bool {
-        guard device == now.device, fileID == now.fileID, kind == now.kind else { return false }
+        guard identity.isSameItem(now.identity), kind == now.kind else { return false }
         if kind == .file { return size == now.size && modifiedNanoseconds == now.modifiedNanoseconds }
         return true
     }

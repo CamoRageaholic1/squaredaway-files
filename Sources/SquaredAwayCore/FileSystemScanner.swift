@@ -43,6 +43,10 @@ public struct FileSystemScanner: TreeScanning {
         // run, the soak) would keep every listing's names until it does, so each listing drains its own.
         return try autoreleasepool {
             let names = try FileManager.default.contentsOfDirectory(atPath: path).filter { !IgnoreList.shouldIgnore($0) }
+            // AS-051/AS-052: the folder is held open once for the whole listing, so each child's inode and its volume's
+            // UUID are read through one handle (one fstatat each, nothing opened per item). If it cannot be opened, each
+            // item opens its own parent instead.
+            let held = (try? FileOps.Folder(fd: open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)))
             // Metadata is read in parallel: each item costs an lstat and a tag-attribute read, and a folder
             // can hold 100,000 items. An item that vanishes between listing and reading is simply not shown.
             var slots = [ItemInfo?](repeating: nil, count: names.count)
@@ -52,7 +56,7 @@ public struct FileSystemScanner: TreeScanning {
                 DispatchQueue.concurrentPerform(iterations: (names.count + chunk - 1) / chunk) { c in
                     autoreleasepool {
                         for i in (c * chunk)..<min(names.count, (c + 1) * chunk) {
-                            out[i] = try? ItemReader.read(path: Paths.join(path, names[i]), name: names[i])
+                            out[i] = try? ItemReader.read(path: Paths.join(path, names[i]), name: names[i], in: held)
                         }
                     }
                 }

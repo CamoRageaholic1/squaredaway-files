@@ -109,10 +109,14 @@ public struct OperationUndoer: OperationUndoing {
     /// `view` is what the earlier steps of the same undo will have changed by then: empty for undo itself,
     /// which looks at the real disk after each change; carried forward by the undo preview (AS-025).
     static func reversal(of entry: OperationLog.Entry, gate: SafetyGate, view: UndoView = UndoView()) throws -> Reversal {
-        let mover = Mover(gate: gate)
+        var mover = Mover(gate: gate)
+        // Plan (g), AS-052: an item goes back only onto the disk it came from, by that disk's UUID.
+        mover.requiredVolume = entry.originalVolume
         // SEC-050: every recorded path is asked "inside the added folders?" before anything looks at the
         // item there, so a tampered journal gets the same answer whether or not something exists outside.
         try requireInside(entry.fromPath, gate: gate, destination: entry.kind != "addTag")
+        // AS-051/AS-052: a record without the volume's UUID proves nothing, and says so.
+        if entry.originalLacksVolume { throw Skip(OperationLog.Entry.olderRecord) }
         switch entry.kind {
         case "move", "rename":
             if entry.crossVolume { return try crossVolumeReversal(entry, mover: mover, gate: gate, view: view) }
@@ -128,9 +132,11 @@ public struct OperationUndoer: OperationUndoing {
             guard let original = entry.original else { throw Skip("The record has no identity for this item.") }
             // The recorded Trash place is looked at only if it is directly in a Trash folder. A Trash place
             // an earlier step of the same undo empties does not count.
-            let location = entry.toPath.flatMap { isInTrash($0) && view.isUntouched($0) && FileIdentity.of(Paths.standardized($0))?.isSameItem(original) == true ? $0 : nil }
+            // The Trash may not be opened (sandbox): its item is asked through a folder held on the volume it came from.
+            let witness = Recovery.witness(near: entry.fromPath)
+            let location = entry.toPath.flatMap { isInTrash($0) && view.isUntouched($0) && FileIdentity.of(Paths.standardized($0), witness: witness)?.isSameItem(original) == true ? $0 : nil }
                 ?? Recovery.findInTrash(original, near: entry.fromPath).flatMap { view.isUntouched($0) ? $0 : nil }
-            guard let location, let current = FileIdentity.of(Paths.standardized(location)), current.isSameItem(original) else {
+            guard let location, let current = FileIdentity.of(Paths.standardized(location), witness: witness), current.isSameItem(original) else {
                 throw Skip("It is no longer in the Trash.")
             }
             let to = try destination(entry.fromPath, in: view)
@@ -144,6 +150,8 @@ public struct OperationUndoer: OperationUndoing {
             }
             let (path, current) = try located(entry.fromPath, in: view, as: try recordedResult(entry), or: entry.original, what: "tagged")
             let real = Paths.canonicalItem(path)
+            // X4 (AS-054): the preview refuses what the tag writer will refuse, asked through the item's folder (X5).
+            if let refusal = FileOps.uncheckableVolume(atPath: Paths.parent(real)) { throw Skip(refusal) }
             // SEC-051: changing a tag needs an unlocked item this process may write to.
             try FileOps.Changeable.requireUnlocked(real, Paths.lastComponent(real))
             try FileOps.Changeable.requireWritable(real, Paths.lastComponent(real))
@@ -158,7 +166,7 @@ public struct OperationUndoer: OperationUndoing {
     private static func crossVolumeReversal(_ entry: OperationLog.Entry, mover: Mover, gate: SafetyGate, view: UndoView) throws -> Reversal {
         guard let original = entry.original else { throw Skip("The record has no identity for the original.") }
         if let trashed = entry.sourceTrashPath, isInTrash(trashed), view.isUntouched(trashed),
-           let t = FileIdentity.of(Paths.standardized(trashed)), t.isSameItem(original) {
+           let t = FileIdentity.of(Paths.standardized(trashed), witness: Recovery.witness(near: entry.fromPath)), t.isSameItem(original) {
             try requireCopyRemovable(entry, gate: gate, view: view, originalIsBack: false)   // it ends by trashing the copy
             let to = try destination(entry.fromPath, in: view)
             let same = try mover.preflight(from: trashed, to: to, expected: t, source: .trash)
@@ -206,14 +214,31 @@ public struct OperationUndoer: OperationUndoing {
         case .vacated: return
         case .unknown: throw Skip(UndoView.dependsReason)
         }
-        guard let now = FileSnapshot.of(disk), now.device == copy.device, now.fileID == copy.fileID else { return }
+        // AS-051, astra 19:07 (2): before a copy that is not found is taken as gone, the disk at its place must be the
+        // disk it was made on (by its UUID). A disk that is not plugged in, or another disk there, refuses the step.
+        try requireCopyDisk(copy, at: disk, toPath: toPath, then: "\(whereOriginal). Plug that disk in to undo it.")
+        guard let now = FileSnapshot.of(disk), now.identity.isSameItem(copy.identity) else { return }
         let real = Paths.canonicalItem(disk), folder = Paths.parent(real)
+        // X4 (AS-054): a copy on a volume the engine refuses is not sent to the Trash, so the whole step is refused now.
+        if let refusal = FileOps.uncheckableVolume(atPath: Paths.parent(real)) {
+            throw Skip("The copy this run made cannot be moved to the Trash right now (\(refusal)), so this change cannot be finished. \(whereOriginal).")
+        }
         do {
             try FileOps.Changeable.requireUnlocked(real, Paths.lastComponent(real))
             try FileOps.Changeable.requireUnlocked(folder, "The folder \(folder)")
             try FileOps.Changeable.requireWritable(folder, "The folder \(folder)")
         } catch {
             throw Skip("The copy this run made cannot be moved to the Trash right now (\(error.localizedDescription)), so this change cannot be finished. \(whereOriginal).")
+        }
+    }
+
+    /// AS-051 (plan (iii)): the copy at `disk` may be taken as gone, or as not this run's, only on the disk it was made on:
+    /// the nearest folder of its place that exists now must be on the copy's volume, by its UUID. Otherwise the copy
+    /// may still be on a disk that is not plugged in (or another disk is at its place), and the step is refused.
+    private static func requireCopyDisk(_ copy: FileSnapshot, at disk: String, toPath: String, then: String) throws {
+        let folder = (try? FileOps.nearestExistingFolder(Paths.parent(disk)))?.0
+        guard let folder, let volume = copy.volume, folder.volume == volume else {
+            throw Skip("The copy this run made was at \(toPath), on a disk that is not the one plugged in there now, so this change cannot be undone right now. " + then)
         }
     }
 
@@ -242,11 +267,12 @@ public struct OperationUndoer: OperationUndoing {
     private func perform(_ reversal: Reversal, of entry: OperationLog.Entry, gate: SafetyGate) async throws {
         var mover = Mover(gate: gate)
         mover.currentGrants = grantedRoots
+        mover.requiredVolume = entry.originalVolume   // plan (g): back onto the disk it came from, asked again here
         // F4/F5: undo's own temporary names and copy folders are journaled too, so a step refused halfway always
         // says where the item is, and a leftover stays findable.
         let log = self.log
         mover.onStart = { temp, _ in if let temp { try await log.recordTemp(entry.id, path: temp) } }
-        mover.onTempCreated = { box in try await log.recordTempIdentity(entry.id, device: box.device, inode: box.inode) }
+        mover.onTempCreated = { box in try await log.recordTempIdentity(entry.id, box) }
         switch reversal {
         case .move(let from, let to, let expected, let source, let thenTrashCopy, _, _):
             if let note = try await mover.move(from: from, to: to, expected: expected, source: source) {
@@ -265,15 +291,15 @@ public struct OperationUndoer: OperationUndoing {
     /// Through the choke point, which reads the grants at that moment: a folder removed meanwhile keeps its copy
     /// (AS-028), and the copy is re-proved by volume and inode through its folder right before the Trash call.
     private func trashCopyIfOurs(_ entry: OperationLog.Entry) async throws {
-        guard let toPath = entry.toPath, let copy = try Self.recordedResult(entry),
-              let now = FileSnapshot.of(Paths.standardized(toPath)), now.device == copy.device, now.fileID == copy.fileID
-        else { return }
+        guard let toPath = entry.toPath, let copy = try Self.recordedResult(entry) else { return }
+        // AS-051: asked again at the action: a copy is taken as gone only on the disk it was made on.
+        try Self.requireCopyDisk(copy, at: Paths.standardized(toPath), toPath: toPath,
+                                 then: "The original is back; plug that disk in and undo again to finish.")
+        guard let now = FileIdentity.of(Paths.standardized(toPath)), now.isSameItem(copy.identity) else { return }
         let real = Paths.canonicalItem(Paths.standardized(toPath))
         do {
             let folder = try FileOps.openFolder(Paths.parent(real))
-            try await UserFiles.trash(.init(in: folder, Paths.lastComponent(real)),
-                                      expected: FileIdentity(device: copy.device, inode: copy.fileID, isDirectory: false, isSymlink: false),
-                                      grants: grantedRoots)
+            try await UserFiles.trash(.init(in: folder, Paths.lastComponent(real)), expected: now, grants: grantedRoots)
         } catch {
             throw Skip("The original is back, but the copy at \(toPath) was left there (\(error.localizedDescription)). Undo again to finish.")
         }
@@ -284,9 +310,11 @@ public struct OperationUndoer: OperationUndoing {
     /// S3: the recorded result, only if it agrees with the journaled original (or, across volumes, the journaled
     /// copy); a result that disagrees is not used as a proof and the step is left alone.
     static func recordedResult(_ entry: OperationLog.Entry) throws -> FileSnapshot? {
-        guard entry.resultIdentity != nil else { return nil }
+        guard let result = entry.resultIdentity else { return nil }
+        // AS-051/AS-052: a result recorded without its volume's UUID (an older version) proves nothing, and says so.
+        if result.volume == nil || entry.originalLacksVolume { throw Skip(OperationLog.Entry.olderRecord) }
         // R2: a cross-volume step recorded before the copy's volume was journaled says so, not 'does not match'.
-        if entry.crossVolume, entry.copyDevice == nil {
+        if entry.crossVolume, entry.copy == nil {
             throw Skip("This step was recorded by an older version, which did not write down which disk its copy is on, so it cannot be proven and was left alone.")
         }
         guard let proven = Recovery.provenResult(entry) else {
@@ -304,8 +332,8 @@ public struct OperationUndoer: OperationUndoing {
         case .unknown: throw Skip(UndoView.dependsReason)
         }
         guard let now = FileIdentity.of(spelled) else { throw Skip("It is no longer at \(path).") }
-        let matches: Bool
-        if let result { matches = now.device == result.device && now.inode == result.fileID }
+        let matches: Bool   // AS-051/AS-052: by the volume's UUID and the inode
+        if let result { matches = now.isSameItem(result.identity) }
         else if let original { matches = now.isSameItem(original) }
         else { throw Skip("The record cannot prove which item was \(what).") }
         guard matches else { throw Skip("The item at \(path) is not the one that was \(what); it was left alone.") }
@@ -320,7 +348,7 @@ public struct OperationUndoer: OperationUndoing {
         guard let folders = try? await log.createdFolders(run: run) else { return [] }
         var removed: [String] = []
         for folder in folders.reversed() {
-            guard let id = FileIdentity.of(folder.path), id.isDirectory, id.device == folder.device, id.inode == folder.inode,
+            guard let record = folder.identity, let id = FileIdentity.of(folder.path), id.isDirectory, id.isSameItem(record),
                   let contents = try? FileManager.default.contentsOfDirectory(atPath: folder.path),
                   contents.allSatisfy({ $0 == ".DS_Store" }),
                   let parent = try? FileOps.openFolder(Paths.parent(Paths.canonicalItem(folder.path)))

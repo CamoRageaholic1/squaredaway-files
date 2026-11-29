@@ -51,11 +51,39 @@ actor OperationLog {
         /// before schema 4 had it). Recovery picks the cleanup rule from it, and a record without one gets the strict
         /// rule; the choke point decides again from what the child is on its own descriptor.
         var originalKind: String? = nil
+        /// AS-051/AS-052 (schema 4): the UUID of the volume of each journaled identity, read in the same observation
+        /// as its inode: the original's, the copy folder's, the copy's. (The result's is inside result_identity, as
+        /// FileSnapshot.volume.) A record without one, written by an older version or forged, builds no identity, so
+        /// it proves nothing, and the step says so (`olderRecord`).
+        var originalVolume: UUID? = nil
+        var tempVolume: UUID? = nil
+        var copyVolume: UUID? = nil
 
+        /// The original as journaled, only together with its volume.
         var original: FileIdentity? {
-            guard let device, let inode else { return nil }
-            return FileIdentity(device: device, inode: inode, isDirectory: originalKind == "folder", isSymlink: originalKind == "link")
+            guard let device, let inode, let originalVolume else { return nil }
+            return FileIdentity(device: device, inode: inode, isDirectory: originalKind == "folder", isSymlink: originalKind == "link",
+                                volume: originalVolume)
         }
+
+        /// The original's numbers were journaled, but not its volume: an older version wrote it (or it was forged).
+        var originalLacksVolume: Bool { device != nil && inode != nil && originalVolume == nil }
+
+        /// The engine's own copy folder as journaled (SEC-053), only together with its volume.
+        var temp: FileIdentity? {
+            guard let tempInode, let tempDevice, let tempVolume else { return nil }
+            return FileIdentity(device: tempDevice, inode: tempInode, isDirectory: true, isSymlink: false, volume: tempVolume)
+        }
+
+        /// The cross-volume copy as journaled (AC5), only together with its volume. Its kind is the original's.
+        var copy: FileIdentity? {
+            guard let copyInode, let copyDevice, let copyVolume else { return nil }
+            return FileIdentity(device: copyDevice, inode: copyInode, isDirectory: originalKind == "folder", isSymlink: originalKind == "link",
+                                volume: copyVolume)
+        }
+
+        /// The sentence for a step whose record cannot prove which disk its items are on.
+        static let olderRecord = "This step was recorded without the lasting identity of its disk (by an older version), so it cannot be proven and was left alone."
 
         static func kind(of identity: FileIdentity) -> String {
             identity.isSymlink ? "link" : identity.isDirectory ? "folder" : "file"
@@ -92,7 +120,15 @@ actor OperationLog {
         }
     }
 
-    struct CreatedFolder: Sendable { var path: String; var device: Int64; var inode: UInt64 }
+    struct CreatedFolder: Sendable {
+        var path: String; var device: Int64; var inode: UInt64
+        /// AS-051/AS-052: the folder's volume; without it the folder is never taken as this run's.
+        var volume: UUID? = nil
+        var identity: FileIdentity? {
+            guard let volume else { return nil }
+            return FileIdentity(device: device, inode: inode, isDirectory: true, isSymlink: false, volume: volume)
+        }
+    }
 
     /// Identifies this process, so a run left "running" by a process that died can be told apart from
     /// one this process is applying right now.
@@ -174,8 +210,13 @@ actor OperationLog {
                     ("copy_device", "ALTER TABLE entries ADD COLUMN copy_device INTEGER;"),
                     ("copy_verified", "ALTER TABLE entries ADD COLUMN copy_verified INTEGER;"),
                     ("original_kind", "ALTER TABLE entries ADD COLUMN original_kind TEXT;"),
+                    ("original_volume", "ALTER TABLE entries ADD COLUMN original_volume TEXT;"),
+                    ("temp_volume", "ALTER TABLE entries ADD COLUMN temp_volume TEXT;"),
+                    ("copy_volume", "ALTER TABLE entries ADD COLUMN copy_volume TEXT;"),
                 ]
                 for (column, statement) in added where !have.contains(column) { try db.execute(statement) }
+                // AS-051/AS-052: the created folders' volume, the same way.
+                if !(try Self.folderColumns(db)).contains("volume") { try db.execute("ALTER TABLE created_folders ADD COLUMN volume TEXT;") }
                 if version < schemaVersion { try db.execute("PRAGMA user_version=4;") }
             }
         }
@@ -192,11 +233,11 @@ actor OperationLog {
           message TEXT, device INTEGER, inode INTEGER, result_identity TEXT, temp_path TEXT,
           copy_inode INTEGER, source_trash_path TEXT, cross_volume INTEGER NOT NULL DEFAULT 0,
           tag_was_present INTEGER, temp_inode INTEGER, temp_device INTEGER, copy_device INTEGER, copy_verified INTEGER,
-          original_kind TEXT);
+          original_kind TEXT, original_volume TEXT, temp_volume TEXT, copy_volume TEXT);
         CREATE INDEX entries_by_run ON entries(run_id, position);
         CREATE TABLE created_folders (
           run_id TEXT NOT NULL REFERENCES runs(id), position INTEGER NOT NULL, path TEXT NOT NULL,
-          device INTEGER NOT NULL, inode INTEGER NOT NULL);
+          device INTEGER NOT NULL, inode INTEGER NOT NULL, volume TEXT);
         PRAGMA user_version=4;
         """
 
@@ -265,10 +306,11 @@ actor OperationLog {
                      tagWasPresent: Bool? = nil) throws {
         try write { db in
             try db.run("""
-                UPDATE entries SET state='started', device=?, inode=?, original_kind=?, temp_path=?, cross_volume=?, tag_was_present=?
+                UPDATE entries SET state='started', device=?, inode=?, original_kind=?, original_volume=?, temp_path=?, cross_volume=?,
+                  tag_was_present=?
                 WHERE id=?
-                """, [.int(original.device), .init(original.inode), .text(Entry.kind(of: original)), .init(tempPath), .int(crossVolume ? 1 : 0),
-                      tagWasPresent.map { .int($0 ? 1 : 0) } ?? .null, .text(id.uuidString)])
+                """, [.int(original.device), .init(original.inode), .text(Entry.kind(of: original)), .init(original.volume?.uuidString),
+                      .init(tempPath), .int(crossVolume ? 1 : 0), tagWasPresent.map { .int($0 ? 1 : 0) } ?? .null, .text(id.uuidString)])
         }
     }
 
@@ -276,24 +318,42 @@ actor OperationLog {
         try write { db in try db.run("UPDATE entries SET temp_path=? WHERE id=?", [.text(path), .text(id.uuidString)]) }
     }
 
-    func recordTempIdentity(_ id: UUID, device: Int64, inode: UInt64) throws {
+    /// `volume`: the copy folder's volume (AS-051/AS-052); a record without it never proves the folder is ours.
+    func recordTempIdentity(_ id: UUID, device: Int64, inode: UInt64, volume: UUID? = nil) throws {
         try write { db in
-            try db.run("UPDATE entries SET temp_device=?, temp_inode=? WHERE id=?", [.int(device), .init(inode), .text(id.uuidString)])
+            try db.run("UPDATE entries SET temp_device=?, temp_inode=?, temp_volume=? WHERE id=?",
+                       [.int(device), .init(inode), .init(volume?.uuidString), .text(id.uuidString)])
         }
+    }
+
+    /// The same, from the identity the choke point returned (its volume included).
+    func recordTempIdentity(_ id: UUID, _ folder: FileIdentity) throws {
+        try recordTempIdentity(id, device: folder.device, inode: folder.inode, volume: folder.volume)
     }
 
     /// `device`: the copy's own volume (AC5); a record without it never proves a copy. `verified` (R1): false for
     /// the empty target made before the copy, true once the copy was compared with the original.
-    func recordCopy(_ id: UUID, copyInode: UInt64, device: Int64? = nil, verified: Bool = false) throws {
+    /// `volume` (AS-051/AS-052): the copy's volume; a record without it never proves a copy either.
+    func recordCopy(_ id: UUID, copyInode: UInt64, device: Int64? = nil, volume: UUID? = nil, verified: Bool = false) throws {
         try write { db in
-            try db.run("UPDATE entries SET copy_inode=?, copy_device=?, copy_verified=? WHERE id=?",
-                       [.init(copyInode), device.map { .int($0) } ?? .null, .int(verified ? 1 : 0), .text(id.uuidString)])
+            try db.run("UPDATE entries SET copy_inode=?, copy_device=?, copy_volume=?, copy_verified=? WHERE id=?",
+                       [.init(copyInode), device.map { .int($0) } ?? .null, .init(volume?.uuidString), .int(verified ? 1 : 0), .text(id.uuidString)])
         }
+    }
+
+    /// The same, from the identity the choke point returned (its volume included).
+    func recordCopy(_ id: UUID, _ copy: FileIdentity, verified: Bool) throws {
+        try recordCopy(id, copyInode: copy.inode, device: copy.device, volume: copy.volume, verified: verified)
     }
 
     /// The columns the entries table has (a journal from before a column was added lacks it).
     static func entryColumns(_ db: SQLiteDatabase) throws -> Set<String> {
         Set(try db.rows("PRAGMA table_info(entries)").compactMap { $0.count > 1 ? $0[1].text : nil })   // squaredaway:sql-literal-ok
+    }
+
+    /// The columns the created_folders table has.
+    static func folderColumns(_ db: SQLiteDatabase) throws -> Set<String> {
+        Set(try db.rows("PRAGMA table_info(created_folders)").compactMap { $0.count > 1 ? $0[1].text : nil })   // squaredaway:sql-literal-ok
     }
 
     func recordSourceTrash(_ id: UUID, path: String) throws {
@@ -327,8 +387,8 @@ actor OperationLog {
     func recordCreatedFolder(run: UUID, path: String, identity: FileIdentity) throws {
         try write { db in
             let n = try db.rows("SELECT COUNT(*) FROM created_folders WHERE run_id=?", [.text(run.uuidString)]).first?.first?.int ?? 0
-            try db.run("INSERT INTO created_folders (run_id, position, path, device, inode) VALUES (?, ?, ?, ?, ?)",
-                       [.text(run.uuidString), .int(n), .text(path), .int(identity.device), .init(identity.inode)])
+            try db.run("INSERT INTO created_folders (run_id, position, path, device, inode, volume) VALUES (?, ?, ?, ?, ?, ?)",
+                       [.text(run.uuidString), .int(n), .text(path), .int(identity.device), .init(identity.inode), .init(identity.volume?.uuidString)])
         }
     }
 
@@ -367,10 +427,10 @@ actor OperationLog {
     }
 
     func createdFolders(run: UUID) throws -> [CreatedFolder] {
-        try database().rows("SELECT path, device, inode FROM created_folders WHERE run_id=? ORDER BY position",
+        try database().rows("SELECT path, device, inode, volume FROM created_folders WHERE run_id=? ORDER BY position",
                             [.text(run.uuidString)]).compactMap { row in
             guard let path = row[0].text, let device = row[1].int, let inode = row[2].int else { return nil }
-            return CreatedFolder(path: path, device: device, inode: UInt64(bitPattern: inode))
+            return CreatedFolder(path: path, device: device, inode: UInt64(bitPattern: inode), volume: row[3].text.flatMap(UUID.init(uuidString:)))
         }
     }
 
@@ -421,12 +481,15 @@ actor OperationLog {
         let columns = schema >= 4 ? try Self.entryColumns(db) : []
         let copyVerified = columns.contains("copy_verified") ? "copy_verified" : "NULL"
         let originalKind = columns.contains("original_kind") ? "original_kind" : "NULL"
+        let originalVolume = columns.contains("original_volume") ? "original_volume" : "NULL"
+        let tempVolume = columns.contains("temp_volume") ? "temp_volume" : "NULL"
+        let copyVolume = columns.contains("copy_volume") ? "copy_volume" : "NULL"
         guard let row = try db.rows("SELECT date, rule_set_name, state, completion, is_undone FROM runs WHERE id=?",
                                     [.text(id.uuidString)]).first else { return nil }
         let entries = try db.rows("""
             SELECT id, position, kind, from_path, to_path, tag, state, message, device, inode, result_identity,
                    temp_path, copy_inode, source_trash_path, cross_volume, tag_was_present, \(tempInode), \(tempDevice), \(copyDevice),
-                   \(copyVerified), \(originalKind)
+                   \(copyVerified), \(originalKind), \(originalVolume), \(tempVolume), \(copyVolume)
             FROM entries WHERE run_id=? ORDER BY position
             """, [.text(id.uuidString)]).map { r -> Entry in
             // An unreadable record must never look like something undo may act on.
@@ -439,7 +502,9 @@ actor OperationLog {
                          crossVolume: (r[14].int ?? 0) != 0, tagWasPresent: r[15].int.map { $0 != 0 },
                          tempInode: r[16].int.map { UInt64(bitPattern: $0) }, tempDevice: r[17].int, copyDevice: r[18].int,
                          copyVerified: (r[19].int ?? 0) != 0,
-                         originalKind: r[20].text.flatMap { ["file", "folder", "link"].contains($0) ? $0 : nil })
+                         originalKind: r[20].text.flatMap { ["file", "folder", "link"].contains($0) ? $0 : nil },
+                         originalVolume: r[21].text.flatMap(UUID.init(uuidString:)), tempVolume: r[22].text.flatMap(UUID.init(uuidString:)),
+                         copyVolume: r[23].text.flatMap(UUID.init(uuidString:)))
         }
         let finished = row[2].text == "finished"
         return Run(id: id, date: Date(timeIntervalSince1970: row[0].double ?? 0), ruleSetName: row[1].text ?? "",
@@ -550,8 +615,12 @@ actor OperationLog {
             guard let runID = row[0].text.flatMap(UUID.init(uuidString:)), let entryID = row[1].text,
                   let entry = try loadRun(id: runID)?.entries.first(where: { $0.id.uuidString == entryID }) else { continue }
             let state = Recovery.settleUndo(entry)
+            let note = state == .undone ? nil : Recovery.settleUndoNote(entry)   // the copy on a disk that is away, named
             try write { db in
                 try db.run("UPDATE entries SET state=? WHERE id=?", [.text(state.rawValue), .text(entryID)])
+                if let note {
+                    try db.run("UPDATE entries SET message=COALESCE(message || ' ', '') || ? WHERE id=?", [.text(note), .text(entryID)])
+                }
             }
         }
         if !prunedThisProcess {

@@ -121,6 +121,10 @@ public struct RuleSet: Identifiable, Codable, Hashable, Sendable {
 
 /// Identity of a file at preview time. Evidence the engine re-checks at apply time, never authority by itself.
 /// Cheap metadata only: it is not a content hash and does not freeze a folder's descendants.
+/// `volume` (contract change 2026-11-28, AS-051/AS-052): the UUID of the volume the item is on, read in the same
+/// observation as `fileID`. An item is the same item only by `volume` AND `fileID`; `device` is the number this
+/// mount happens to have (it changes when a disk is plugged in again, and is handed to another disk). A snapshot
+/// without a volume (encoded before this field, or from a volume that reports none) never matches anything.
 public struct FileSnapshot: Codable, Hashable, Sendable {
     public let device: Int64
     public let fileID: UInt64
@@ -128,10 +132,12 @@ public struct FileSnapshot: Codable, Hashable, Sendable {
     public let modifiedNanoseconds: Int64
     public let changedNanoseconds: Int64
     public let kind: FileNode.Kind
+    public let volume: UUID?
     public init(device: Int64, fileID: UInt64, size: Int64, modifiedNanoseconds: Int64,
-                changedNanoseconds: Int64, kind: FileNode.Kind) {
+                changedNanoseconds: Int64, kind: FileNode.Kind, volume: UUID? = nil) {
         self.device = device; self.fileID = fileID; self.size = size
         self.modifiedNanoseconds = modifiedNanoseconds; self.changedNanoseconds = changedNanoseconds; self.kind = kind
+        self.volume = volume
     }
 }
 

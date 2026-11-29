@@ -138,7 +138,7 @@ struct SafetyGate: Sendable {
             v.add(.destinationInsideSource)
         }
         if let existing = FileIdentity.of(destCanonical) {
-            let sameItem = existing.device == item.identity.device && existing.inode == item.identity.inode
+            let sameItem = existing.isSameItem(item.identity)   // AS-052: by the volume's UUID and the inode
             if sameItem && Paths.sameKey(sourceCanonical, destCanonical) {
                 v.add(.caseOnlyRename)   // same file under another case or normalization: two-step rename
             } else {

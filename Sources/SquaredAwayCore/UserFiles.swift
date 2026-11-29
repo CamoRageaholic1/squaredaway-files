@@ -90,18 +90,22 @@ enum UserFiles {
         let folder: FileOps.Folder?
         let name: String
         private let trashPath: String?
+        /// For a Trash place: a folder held open on the item's volume, through which its identity is asked (see
+        /// FileIdentity.of); without one, a Trash place has no volume and proves nothing.
+        let witness: FileOps.Folder?
 
-        init(in folder: FileOps.Folder, _ name: String) { self.folder = folder; self.name = name; trashPath = nil }
+        init(in folder: FileOps.Folder, _ name: String) { self.folder = folder; self.name = name; trashPath = nil; witness = nil }
         /// Only for an item directly in a Trash folder, which can be renamed out of but not opened.
-        init(inTrash path: String) {
+        init(inTrash path: String, witness: FileOps.Folder? = nil) {
             folder = nil; name = Paths.lastComponent(path); trashPath = Paths.canonicalItem(Paths.standardized(path))
+            self.witness = witness
         }
 
         /// The canonical location, as the kernel resolves it now.
         var canonical: String { folder.map { Paths.join($0.realPath, name) } ?? trashPath ?? "" }
 
         /// The identity found at the place now, without following a link.
-        var identityNow: FileIdentity? { folder.map { FileOps.identity(in: $0, name) } ?? FileIdentity.of(canonical) }
+        var identityNow: FileIdentity? { folder.map { FileOps.identity(in: $0, name) } ?? FileIdentity.of(canonical, witness: witness) }
     }
 
     // MARK: actions
@@ -174,6 +178,7 @@ enum UserFiles {
         guard folder.isStillAtItsPlace, let own = FileOps.identity(in: folder), own.isSameItem(folderIdentity) else {
             throw Refused("The folder for the copy at \(folder.realPath) was moved or replaced, so nothing was copied.")
         }
+        if let refusal = FileOps.uncheckableVolume(fd: folder.fd) { throw Refused(refusal) }   // X4, on the copy folder's handle
         let destination = Paths.join(folder.realPath, name)
         guard gate.isGranted(canonical: destination), !ProtectedPaths.isProtectedDestination(destination) else {
             throw Refused("\(destination) is not inside the folders you added, so nothing was copied.")
@@ -213,8 +218,10 @@ enum UserFiles {
         // the name points at by now, what is journaled as the copy target is the engine's own file. The copy then
         // reopens it by name and must find exactly this identity, or refuses.
         var st = stat()
-        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { throw Refused("The file for the copy could not be read.") }
-        return FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino), isDirectory: false, isSymlink: false)
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, let made = FileOps.identity(ofOpened: fd) else {
+            throw Refused("The file for the copy could not be read.")
+        }
+        return made
     }
 
     /// Creates the folder `name` inside `folder` and returns it opened, with its identity.
@@ -267,6 +274,11 @@ enum UserFiles {
         }
         guard let now = place.identityNow, now.isSameItem(expected) else {
             throw Refused("The item at \(real) is not the one that was checked, so it was left alone.")
+        }
+        // X4 (AS-054): the volume is asked here too, after the last await, on the handle the change goes through (for
+        // a Trash place, the folder held on its volume), so undo, recovery and cleanup are refused like apply.
+        if let refusal = (place.folder ?? place.witness).map({ FileOps.uncheckableVolume(fd: $0.fd) }) ?? FileOps.uncheckableVolume(atPath: Paths.parent(real)) {
+            throw Refused(refusal)
         }
     }
 
@@ -326,6 +338,7 @@ enum UserFiles {
     /// `name` inside `folder` is a place the engine may put something.
     private static func proveTarget(_ folder: FileOps.Folder, _ name: String, gate: SafetyGate) throws {
         guard folder.isStillAtItsPlace else { throw Refused("The folder \(folder.realPath) was moved, so nothing was put into it.") }
+        if let refusal = FileOps.uncheckableVolume(fd: folder.fd) { throw Refused(refusal) }   // X4, on the target's handle
         let target = Paths.join(folder.realPath, name)
         guard gate.isGranted(canonical: target), !ProtectedPaths.isProtectedDestination(target) else {
             throw Refused("\(target) is not inside the folders you added, so nothing was put there.")

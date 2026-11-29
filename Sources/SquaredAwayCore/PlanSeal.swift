@@ -41,6 +41,7 @@ struct PlanSeal: Hashable, Sendable {
         if let s = item.expectedSource {
             add("snapshot"); add(s.device); add(s.fileID); add(s.size)
             add(s.modifiedNanoseconds); add(s.changedNanoseconds); add(s.kind.rawValue)
+            add(s.volume?.uuidString ?? "no volume")   // AS-052: the volume is part of what was previewed
         } else {
             add("no snapshot")
         }

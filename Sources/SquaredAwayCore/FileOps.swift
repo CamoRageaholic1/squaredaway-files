@@ -17,6 +17,9 @@ enum FileOps {
         let fd: Int32
         let realPath: String
         let device: Int64
+        /// The UUID of the volume this handle is on, read through the handle when it was opened. The handle holds that
+        /// volume: while it is open no other disk can take its place under it (AS-051/AS-052).
+        let volume: UUID?
         init(fd: Int32) throws {
             self.fd = fd
             var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
@@ -27,6 +30,7 @@ enum FileOps {
             }
             realPath = String(cString: buffer)
             device = Int64(st.st_dev)
+            volume = FileOps.volumeUUID(fd: fd)
         }
         deinit { close(fd) }
 
@@ -40,6 +44,55 @@ enum FileOps {
     }
 
     static func errnoText() -> String { String(cString: strerror(errno)) }
+
+    /// AS-051/AS-052: the UUID of the volume a descriptor is on (getattrlist ATTR_VOL_UUID, through the descriptor),
+    /// or nil if the volume does not report one or reports all zeros. With an inode it identifies an item across an
+    /// unplug; the device number does not (it changes when a disk comes back, and is handed to another disk).
+    static func volumeUUID(fd: Int32) -> UUID? {
+        var list = attrlist()
+        list.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        list.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS)
+        list.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_UUID)
+        // u_int32_t length, attribute_set_t (five u_int32_t) of what was returned, then the uuid_t.
+        var buffer = [UInt8](repeating: 0, count: 64)
+        let answered = withUnsafeMutablePointer(to: &list) { listPointer in
+            buffer.withUnsafeMutableBytes { fgetattrlist(fd, UnsafeMutableRawPointer(listPointer), $0.baseAddress!, $0.count, 0) }
+        }
+        return answer(answered, buffer, uuidAt: 24)
+    }
+
+    /// ONE observation of the item at `path` (its last component not followed): its stat and its volume's UUID, so the
+    /// two belong together (astra 19:07, chief 19:10). Through the parent FOLDER's handle (fstatat on it, the UUID the
+    /// handle's own, only if the item's device number is the handle's), never by opening the item. A parent this process
+    /// may not open (the Trash, in the sandbox) is asked through `witness`, a folder held open on the volume the item
+    /// should be on: lstat while that handle is held (a mounted volume's number is not handed to another disk while a
+    /// handle on it is open), and the handle asked again afterwards. Otherwise the stat comes without a volume.
+    static func observe(_ path: String, witness: Folder? = nil) -> (stat, UUID?)? {
+        let name = Paths.lastComponent(path)
+        var st = stat()
+        if (try? requireOneComponent(name)) != nil {
+            let fd = open(Paths.parent(path), O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC)
+            if fd >= 0 {
+                guard let folder = try? Folder(fd: fd), fstatat(folder.fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
+                return (st, Int64(st.st_dev) == folder.device ? folder.volume : nil)
+            }
+        }
+        guard lstat(path, &st) == 0 else { return nil }
+        guard let witness, Int64(st.st_dev) == witness.device, let held = witness.volume, volumeUUID(fd: witness.fd) == held else { return (st, nil) }
+        return (st, held)
+    }
+
+    /// The UUID in a getattrlist answer laid out as above, only if the volume says it returned one, and not all zeros.
+    private static func answer(_ answered: Int32, _ buffer: [UInt8], uuidAt offset: Int) -> UUID? {
+        guard answered == 0, buffer.count >= offset + 16 else { return nil }
+        let length = buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 0, as: UInt32.self) }
+        let returnedVolume = buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 8, as: UInt32.self) }
+        guard length >= UInt32(offset + 16), returnedVolume & UInt32(ATTR_VOL_UUID) != 0 else { return nil }
+        let bytes = Array(buffer[offset..<(offset + 16)])
+        guard bytes.contains(where: { $0 != 0 }) else { return nil }
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+    }
 
     /// AS-048 and X4 (chief 15:57 and 16:10, for v1): the engine's proofs need two things from a volume, and asks
     /// the volume for them rather than going by its format's name: identities that stay the same for the life of an
@@ -81,18 +134,23 @@ enum FileOps {
         let type = withUnsafePointer(to: &copy.f_fstypename) { String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self)) }
         var list = attrlist()
         list.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
-        list.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_CAPABILITIES)
-        // u_int32_t length, then vol_capabilities_attr_t: capabilities[4], valid[4].
-        var buffer = [UInt32](repeating: 0, count: 16)
+        list.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS)
+        list.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_CAPABILITIES) | attrgroup_t(ATTR_VOL_UUID)
+        // u_int32_t length, attribute_set_t (five u_int32_t) of what was returned, vol_capabilities_attr_t
+        // (capabilities[4], valid[4]), then the uuid_t: 72 bytes.
+        var buffer = [UInt32](repeating: 0, count: 24)
         let answered = withUnsafeMutablePointer(to: &list) { listPointer in
             buffer.withUnsafeMutableBytes { ask(fd, UnsafeMutableRawPointer(listPointer), $0.baseAddress!, $0.count, 0) }
         }
-        guard answered == 0, buffer[0] >= 36 else { return volumeRefusal(type) }
-        let format = buffer[1 + Int(VOL_CAPABILITIES_FORMAT)], formatValid = buffer[5 + Int(VOL_CAPABILITIES_FORMAT)]
-        let interfaces = buffer[1 + Int(VOL_CAPABILITIES_INTERFACES)], interfacesValid = buffer[5 + Int(VOL_CAPABILITIES_INTERFACES)]
+        guard answered == 0, buffer[0] >= 56, buffer[2] & UInt32(ATTR_VOL_CAPABILITIES) != 0 else { return volumeRefusal(type) }
+        let format = buffer[6 + Int(VOL_CAPABILITIES_FORMAT)], formatValid = buffer[10 + Int(VOL_CAPABILITIES_FORMAT)]
+        let interfaces = buffer[6 + Int(VOL_CAPABILITIES_INTERFACES)], interfacesValid = buffer[10 + Int(VOL_CAPABILITIES_INTERFACES)]
         let persistent = UInt32(VOL_CAP_FMT_PERSISTENTOBJECTIDS), exclusive = UInt32(VOL_CAP_INT_RENAME_EXCL)
         guard formatValid & persistent != 0, format & persistent != 0,
               interfacesValid & exclusive != 0, interfaces & exclusive != 0 else { return volumeRefusal(type) }
+        // AS-051/AS-052: a volume that does not say which volume it is cannot be told from another disk put in its place.
+        let bytes = buffer.withUnsafeBytes { Array($0) }
+        guard answer(answered, bytes, uuidAt: 56) != nil else { return volumeRefusal(type) }
         return nil
     }
 
@@ -104,7 +162,7 @@ enum FileOps {
         case "smbfs", "nfs", "afpfs", "webdav":
             return "This is a network disk, which SquaredAway Files cannot check safely yet, so nothing was changed on it."
         default:
-            return "This disk does not keep each item's identity, or cannot rename without replacing, so SquaredAway Files cannot check changes on it safely yet; nothing was changed on it."
+            return "This disk does not keep each item's identity, or cannot rename without replacing, or does not say which disk it is, so SquaredAway Files cannot check changes on it safely yet; nothing was changed on it."
         }
     }
 
@@ -244,8 +302,9 @@ enum FileOps {
     /// original required to be the expected source (volume+inode); then, on those same two descriptors, the link
     /// text and every extended attribute compared (com.apple.provenance excepted). The identity is the copy
     /// descriptor's. A link's creation returns no descriptor, so what is proved is equality, not who made it.
-    /// Attributes as in sameTree: every one the original carries, with the same value (the copy may gain the
-    /// system's own).
+    /// Attributes (AS-053, astra and fable-review 19:00): the copy's user attributes must be EXACTLY the original's,
+    /// both ways, every one with the same value and none extra; only com.apple.provenance and com.apple.quarantine,
+    /// the system's own, are left out (userAttributes).
     static func linkIdentity(of name: String, in folder: Folder, sameAs original: UserFiles.Place,
                              expected: FileIdentity) throws -> FileIdentity {
         let flags = O_RDONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC
@@ -258,13 +317,14 @@ enum FileOps {
         var a = stat(), b = stat()
         guard fstat(copyFD, &a) == 0, a.st_mode & S_IFMT == S_IFLNK,
               fstat(originalFD, &b) == 0, b.st_mode & S_IFMT == S_IFLNK,
-              Int64(b.st_dev) == expected.device, UInt64(b.st_ino) == expected.inode,
+              identity(ofOpened: originalFD)?.isSameItem(expected) == true,
               let copied = linkBytes(copyFD), let source = linkBytes(originalFD), copied == source,
-              let gained = xattrs(fd: copyFD), let carried = xattrs(fd: originalFD),
-              carried.allSatisfy({ gained[$0.key] == $0.value }) else {
+              let gained = userAttributes(copyFD), let carried = userAttributes(originalFD),
+              carried.allSatisfy({ gained[$0.key] == $0.value }), gained.allSatisfy({ carried[$0.key] == $0.value }),
+              let copy = identity(ofOpened: copyFD), copy.isSymlink else {
             throw Failure("The copy of the link is not proved equal to the original link, so it was left alone.")
         }
-        return FileIdentity(device: Int64(a.st_dev), inode: UInt64(a.st_ino), isDirectory: false, isSymlink: true)
+        return copy
     }
 
     /// X2: a link's target exactly as the bytes freadlink returned, never as a String (String == treats different
@@ -276,12 +336,13 @@ enum FileOps {
         return buffer[0..<n].map { UInt8(bitPattern: $0) }
     }
 
-    /// The identity of what a descriptor holds.
+    /// The identity of what a descriptor holds, its inode and its volume's UUID both read through that descriptor.
     static func identity(ofOpened fd: Int32) -> FileIdentity? {
         var st = stat()
         guard fstat(fd, &st) == 0 else { return nil }
         let type = st.st_mode & S_IFMT
-        return FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino), isDirectory: type == S_IFDIR, isSymlink: type == S_IFLNK)
+        return FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino), isDirectory: type == S_IFDIR, isSymlink: type == S_IFLNK,
+                            volume: volumeUUID(fd: fd))
     }
 
     /// The names inside an opened folder, read from its start through a copy of the descriptor; nil if unreadable.
@@ -396,19 +457,23 @@ enum FileOps {
         return fd
     }
 
+    /// `name` in `folder`, through the folder's handle: the inode from fstatat on that handle, the volume the handle's
+    /// own, and only when the item is on the handle's volume (its device number is the handle's; otherwise it is the
+    /// top of another volume mounted there and carries none).
     static func identity(in folder: Folder, _ name: String) -> FileIdentity? {
         guard (try? requireOneComponent(name)) != nil else { return nil }
         var st = stat()
         guard fstatat(folder.fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
         let type = st.st_mode & S_IFMT
         return FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino),
-                            isDirectory: type == S_IFDIR, isSymlink: type == S_IFLNK)
+                            isDirectory: type == S_IFDIR, isSymlink: type == S_IFLNK,
+                            volume: Int64(st.st_dev) == folder.device ? folder.volume : nil)
     }
 
     static func identity(in folder: Folder) -> FileIdentity? {
         var st = stat()
-        guard fstat(folder.fd, &st) == 0 else { return nil }
-        return FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino), isDirectory: true, isSymlink: false)
+        guard fstat(folder.fd, &st) == 0, Int64(st.st_dev) == folder.device else { return nil }
+        return FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino), isDirectory: true, isSymlink: false, volume: folder.volume)
     }
 
     /// Same-volume move. The kernel refuses atomically if anything exists at the destination.
@@ -485,8 +550,8 @@ enum FileOps {
         guard destination >= 0 else { throw Failure("The folder for the copy could not be opened: \(errnoText()).") }
         defer { close(destination) }
         var a = stat(), b = stat()
-        guard fstat(source, &a) == 0, Int64(a.st_dev) == expected.device, UInt64(a.st_ino) == expected.inode, a.st_mode & S_IFMT == S_IFDIR,
-              fstat(destination, &b) == 0, Int64(b.st_dev) == target.device, UInt64(b.st_ino) == target.inode, b.st_mode & S_IFMT == S_IFDIR else {
+        guard fstat(source, &a) == 0, identity(ofOpened: source)?.isSameItem(expected) == true, a.st_mode & S_IFMT == S_IFDIR,
+              fstat(destination, &b) == 0, identity(ofOpened: destination)?.isSameItem(target) == true, b.st_mode & S_IFMT == S_IFDIR else {
             throw Failure("The original or the folder for its copy changed before the copy; nothing was copied.")
         }
         let copied = Paths.join(folder.realPath, name)
@@ -527,8 +592,8 @@ enum FileOps {
         guard destination >= 0 else { throw Failure("The file for the copy could not be opened: \(errnoText()).") }
         defer { close(destination) }
         var a = stat(), b = stat()
-        guard fstat(source, &a) == 0, Int64(a.st_dev) == expected.device, UInt64(a.st_ino) == expected.inode, a.st_mode & S_IFMT == S_IFREG,
-              fstat(destination, &b) == 0, Int64(b.st_dev) == target.device, UInt64(b.st_ino) == target.inode, b.st_mode & S_IFMT == S_IFREG else {
+        guard fstat(source, &a) == 0, identity(ofOpened: source)?.isSameItem(expected) == true, a.st_mode & S_IFMT == S_IFREG,
+              fstat(destination, &b) == 0, identity(ofOpened: destination)?.isSameItem(target) == true, b.st_mode & S_IFMT == S_IFREG else {
             throw Failure("The original or the file for its copy changed before the copy; nothing was copied.")
         }
         try copyThrough(source, destination, place.canonical)
@@ -551,8 +616,10 @@ enum FileOps {
     private static func sameTree(_ a: String, _ b: String) throws -> Bool {
         var sa = stat(), sb = stat()
         guard lstat(a, &sa) == 0, lstat(b, &sb) == 0, sa.st_mode & S_IFMT == sb.st_mode & S_IFMT else { return false }
-        let copied = xattrs(b)
-        guard xattrs(a).allSatisfy({ key, value in copied[key] == value }) else { return false }
+        // fable-review 19:06 (E): both ways. The copy is the engine's own (AC7, AC8), so a user attribute on it that the
+        // original lacks is something someone else put there; only the system's own (provenance, quarantine) differ.
+        let copied = xattrs(b).filter { $0.key != "com.apple.quarantine" }, original = xattrs(a).filter { $0.key != "com.apple.quarantine" }
+        guard copied == original else { return false }
         switch sa.st_mode & S_IFMT {
         case S_IFLNK:
             return (try? FileManager.default.destinationOfSymbolicLink(atPath: a)) ==
@@ -573,8 +640,8 @@ enum FileOps {
         }
     }
 
-    /// Extended attributes by name, without following links. The copy may gain system attributes, so
-    /// only the original's are compared; com.apple.provenance is per-file system state, not user data.
+    /// Extended attributes by name, without following links; com.apple.provenance is per-file system state, not user
+    /// data (sameTree also leaves out com.apple.quarantine, which the system may put on what a sandboxed app writes).
     private static func xattrs(_ path: String) -> [String: Data] {
         let size = listxattr(path, nil, 0, XATTR_NOFOLLOW)
         guard size > 0 else { return [:] }
@@ -605,7 +672,14 @@ enum FileOps {
 }
 
 extension FileIdentity {
-    func isSameItem(_ other: FileIdentity) -> Bool { device == other.device && inode == other.inode }
+    /// AS-051/AS-052: the same item is the same inode on the same VOLUME, by the volume's UUID; the device number is
+    /// not compared (the same disk plugged in again gets another one, and another disk can get this one). An identity
+    /// without a volume (an older record, a volume that reports none) is the same as nothing, not even itself.
+    /// Two exact block copies of one disk share the UUID and the inodes; this cannot tell them apart (named limit).
+    func isSameItem(_ other: FileIdentity) -> Bool {
+        guard let mine = volume, let theirs = other.volume else { return false }
+        return mine == theirs && inode == other.inode
+    }
 }
 
 /// One move, used by apply and by undo. Re-checks everything against the open folders right before
@@ -624,6 +698,10 @@ struct Mover {
     var onSourceTrashed: (_ trashPath: String) async throws -> Void = { _ in }
     /// Current grants, read again after every journal write (the write can block while a folder is removed).
     var currentGrants: (@Sendable () async -> [URL])?
+    /// AS-052 (undo, plan (g)): the volume the item must go back onto, by its UUID: the one the journal says it came
+    /// from. The folder it goes into is asked before anything is made, and its handle again once it is open; another
+    /// disk at the same place is refused. nil: no such requirement (apply).
+    var requiredVolume: UUID?
 
     /// Where a move may take its source from. Every move checks it (SEC-048: undo once did not, so a
     /// forged journal entry could pull an outside file into a root).
@@ -653,15 +731,18 @@ struct Mover {
         let name: String
         let real: String
         let identity: FileIdentity
+        let witness: FileOps.Folder?   // held on the item's volume when its own folder cannot be opened (the Trash)
     }
 
-    private func checkedSource(_ from: String, expected: FileIdentity, rule: SourceRule) throws -> Source {
+    private func checkedSource(_ from: String, expected: FileIdentity, rule: SourceRule, witness: FileOps.Folder?) throws -> Source {
         let srcName = Paths.lastComponent(from)
         var srcFolder: FileOps.Folder?
         do { srcFolder = try FileOps.openFolder(Paths.parent(from)) }
         catch let e as FileOps.Failure where rule == .trash && (e.code == EPERM || e.code == EACCES) { srcFolder = nil }
         let srcReal = srcFolder.map { Paths.join($0.realPath, srcName) } ?? Paths.canonicalItem(from)
-        let found = srcFolder.map { FileOps.identity(in: $0, srcName) } ?? FileIdentity.of(from)
+        // A Trash folder this process may not open: the item is asked through a folder held on its volume (the one it
+        // goes back into), so its inode and its volume's UUID still belong together.
+        let found = srcFolder.map { FileOps.identity(in: $0, srcName) } ?? FileIdentity.of(from, witness: witness)
         guard let current = found, current.isSameItem(expected) else {
             throw FileOps.Failure("The item at \(from) is not the one that was expected; it was left alone.")
         }
@@ -675,7 +756,15 @@ struct Mover {
                 throw FileOps.Failure("\(from) is not in the Trash; it was left alone.")
             }
         }
-        return Source(folder: srcFolder, name: srcName, real: srcReal, identity: current)
+        return Source(folder: srcFolder, name: srcName, real: srcReal, identity: current, witness: witness)
+    }
+
+    /// Plan (g): the folder an undo puts an item back into must be on the volume the item came from.
+    private func checkRequiredVolume(_ folder: FileOps.Folder) throws {
+        guard let requiredVolume else { return }
+        guard folder.volume == requiredVolume else {
+            throw FileOps.Failure("The disk at \(folder.realPath) is not the one this item came from, so it was not put back there.")
+        }
     }
 
     private func checkDestination(_ to: String, real dstReal: String, source: Source) throws {
@@ -705,7 +794,9 @@ struct Mover {
     @discardableResult
     func preflight(from: String, to: String, expected: FileIdentity, source rule: SourceRule) throws -> Bool {
         let from = Paths.standardized(from), to = Paths.standardized(to)
-        let source = try checkedSource(from, expected: expected, rule: rule)
+        let (nearest, _) = try FileOps.nearestExistingFolder(Paths.parent(to))
+        try checkRequiredVolume(nearest)
+        let source = try checkedSource(from, expected: expected, rule: rule, witness: nearest)
         let (parentReal, parent, device, existingReal) = try FileOps.resolveFolder(Paths.parent(to), gate: gate)
         if let refusal = FileOps.uncheckableVolume(atPath: Paths.parent(source.real)) ?? FileOps.uncheckableVolume(atPath: existingReal) {   // X5: the item's folder
             throw FileOps.Failure(refusal)
@@ -759,7 +850,9 @@ struct Mover {
     /// and never whatever happens to be at the destination later.
     func moveProving(from: String, to: String, expected: FileIdentity, source rule: SourceRule) async throws -> (note: String?, placed: FileIdentity) {
         let from = Paths.standardized(from), to = Paths.standardized(to)
-        let source = try checkedSource(from, expected: expected, rule: rule)
+        let (nearest, _) = try FileOps.nearestExistingFolder(Paths.parent(to))
+        try checkRequiredVolume(nearest)
+        let source = try checkedSource(from, expected: expected, rule: rule, witness: nearest)
         let srcFolder = source.folder, srcName = source.name, srcReal = source.real, current = source.identity
         // Every change below goes through UserFiles, which reads the grants itself at the moment of the change
         // and re-proves the objects as its last step (chief 09:55). A mover made without a provider (tests)
@@ -767,17 +860,17 @@ struct Mover {
         let fixed = gate.grants.map { URL(fileURLWithPath: $0) }
         let grants: UserFiles.Grants = currentGrants ?? { fixed }
         let containment: UserFiles.Containment = rule == .granted ? .added : .trash
-        let sourcePlace = srcFolder.map { UserFiles.Place(in: $0, srcName) } ?? UserFiles.Place(inTrash: srcReal)
+        let sourcePlace = srcFolder.map { UserFiles.Place(in: $0, srcName) } ?? UserFiles.Place(inTrash: srcReal, witness: nearest)
 
         // AS-048/X4: a volume the engine cannot check, where the item is or where it goes, is refused before
         // anything is made or changed (no destination folder, no copy folder).
         if let refusal = srcFolder.map({ FileOps.uncheckableVolume(fd: $0.fd) }) ?? FileOps.uncheckableVolume(atPath: Paths.parent(srcReal)) {   // X5
             throw FileOps.Failure(refusal)
         }
-        let (nearest, _) = try FileOps.nearestExistingFolder(Paths.parent(to))
         if let refusal = FileOps.uncheckableVolume(fd: nearest.fd) { throw FileOps.Failure(refusal) }
         let dstFolder = try await openOrCreateFolder(Paths.parent(to), grants: grants)
         if let refusal = FileOps.uncheckableVolume(fd: dstFolder.fd) { throw FileOps.Failure(refusal) }
+        try checkRequiredVolume(dstFolder)   // again on the handle the change goes through, after the awaits
         let dstName = Paths.lastComponent(to)
         let dstReal = Paths.join(dstFolder.realPath, dstName)
         try checkDestination(to, real: dstReal, source: source)

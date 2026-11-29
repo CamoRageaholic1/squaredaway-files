@@ -140,15 +140,16 @@ public struct PlanApplier: PlanApplying {
                 mover.onStart = { temp, cross in
                     try await log.markStarted(entry.id, original: source.identity, tempPath: temp, crossVolume: cross)
                 }
-                mover.onTempCreated = { box in try await log.recordTempIdentity(entry.id, device: box.device, inode: box.inode) }
-                mover.onCopyTarget = { copy in try await log.recordCopy(entry.id, copyInode: copy.inode, device: copy.device, verified: false) }
-                mover.onCopied = { copy in try await log.recordCopy(entry.id, copyInode: copy.inode, device: copy.device, verified: true) }
+                // AS-051/AS-052: each identity is journaled with its volume's UUID, as the choke point read it.
+                mover.onTempCreated = { box in try await log.recordTempIdentity(entry.id, box) }
+                mover.onCopyTarget = { copy in try await log.recordCopy(entry.id, copy, verified: false) }
+                mover.onCopied = { copy in try await log.recordCopy(entry.id, copy, verified: true) }
                 mover.onSourceTrashed = { path in try await log.recordSourceTrash(entry.id, path: path) }
                 let (note, placed) = try await mover.moveProving(from: Paths.standardized(from), to: Paths.standardized(to),
                                                                  expected: source.identity, source: .granted)
                 // AC4/S1: the result recorded is the object the mover proved, or nothing: what is at the destination
                 // now must be that volume and inode, else the step stays unproven and nothing found there is adopted.
-                if let landed = FileSnapshot.of(Paths.standardized(to)), landed.device == placed.device, landed.fileID == placed.inode {
+                if let landed = FileSnapshot.of(Paths.standardized(to)), landed.identity.isSameItem(placed) {
                     try await finish(entry.id, .done, message: note, result: landed)
                 } else {
                     try await finish(entry.id, .needsRecovery, message: [note, "Moved, but what is at \(to.path) now is not the item that was moved there, so undo leaves it alone."].compactMap { $0 }.joined(separator: " "))
@@ -162,9 +163,9 @@ public struct PlanApplier: PlanApplying {
                 let folder = try FileOps.openFolder(Paths.parent(source.path))
                 let trashed = try await UserFiles.trash(.init(in: folder, source.diskName), expected: source.identity,
                                                         grants: grantedRoots)
-                // SR-C4: the item the Trash reports must be the item that was trashed, or the record is unproven.
-                guard let trashed, let landed = FileSnapshot.of(trashed),
-                      landed.device == source.identity.device, landed.fileID == source.identity.inode else {
+                // SR-C4: the item the Trash reports must be the item that was trashed, or the record is unproven. The
+                // Trash may not be opened (sandbox), so it is asked through the item's old folder, held on its volume.
+                guard let trashed, let landed = FileSnapshot.of(trashed, witness: folder), landed.identity.isSameItem(source.identity) else {
                     return try await finish(entry.id, .needsRecovery, toPath: trashed,
                                                 message: "Moved to the Trash, but which item is there could not be confirmed, so undo leaves it alone.")
                 }
@@ -179,7 +180,7 @@ public struct PlanApplier: PlanApplying {
                 let target = try verifiedTarget(source, gate: fresh)
                 let added = try TagStore.add(tag, to: target, expected: source.identity)
                 // S2: the result recorded is the item the tag step proved by its handle, or the step stays unproven.
-                guard let tagged = FileSnapshot.of(target), tagged.device == source.identity.device, tagged.fileID == source.identity.inode else {
+                guard let tagged = FileSnapshot.of(target), tagged.identity.isSameItem(source.identity) else {
                     return try await finish(entry.id, added ? .needsRecovery : .skipped,
                                             message: added ? "Tagged, but the item at \(target) is no longer the one tagged, so undo leaves it alone." : "Nothing to change.",
                                             tagWasPresent: !added)

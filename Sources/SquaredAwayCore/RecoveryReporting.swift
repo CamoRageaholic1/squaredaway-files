@@ -32,8 +32,9 @@ extension OperationUndoer {
                 // R11: re-proved right before it is recorded: the snapshot written is of the original itself.
                 // SEC-055: nothing is recorded at a place outside the added folders (the Trash excepted).
                 guard Self.mayLook(path, inTrash: { if case .trash = item.places[0] { return true } else { return false } }(), gate: gate),
-                      let original = entry.original, let snapshot = FileSnapshot.of(Paths.standardized(path)),
-                      snapshot.device == original.device, snapshot.fileID == original.inode else { continue }
+                      let original = entry.original,
+                      let snapshot = FileSnapshot.of(Paths.standardized(path), witness: Recovery.witness(near: entry.fromPath)),
+                      snapshot.identity.isSameItem(original) else { continue }
                 try await log.finish(entry.id, .done, toPath: path, message: "Checked again: found at \(path).", result: snapshot)
             case .notFound:
                 continue
@@ -59,11 +60,16 @@ extension OperationUndoer {
 
     static func item(_ e: OperationLog.Entry, gate: SafetyGate) -> RecoveryReport.Item {
         guard let original = e.original else {
+            if e.originalLacksVolume {
+                return RecoveryReport.Item(id: e.id, entry: e.publicEntry, places: [.notFound],
+                                           explanation: OperationLog.Entry.olderRecord, canUndoAfterCheck: false)
+            }
             return RecoveryReport.Item(id: e.id, entry: e.publicEntry, places: [.notFound],
                                        explanation: "This step never recorded which item it was about, so there is nothing to look for; it did not start.",
                                        canUndoAfterCheck: false)
         }
         var outside: [String] = []
+        let witness = Recovery.witness(near: e.fromPath)
         /// Containment first, from the path alone; a place outside is remembered, never looked at.
         func isOriginal(_ path: String?, inTrash: Bool = false) -> Bool {
             guard let path else { return false }
@@ -71,8 +77,8 @@ extension OperationUndoer {
                 if !outside.contains(path) { outside.append(path) }
                 return false
             }
-            guard let now = FileIdentity.of(Paths.standardized(path)) else { return false }
-            return now.isSameItem(original)
+            guard let now = FileIdentity.of(Paths.standardized(path), witness: witness) else { return false }
+            return now.isSameItem(original)   // AS-051/AS-052: by the volume's UUID and the inode
         }
         var places: [RecoveryReport.Item.Place] = []
         if isOriginal(e.fromPath) { places.append(.original(e.fromPath)) }
@@ -81,9 +87,9 @@ extension OperationUndoer {
         if e.kind == "trash", let to = e.toPath, isOriginal(to, inTrash: true) { places.append(.trash(to)) }
         if places.isEmpty, let trashed = Recovery.findInTrash(original, near: e.fromPath) { places.append(.trash(trashed)) }
         var copyNote = ""
-        // AC5: a verified copy only by the copy's own journaled volume AND inode.
-        if e.crossVolume, e.copyVerified, let to = e.toPath, mayLook(to, inTrash: false, gate: gate), let copy = e.copyInode, let copyDevice = e.copyDevice,
-           let now = FileIdentity.of(Paths.standardized(to)), now.inode == copy, now.device == copyDevice {
+        // AC5: a verified copy only by the copy's own journaled volume (its UUID) AND inode.
+        if e.crossVolume, e.copyVerified, let to = e.toPath, mayLook(to, inTrash: false, gate: gate), let copy = e.copy,
+           let now = FileIdentity.of(Paths.standardized(to)), now.isSameItem(copy) {
             copyNote = " A verified copy is at \(to)."
         }
         if places.isEmpty { places = [.notFound] }

@@ -146,20 +146,32 @@ enum Paths {
 
 /// Identity of an item on disk, from lstat (never follows the last component).
 struct FileIdentity: Hashable, Sendable {
+    /// The number of the mount the item was seen on. Only for routing (same mount: a rename); never an identity.
     var device: Int64
     var inode: UInt64
     var isDirectory: Bool
     var isSymlink: Bool
+    /// AS-051/AS-052: the UUID of the volume, read in the same observation as `inode`. With `inode` it is what makes
+    /// two identities the same item (isSameItem); nil means the item proves nothing.
+    var volume: UUID? = nil
 
-    static func of(_ path: String) -> FileIdentity? {
-        var st = stat()
-        guard lstat(path, &st) == 0 else { return nil }
+    /// The identity at `path`, not following its last component, taken through ONE descriptor so the inode and the
+    /// volume's UUID belong together: the parent folder's (never the item's own, which may be a pipe or a placeholder).
+    /// A parent this process may not open (the Trash, inside the sandbox) is asked through `witness`, a folder held
+    /// open on the volume the item should be on: lstat while that handle is held, and the item is on that volume only
+    /// if its device number is the held folder's (a mounted volume's number is not handed to another while a handle
+    /// on it is open), re-checked on the handle afterwards. Otherwise the identity carries no volume.
+    static func of(_ path: String, witness: FileOps.Folder? = nil) -> FileIdentity? {
+        guard let (st, volume) = FileOps.observe(path, witness: witness) else { return nil }
         let type = st.st_mode & S_IFMT
         return FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino),
-                            isDirectory: type == S_IFDIR, isSymlink: type == S_IFLNK)
+                            isDirectory: type == S_IFDIR, isSymlink: type == S_IFLNK, volume: volume)
     }
 
-    static func exists(_ path: String) -> Bool { of(path) != nil }
+    static func exists(_ path: String) -> Bool {
+        var st = stat()
+        return lstat(path, &st) == 0
+    }
 
     /// Device of the nearest existing ancestor (or the path itself): the volume a new item would land on.
     static func device(ofNearestExisting path: String) -> Int64? {

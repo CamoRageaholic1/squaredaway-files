@@ -42,10 +42,21 @@ enum TagStore {
         guard type == S_IFREG || type == S_IFDIR else { throw TagError("tags are only set on files and folders, not links or special files") }
         let fd = open(real, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw TagError(String(cString: strerror(errno))) }
-        var fst = stat()
-        guard fstat(fd, &fst) == 0, Int64(fst.st_dev) == expected.device, UInt64(fst.st_ino) == expected.inode else {
+        // AS-051/AS-052: the item is proved by its volume's UUID and its inode, both read through this descriptor.
+        guard FileOps.identity(ofOpened: fd)?.isSameItem(expected) == true else {
             close(fd)
             throw TagError("\(path) changed just before the step")
+        }
+        // X4 (AS-054): a volume the engine cannot check is refused here too, so removing a tag at undo is refused like
+        // adding one at apply. Asked on the item's FOLDER, held open (fable-review 19:00), and only for an item on that
+        // folder's volume.
+        guard let folder = try? FileOps.openFolder(Paths.parent(real)), FileOps.identity(ofOpened: fd)?.device == folder.device else {
+            close(fd)
+            throw TagError("\(path) changed just before the step")
+        }
+        if let refusal = FileOps.uncheckableVolume(fd: folder.fd) {
+            close(fd)
+            throw TagError(refusal)
         }
         return fd
     }
