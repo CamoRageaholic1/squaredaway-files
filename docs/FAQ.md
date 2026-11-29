@@ -44,6 +44,14 @@ Undo Last Run looks at the newest run. If that run is already undone, or it comp
 
 Undo skips an item whose original place is now taken. It does not overwrite. Command-Z in a text field is text undo, not this.
 
+## What if Undo cannot check the copy?
+
+A move to another disk copies the item, checks the copy, and then moves the original to the Trash. Undo brings the original back and moves the copy to the Trash. When that copy cannot be checked, Undo does not finish the change. It names the copy. Undo again once the copy can be read. The sheet says whether the original is already back or still in the Trash. If Undo has already brought the original back and then cannot check the copy, the copy stays where it is and a later undo finishes the step. Fable marks this verified fixed at `95e9f3d`. This note did not run an undo. One live Undo, when another disk is mounted over the copy's folder, can still say to add that folder again even though the folder is added. Undo is still refused. That wording is later.
+
+## What can a stopped copy leave behind?
+
+If the app stops in the few milliseconds after it makes a copy folder and before it records that folder, the empty folder stays and the step names it. A stop after the empty copy file is made, before that file is recorded, leaves that one empty file in the folder too. Nothing is lost. The original stays where it was. You can remove the folder by hand.
+
 ## What does the orange "Out of date" banner mean?
 
 The open preview is no longer the one Apply will trust. Apply is disabled. Click Refresh Preview, read the new list, and apply that. Closing the sheet and clicking Preview again does the same job.
