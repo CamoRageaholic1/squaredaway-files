@@ -221,6 +221,40 @@ struct RefusalHonestyTests {
         #expect(try f.content(seeded.source) == "original")
     }
 
+    /// Astra's X4 gap (2026-11-28 18:56): the rule is that nothing is changed on a volume the engine cannot
+    /// check (exFAT, FAT). The rule is asked in the gate and the mover; recovery's cleanup goes straight to
+    /// the Trash action. Here a step was interrupted after its copy folder was made on such a volume: the
+    /// folder is empty, engine-named and correctly journaled, and the folders are added. At the next
+    /// launch recovery must leave that folder where it is and name it, and change nothing on the volume.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil), arguments: ["ExFAT", "MS-DOS FAT32"])
+    func recoveryChangesNothingOnAVolumeTheEngineRefuses(_ fileSystem: String) async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let image: SafetyDiskImage
+        do { image = try SafetyDiskImage(megabytes: 64, fileSystem: fileSystem) }
+        catch { Issue.record("a \(fileSystem) image could not be made inside the write-jail, so recovery on it is NOT tested: \(error)"); return }
+        defer { image.detach() }
+        let made = image.mount.appendingPathComponent("SquaredAwaySafety-x4-\(UUID().uuidString)")
+        try f.fm.createDirectory(at: made, withIntermediateDirectories: false)
+        let destinationRoot = URL(fileURLWithPath: made.resolvingSymlinksInPath().path, isDirectory: true)
+        let root = f.root
+        let seeded: (run: UUID, box: URL, source: URL)
+        do { seeded = try await seedInterruptedCopy(f, log: OperationLog(supportDirectory: f.support), into: destinationRoot) }
+        let before = ((try? f.fm.contentsOfDirectory(atPath: destinationRoot.path)) ?? []).sorted()
+        let p = parts(f, grants: { [root, destinationRoot] })
+        let run = try #require(try await p.undoer.recentRuns(limit: 5).first { $0.id == seeded.run })   // the next launch
+        let entry = try #require(run.entries.first)
+        let boxStill = f.fm.fileExists(atPath: seeded.box.path)
+        let after = ((try? f.fm.contentsOfDirectory(atPath: destinationRoot.path)) ?? []).sorted()
+        print("REFUSAL-NOTE X4 recovery on \(fileSystem): step is \(entry.outcome); copy folder still there: \(boxStill); the folder on that volume held \(before), now \(after); message: \(entry.message ?? "")")
+        withKnownIssue("X4 gap: recovery sends an empty copy folder to the Trash on a volume the engine refuses to change") {
+            #expect(boxStill, "recovery changed a volume the engine refuses to change: the copy folder is gone from its place")
+            #expect(before == after, "recovery changed what the folder on that volume holds")
+            #expect((entry.message ?? "").contains(seeded.box.lastPathComponent), "the step must name the folder it left")
+        }
+        #expect(try f.content(seeded.source) == "original", "the original must be untouched")
+    }
+
     /// Positive control and the case itself, in one fixture each: recovery may remove a copy folder it can
     /// prove is its own ONLY while that folder holds nothing it did not put there.
     @Test(.enabled(if: SafetyDiskImage.shared != nil))

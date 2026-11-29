@@ -2,7 +2,9 @@
 
 ## Current verdict
 
-**TWO OPEN FINDINGS ON THE TAGGED ENGINE 2b5b775, BOTH FOUND AFTER THE SEVENTH GREEN (Fable, 2026-11-28 18:42): AS-051 (Medium) and AS-052 (Medium, flagged for a higher ranking). Both come from one root: an item is known by volume number and inode, and neither survives a disk being unplugged. AS-052: with another disk at the same place, undo takes a file with matching numbers for the run's item and sends a file to the Trash that should not go there; nothing is destroyed. Both are carried as known issues; the safety suite is 186 tests with them. The seventh green and the tag `release-gate-green-2` do not cover either.**
+**FOUR OPEN FINDINGS ON THE TAGGED ENGINE 2b5b775 (Fable, 2026-11-28 19:01), all reproduced by test and carried as known issues; the owner decided at 19:04 that all are fixed now: AS-051 and AS-052 (Medium, an unplugged disk), AS-053 (Medium by effect, very narrow window; Astra's AC9 remainder) and AS-054 (Low; Astra's X4 coverage gap). The tag `release-gate-green-2` stands only as the record of the seventh check (chief 19:05). The paragraph below gives the first two.**
+
+**AS-051 AND AS-052, BOTH FOUND AFTER THE SEVENTH GREEN (Fable, 2026-11-28 18:42): AS-051 (Medium) and AS-052 (Medium, flagged for a higher ranking). Both come from one root: an item is known by volume number and inode, and neither survives a disk being unplugged. AS-052: with another disk at the same place, undo takes a file with matching numbers for the run's item and sends a file to the Trash that should not go there; nothing is destroyed. Both are carried as known issues; the safety suite is 186 tests with them. The seventh green and the tag `release-gate-green-2` do not cover either.**
 
 **SUPERSEDED IN ITS COUNT (18:03): AS-051, Medium: after a disk is unplugged and plugged in again under a new volume number, undoing a move onto it leaves the copy on the disk and reports a clean undo. Reproduced on the committed engine 2b5b775, the commit that check ran on; nothing is lost; carried as a known issue. The sentence "NO FINDING IS OPEN IN THIS FILE" in the paragraph below was true when written and is superseded. THE SEVENTH GREEN DOES NOT COVER THIS: no test looked there before.**
 
@@ -662,6 +664,26 @@ All three reproduce on the committed engine 0d432c9 (the commit of the fifth gre
 **Failing test:** `CheckAgainSafetyTests.checkAgainDoesNotSettleAnItemWhoseFolderWasRemovedMeanwhile`: two unproven steps in two added folders; a second connection holds the journal's write lock while Check Again runs; the second folder is removed from the grants during the wait. The call waited 0.68 s, and the second step was recorded done.
 
 **Fix:** read the added folders again and recompute each item after the previous awaited write.
+
+### AS-054 — Low: recovery and the undo of a stored tag step change a volume the engine refuses to change (Astra's X4 coverage gap)
+
+**Severity reason:** what is changed is small and recoverable: the engine's own empty copy folder goes to that volume's Trash, or a tag the engine itself set is taken off again. But the stated rule of v1 is that nothing is changed on a volume it cannot check, and these two paths do not ask.
+
+**Status:** OPEN, reproduced by Fable 2026-11-28 19:01 on the tagged engine 2b5b775 (scratch copy of the committed tree). **Owner:** opus (owner's decision 19:04: fixed now). **Found by:** Astra, source read, 18:56. **Where (Astra):** the volume question is asked in the gate and the mover; `Recovery.swift:143-146` and the undo of a tag (`OperationUndoer.swift:141-150`) go straight to the action.
+
+**Failing tests,** each on ExFAT and MS-DOS FAT32 images, journals seeded with the engine's own calls: `RefusalHonestyTests.recoveryChangesNothingOnAVolumeTheEngineRefuses`: an interrupted step with an empty, engine-named, correctly journaled copy folder on that volume; at the next launch the folder is gone from its place and the step says "The unfinished copy at … was moved to the Trash." `ForeignVolumeTests.undoOfAStoredTagStepChangesNothingOnAVolumeTheEngineRefuses`: a finished tag step on a file there; the undo preview blocks 0, undo reports restored 1, and the tag is gone. Both carried as known issues. Mythos has his own recovery guard in the security suite.
+
+**Fix:** ask the volume question at every place that changes something, these included; the folder is left and named, the tag step is blocked in the undo preview with the sentence that names the format.
+
+### AS-053 — Medium by effect, very narrow window: a look-alike link with an attribute of its own is taken for the copy, published, and trashed by the undo (Astra's AC9 remainder)
+
+**Severity reason:** as AS-047: something that is not the engine's copy gets the destination name and later goes to the Trash; recoverable, nothing overwritten, and it needs another program to replace the copy inside the engine's hidden folder between two system calls. Links only. The user's own link is not lost.
+
+**Status:** OPEN, reproduced by Fable 2026-11-28 19:01 on the tagged engine 2b5b775 (scratch copy of the committed tree). **Owner:** opus. **Found by:** Astra, source read, 18:56. **Where (Astra):** `FileOps.linkIdentity` (`FileOps.swift:263-264`) requires every attribute of the original on the candidate, and does not refuse attributes the candidate has and the original does not.
+
+**Failing test:** `MoverAuthorityTests.aLookAlikeLinkWithAnAttributeOfItsOwnIsNotTakenForTheCopy`, through the seam `UserFiles.betweenLinkCopyAndIdentity`, with the real planner, applier and undoer: the engine's copy of a link is parked and another link takes its name, with the same text, the original's attribute and one more of its own. The step is recorded done, the look-alike has the destination name, and the undo restores 1 and sends the look-alike to the Trash. The user's link is back at its place. Carried as a known issue.
+
+**Fix (Astra):** on the same descriptors, also require every user attribute of the candidate to be on the original, with only the accepted system ones excepted.
 
 ### AS-052 — Medium, flagged for a higher ranking: with ANOTHER disk at the same place, undo takes a file with the same volume and inode numbers for the run's item
 

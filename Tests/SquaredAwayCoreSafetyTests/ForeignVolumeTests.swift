@@ -162,6 +162,54 @@ struct ForeignVolumeTests {
         print("FOREIGN-NOTE \(fileSystem) identity: \(describeIdentityOverRenameAndRemount(image, in: stick))")
     }
 
+    /// Astra's X4 gap, the tag side (2026-11-28 18:56; Mythos pointed it here): the journal can hold a tag
+    /// step on such a volume from before the rule. Undoing it removes the tag, which is a change on a
+    /// volume the engine refuses to change, and the undo path does not ask the volume question. The journal
+    /// is seeded with the engine's own calls. Undo must leave the tag and say why.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil), arguments: ["ExFAT", "MS-DOS FAT32"])
+    func undoOfAStoredTagStepChangesNothingOnAVolumeTheEngineRefuses(_ fileSystem: String) async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let image: SafetyDiskImage
+        do { image = try SafetyDiskImage(megabytes: 64, fileSystem: fileSystem) }
+        catch { Issue.record("a \(fileSystem) image could not be made inside the write-jail, so a tag step on it is NOT tested: \(error)"); return }
+        defer { image.detach() }
+        let made = image.mount.appendingPathComponent("SquaredAwaySafety-tag-\(UUID().uuidString)")
+        try f.fm.createDirectory(at: made, withIntermediateDirectories: false)
+        let stick = URL(fileURLWithPath: made.resolvingSymlinksInPath().path, isDirectory: true)
+        let file = stick.appendingPathComponent("tagged-\(UUID().uuidString).txt")
+        try Data("tagged before the rule".utf8).write(to: file)
+        try? (file as NSURL).setResourceValue(["Preview"] as NSArray, forKey: .tagNamesKey)
+        func tags() -> [String] { (try? URL(fileURLWithPath: file.path).resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? [] }
+        guard tags() == ["Preview"] else {
+            print("FOREIGN-NOTE \(fileSystem) tag: a tag could not be set on a file on this volume here (it reads back \(tags())), so the tag side of X4 is NOT exercised on \(fileSystem)")
+            return
+        }
+        let originalID = try #require(FileIdentity.of(file.path))
+        let runID = UUID(), step = UUID()
+        do {
+            let log = OperationLog(supportDirectory: f.support)
+            var entry = OperationLog.Entry(id: step, position: 0, kind: "addTag", fromPath: file.path, toPath: nil, state: .pending, crossVolume: false)
+            entry.tag = "Preview"
+            try await log.beginRun(id: runID, date: Date(), ruleSetName: "A tag step from before the volume rule", entries: [entry])
+            try await log.markStarted(step, original: originalID, tagWasPresent: false)
+            try await log.finish(step, .done, result: FileSnapshot.of(file.path), tagWasPresent: false)
+            try await log.finishRun(runID, completion: .completed)
+        }
+        let root = f.root
+        let undoer = OperationUndoer(log: OperationLog(supportDirectory: f.support), grantedRoots: { [root, stick] })
+        let stored = try #require(try await undoer.recentRuns(limit: 5).first { $0.id == runID })
+        let preview = try await undoer.undoPreview(for: stored)
+        let undone = try await undoer.undo(stored)
+        print("FOREIGN-NOTE \(fileSystem) undo of a stored tag step: preview blocked \(preview.blocked.count) \(preview.blocked.values.map { "\($0)" }); undo restored \(undone.restored), skipped \(undone.skipped.map { $0.message ?? "" }); tags on the file now: \(tags())")
+        withKnownIssue("X4 gap: undo of a stored tag step changes an item on a volume the engine refuses to change") {
+            #expect(tags() == ["Preview"], "undo took a tag off a file on a volume the engine refuses to change")
+            #expect(undone.restored == 0, "undo reported a change on a volume the engine refuses to change")
+        }
+        #expect(text(file) == "tagged before the rule", "the file itself must be untouched")
+        #expect(Set(preview.blocked.keys) == Set(undone.skipped.map(\.id)), "the preview and the undo disagree about which steps cannot be undone")
+    }
+
     /// The promise is that a change can be undone. A move OFF such a volume is undone by copying back ONTO
     /// it. Through the real planner, applier and undoer: move a file off, look at the undo preview, undo.
     /// A probe: it prints what happens and requires only that the file is whole at exactly one place and

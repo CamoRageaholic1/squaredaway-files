@@ -291,6 +291,68 @@ struct MoverAuthorityTests {
         #expect(thrown != nil, "the move must be refused, not reported as done")
     }
 
+    // MARK: AC9 remainder (Astra, 2026-11-28 18:56): a look-alike link with an attribute of its own
+
+    /// A link's copy is called "proved equal" to the original. Astra read that the proof asks only that
+    /// every attribute of the ORIGINAL is on the candidate, not that the candidate has none of its own. So
+    /// here another link takes the copy's name between the copy and its identification: same text, every
+    /// attribute the original has, plus one the original does not have. Through the real planner, applier
+    /// and undoer: it must not be taken for this run's copy, so it is never given the destination name and
+    /// never sent to the Trash by the undo, and the user's link is still there at the end.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aLookAlikeLinkWithAnAttributeOfItsOwnIsNotTakenForTheCopy() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let (image, destinationRoot) = try secondVolume(); defer { image.detach() }
+        let linkText = "no-such-target-in-this-fixture", shared = "com.squaredaway.test.original", extra = "com.squaredaway.test.someone-else"
+        let source = f.root.appendingPathComponent("ac9x-\(UUID().uuidString)")
+        try #require(symlink(linkText, source.path) == 0)
+        try #require("original".withCString { setxattr(source.path, shared, $0, 8, 0, XATTR_NOFOLLOW) } == 0, "precondition: the original link carries an attribute")
+        let destination = destinationRoot.appendingPathComponent(source.lastPathComponent)
+        let held = image.mount.appendingPathComponent("held-\(UUID().uuidString)")
+        let name = destination.lastPathComponent
+        func inode(_ path: String) -> UInt64? { var st = stat(); return lstat(path, &st) == 0 ? st.st_ino : nil }
+        func hasExtra(_ path: String) -> Bool { getxattr(path, extra, nil, 0, 0, XATTR_NOFOLLOW) > 0 }
+        let plantedAt = Mutex<String?>(nil), plantedInode = Mutex<UInt64>(0), once = NSLock()
+        UserFiles.betweenLinkCopyAndIdentity = {
+            once.lock(); defer { once.unlock() }
+            guard plantedAt.get() == nil,
+                  let box = (try? FileManager.default.contentsOfDirectory(atPath: destinationRoot.path))?.first(where: { $0.hasPrefix(".squaredaway-partial-") }) else { return }
+            let copy = destinationRoot.path + "/" + box + "/" + name
+            guard rename(copy, held.path) == 0, symlink(linkText, copy) == 0 else { return }   // park the engine's copy; a look-alike takes its name
+            _ = "original".withCString { setxattr(copy, shared, $0, 8, 0, XATTR_NOFOLLOW) }
+            _ = "theirs".withCString { setxattr(copy, extra, $0, 6, 0, XATTR_NOFOLLOW) }
+            var st = stat()
+            if lstat(copy, &st) == 0 { plantedInode.set(st.st_ino); plantedAt.set(copy) }
+        }
+        defer { UserFiles.betweenLinkCopyAndIdentity = nil }
+        let root = f.root
+        let grants: @Sendable () async -> [URL] = { [root, destinationRoot] }
+        let log = OperationLog(supportDirectory: f.support)
+        let registry = PlanRegistry()
+        let plan = try await RulePlanner(grantedRoots: grants, registry: registry).plan(manual: [.move(from: source, to: destination)], roots: [root, destinationRoot])
+        let run = try await PlanApplier(log: log, registry: registry, grantedRoots: grants).apply(plan, progress: { _ in })
+        UserFiles.betweenLinkCopyAndIdentity = nil
+        let planted = try #require(plantedAt.get(), "precondition: the seam put the look-alike at the copy's name")
+        let lookAlike = plantedInode.get()
+        try #require(hasExtra(planted) || hasExtra(destination.path), "precondition: the look-alike carries its own attribute")
+        let published = inode(destination.path) == lookAlike
+        let undoer = OperationUndoer(log: log, grantedRoots: grants)
+        let stored = try #require(try await undoer.recentRuns(limit: 5).first { $0.id == run.id })
+        let applied = stored.entries.first
+        let undone = try await undoer.undo(stored)
+        let stillSomewhere = inode(planted) == lookAlike || inode(destination.path) == lookAlike
+        let originalText = try? f.fm.destinationOfSymbolicLink(atPath: source.path)
+        print("AUTHORITY-NOTE AC9 extra attribute: step after apply: \(String(describing: applied?.outcome)) \(applied?.message ?? ""); the look-alike got the destination name: \(published); undo restored \(undone.restored), skipped \(undone.skipped.map { $0.message ?? "" }); the look-alike is still where it was put or at the destination: \(stillSomewhere); the user's link at its place points to: \(originalText ?? "NOTHING")")
+        withKnownIssue("AC9 remainder: a look-alike link with an attribute of its own is taken for the copy, published, and trashed by the undo") {
+            #expect(!published, "a link the engine did not copy got the destination name as this run's copy")
+            #expect(stillSomewhere, "the look-alike link was sent to the Trash by the undo")
+        }
+        // Nothing of the user's is lost either way: the link is at its place, or still where the move put it.
+        let atDestinationText = try? f.fm.destinationOfSymbolicLink(atPath: destination.path)
+        #expect(originalText == linkText || atDestinationText == linkText, "the user's link is at neither place")
+    }
+
     /// F2, second place (fable-review 10:13): after the verified copy has been given its name, the copy
     /// folder is discarded. If someone put another file into that folder meanwhile, the folder is not the
     /// engine's empty leftover any more: it must stay, with that file, and the move itself still succeeds.
