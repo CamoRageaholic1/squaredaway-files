@@ -232,6 +232,12 @@ unproved. The lines below are what closed it at `2b5b775`. Checks named without 
   lead's word without walking the callers. The requirement stands and is sharpened: the question belongs at the
   mutation boundary itself (each choke point action and the tag write), where no caller can leave it out.
   **Check, as a known issue until fixed:** `recoveryChangesNothingOnAVolumeItCannotCheck`.
+  **MET since `85fd7ee`** (20:10): both proofs of the choke point (`prove`, `proveTarget`), the copy's folder check
+  and `TagStore.openItem` ask the volume themselves, after the last suspension point, on a held folder; undo's
+  preview asks too. **Check:** `everyChangeAsksTheVolumeAtTheChangeItself` (starts from the list of changes: each
+  choke point action and both tag writes must reach the question, and a function the list does not know fails);
+  `recoveryChangesNothingOnAVolumeItCannotCheck` (passes: the folder stays and the step names it); safety suite
+  `RefusalHonestyTests`, `ForeignVolumeTests` (the stored tag step).
 - **SR-I11 An identity that is written down must survive the disk being unplugged** (added 18:56, from AS-051,
   AS-052 / SEC-057 and the second vendor's read). A volume NUMBER is handed out per mount and reused; inodes
   repeat on disks prepared alike. Every journaled identity (original, result, copy, temporary folder, created
@@ -239,6 +245,16 @@ unproved. The lines below are what closed it at `2b5b775`. Checks named without 
   recovery MUST require it, or refuse and say where the item may be. **NOT MET at `2b5b775`.**
   **Check, as a known issue until fixed:** `undoAfterAnotherDiskCameUpInTheSamePlaceLeavesItsFileAlone` (run
   alone; it counts only when its note says the numbers collided); safety suite `RemountedVolumeTests`, `SwappedDiskTests`.
+  **MET since `85fd7ee`** (20:10): `FileIdentity` and `FileSnapshot` carry the volume's UUID, read in one observation
+  with the inode through a held folder and never by opening the item; `isSameItem` is the one place that decides,
+  and an identity without a UUID matches nothing; the journal has `original_volume`, `temp_volume`, `copy_volume`
+  and `created_folders.volume`, and a record without them proves nothing and says so; a volume that reports no UUID
+  is refused; undo puts an item back only onto the disk it came from, and a copy counts as gone only on its own disk.
+  **Check:** the tests above without wrappers, plus `volumeNumbersAndInodesAreComparedOnlyWhereReviewed` (every direct
+  comparison of a volume number or inode left in the engine is a listed line with its reason: twelve, none of which
+  decides whether an item is the recorded one). Named limits, not met by anything: a block-level clone of a disk
+  shares its UUID and inodes; a journal forger who knows the disk writes the true UUID as easily as the true numbers
+  (SR-I5 is what holds there, and the forged-journal tests now write it).
 - **SR-I9 A preview opens no item.** The volume question goes through the folder an item is in, never the item, and
   the helper opens only folders and otherwise asks by path without following. Extends SR-A1 and SR-C7.
   **Check:** `theVolumeIsAskedWhereReviewedAndTheAnswerFailsClosed` (source), safety suite

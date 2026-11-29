@@ -11,7 +11,21 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, to anyone but the owner, and for him on the internal disk only.** **19:00: the
+**Would I ship today? Not yet, to anyone but the owner.** **20:10: on Opus's `85fd7ee` (the owner's four: AS-051,
+AS-052 which is my SEC-057, AS-053, AS-054 which covers my SEC-058) my suite passes in all three builds: 161
+tests, plain, ThreadSanitizer, AddressSanitizer, no reports. Both findings of mine are fixed and retested (see
+the table); no finding of mine is open. An item is now known by its volume's UUID and its inode, never by the
+mount number, and the volume is asked at the change itself. So the limit of 18:45 on external disks is lifted
+as far as my tests reach: a disk taken away and brought back, and another disk put in its place, both behave.
+What keeps "not yet" for anyone else: no full check has run on `85fd7ee` (the eighth is next); the second vendor
+has agreed the plan but has not read the commit (out until 23:53), and has found something on every read today;
+SEC-042 and SEC-043 still await the owner's written acceptance; not shown by any check: a real USB stick, a real
+iCloud placeholder, power loss, the rendered windows, the real privacy prompts. Named limits of the fix: an
+exact clone of a disk cannot be told from the disk; exFAT, FAT and network disks, and any volume that reports
+no UUID, are refused whole. One thing I am watching, seen by the engine lead once and not by me (0 of 16 kills
+in my four runs): a killed folder copy that left its copy folder behind in a loaded run.** What follows is the
+text of 19:00 and earlier, kept as the record of the tagged `2b5b775`.
+**19:00: the
 second vendor has read `fa75120` to `2b5b775` (18:56): CLASS NOT CLOSED at the tagged commit. Closed by that
 read: AC8 as narrowed, the blocking open, X1, X2, X5. Open: the two mount-identity findings (AS-051; AS-052,
 which is my SEC-057); a link copy that carries an EXTRA user attribute is still taken as equal (the rest of
@@ -159,8 +173,8 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
-| SEC-058 | The rule "every step on a volume that cannot be checked is refused" (X4) is not kept outside the gate and the mover. FOUND BY THE SECOND VENDOR in the source (18:56), not by me: recovery's removal of a leftover copy folder, undo of a tag, and undo's removal of a copy and of a folder it created never ask the volume. Reproduced by my test for the recovery path only, on a test-owned exFAT image: a move onto it is refused ("nothing was changed on it"), and one read of the journal then sends an empty, engine-named copy folder on it to that volume's Trash | Low (for the path proved: an empty folder of the engine's own; the tag path is unproved and would touch a user's item) | opus | **OPEN** at `2b5b775`; guard `recoveryChangesNothingOnAVolumeItCannotCheck` (known issue). Fix must put the question at the mutation boundary (each choke point action, the tag write), see SR-I8 |
-| SEC-057 | Undo takes a file on ANOTHER disk for this run's copy: the journal knows the copy of a cross-volume move by volume number and inode, and a different disk that comes up in the same place can carry both numbers on a file of its own. With that disk's folder added again, undo sends its file to its Trash, restores the original and reports a clean undo | Medium | opus | **OPEN**, found 18:40 on the tagged engine `2b5b775`; proof `undoAfterAnotherDiskCameUpInTheSamePlaceLeavesItsFileAlone` (known issue). Same root as the audit's AS-051, opposite direction |
+| SEC-058 | The rule "every step on a volume that cannot be checked is refused" (X4) is not kept outside the gate and the mover. FOUND BY THE SECOND VENDOR in the source (18:56), not by me: recovery's removal of a leftover copy folder, undo of a tag, and undo's removal of a copy and of a folder it created never ask the volume. Reproduced by my test for the recovery path only, on a test-owned exFAT image: a move onto it is refused ("nothing was changed on it"), and one read of the journal then sends an empty, engine-named copy folder on it to that volume's Trash | Low (for the path proved: an empty folder of the engine's own; the tag path was proved by the data-integrity lead: undo removed a tag there) | opus | **FIXED `85fd7ee`** (the audit's AS-054), retested 20:07: the volume is asked inside the choke point and the tag store; `recoveryChangesNothingOnAVolumeItCannotCheck` passes without its wrapper (the folder stays and the step names it); held from the list of changes by `everyChangeAsksTheVolumeAtTheChangeItself`. Was open at the tagged `2b5b775` |
+| SEC-057 | Undo takes a file on ANOTHER disk for this run's copy: the journal knows the copy of a cross-volume move by volume number and inode, and a different disk that comes up in the same place can carry both numbers on a file of its own. With that disk's folder added again, undo sends its file to its Trash, restores the original and reports a clean undo | Medium | opus | **FIXED `85fd7ee`** (the audit's AS-052), retested 20:07: an item is known by its volume's UUID and its inode. `undoAfterAnotherDiskCameUpInTheSamePlaceLeavesItsFileAlone` passes without its wrapper in four runs (plain twice, ThreadSanitizer, AddressSanitizer), volume number and inode colliding in each: undo is refused, the other disk's file stays, and with the first disk back the undo completes. Was open at the tagged `2b5b775` (found 18:40) |
 | SEC-056 | `UserFiles.makeFolder` creates a folder with `mkdirat` and then opens it by name: a directory put at that name between the two calls is adopted as the folder the engine made (the folder sibling of the second vendor's AC7). For the top of a folder copy the adopted directory is journaled as the copy target, and a failed copy then sends it, with whatever it holds, to the Trash | Low | opus | the second reader's AC8 (same finding, posted first). **Narrowed, not closed**, in fa75120: the opened handle must be an empty, new folder of this user's, which bounds the harm but does not prove the folder is the one that was made; the second vendor keeps it **open** (a fresh empty folder swapped in and then filled is still trashed by cleanup), and the mode and birth-time tests are too strict for FAT and exFAT disks. A plan is being agreed (15:30). **18:45:** done in `53d615f` and `87e69ab`: the claim is narrowed to "proved empty", and what a copy folder holds is accounted for on the child's own descriptor before it goes to the Trash; the first reader reads AC8 as closed as narrowed at `2b5b775`; the second vendor has not read those commits yet. Held here as closed as narrowed, pending that read |
 | SEC-055 | The recovery report and Check Again take a journal-named place without asking whether it is inside the added folders: for an uncertain step whose item sits outside (forged journal, or a folder since removed from the app) the sheet offers "Check again, then Undo can put it back" and Check Again records the step as done there. Undo then refuses, so nothing on disk changes | Info | opus | **fixed** 8017bf8 + 0d432c9, retested 13:00 (a place outside: not found, not offered, "not inside the folders you added", nothing recorded; the folder the item came from no longer added, the end the second reader found: not offered, the sheet names that folder and says it must be added again; once it is added again the step is offered and undo puts the item back) |
 | SEC-054 | A cross-volume move of a FOLDER killed during the copy leaves its hidden copy folder (up to the full size of the folder) in the destination for good: recovery cannot prove what is inside is its own, leaves it, and no later launch looks again. The original is intact and the step names the place | Low | opus | **fixed** 6b0791a, retested 11:40 (found 11:05 at `5f75484`: 5 of 8 kills left 44 to 96 MB; on `6b0791a` 0 of 12 kills leave anything hidden, and in 7 of 8 the copy folder is in the destination volume's Trash with its copy; a failed copy leaves nothing either) |
@@ -201,7 +215,13 @@ owner's trial would be well spent.
 
 ## Open findings
 
-### SEC-057 Undo takes a file on another disk for its copy when volume number and inode collide — Medium (OPEN, found 18:40 on the tagged engine 2b5b775)
+### SEC-057 Undo takes a file on another disk for its copy when volume number and inode collide — Medium (FIXED 85fd7ee, retested; found 18:40 on the tagged engine 2b5b775)
+**Retest, 20:07, `85fd7ee`.** The same test without its wrapper, the numbers colliding (16777245 and 18 on both
+disks) in all four runs: with the other disk in place and its folder added again, undo promises 0 steps and
+restores 0, the step does not read undone, and the other disk's file is where it was. Then the first disk is
+brought back: undo restores 1, the copy leaves the disk, the original is back at its place. What follows is the
+finding as written at 18:45.
+
 **What.** Since `bc8fc33` the journal knows the copy of a cross-volume move by volume number and inode. Both mean
 something only while the disk stays mounted. A probe outside the app (18:36, two test-owned images prepared by the
 same steps, mounted one after the other): both came up as volume 16777241, and the same three items had inodes
@@ -985,6 +1005,36 @@ All retests ran inside the write jail against committed code (commit in the Stat
   issue (13:00). The data-integrity lead's fifth full run of the gate was green on that engine at 13:30, the
   security suite inside it 146 of 146. Sanitizers were last run on `8017bf8` (clean, 146 tests each); `0d432c9`
   differs from it in one reporting file.
+- **`85fd7ee` (20:10; AS-051 and AS-052 identity by volume UUID and inode, AS-053 link attributes both ways,
+  AS-054 the volume asked inside the choke point).** Whole suite on that engine, jailed: plain 161 tests in 31
+  suites, pass, no known issue (tests then committed unchanged as `b11c711`; a first run, before the fences were
+  re-pinned, failed only on five fences that named moved lines, with every behaviour test passing);
+  ThreadSanitizer 161, pass, no reports; AddressSanitizer 161, pass, no reports (both with engine, tests and
+  scanned sources from `b11c711`, builds checked to be instrumented). What changed in the suite:
+  - Forged journal rows now carry the volume's UUID. A forger who knows the disk writes it as easily as the
+    numbers, and without it a forged row is refused for naming no volume and never reaches the proof it is aimed
+    at. It is written in one place (`SQLiteProbe.exec`: after any statement that writes an identity, the UUID of
+    the mounted volume each number belongs to). With it, every "must stay" forgery still stays and every control
+    still goes, for started and failed steps; the forger's reach (SR-I5) is unchanged.
+  - SEC-057 and SEC-058 retested without wrappers, see the table. The swapped-disk test now also brings the
+    first disk back and requires a true undo; the numbers collided in all four runs.
+  - `everyChangeAsksTheVolumeAtTheChangeItself` (new): from the list of changes, not of checks: the six actions
+    of the choke point each reach `prove` or `proveTarget` for every place they change, both proofs and the
+    copy's folder check ask the volume, both tag writes go through `openItem` which asks it, the engine never
+    calls the tag functions that take an identity at that moment, and a function the list does not know fails.
+  - `volumeNumbersAndInodesAreComparedOnlyWhereReviewed` (new): at `2b5b775` the engine compared a volume number
+    or an inode directly on about thirty lines; at `85fd7ee` twelve are left, each listed with its reason (the one
+    place that decides, after both UUIDs; "is this item on its folder's mount"; the same descriptor twice; which
+    way to move between two open places; where a mount begins). The four kinds of line the faults went through
+    are fed to the fence inside the test and each is seen. A new direct comparison fails the suite.
+  - Older fences re-pinned to the commit; the journal upgrade test also removes the volume columns (schemas 1
+    to 4 upgrade, each column once, no copy proved).
+  - Killed folder copies: 0 of 16 left a copy folder in these four runs. The engine lead saw 2 of 6 once in a
+    loaded whole run and suspects the window between making the copy folder and journaling it; not reproduced
+    by me, not explained, kept in view.
+  Not covered by me: AS-053 (it needs the link seam; the engine lead's and the data-integrity lead's tests);
+  undo of a tag on a refused volume (hers); a real stick; a clone of a disk; the scan's cost with one more
+  system call per folder (the soak has to be measured again, which the full check does).
 - **`87e69ab` and `2b5b775` (17:25; X1 the kind of the original journaled and the cleanup proof decided on the
   child's own descriptor, X2 link targets as bytes, X4 volumes refused by capability, X5 the volume asked through
   the item's folder).** Whole suite on the engine of `2b5b775`, jailed: plain 157 tests in 31 suites, pass, no
