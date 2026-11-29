@@ -26,8 +26,17 @@ suites pass, no reports, no known issue. The instant itself was not hit by any r
 cause not proven. In these three runs the two test disks got the same volume number once (the AddressSanitizer
 run), so the collision evidence for SEC-057 is still the four runs of 20:10 plus that one. This is not a full
 check: the ninth has not been run, the tag `release-gate-green-3` is on `d530e45`, whose tests are the older ones.
-Still waiting, unchanged: the second vendor's read of `85fd7ee`; the owner's written acceptance of SEC-042,
-SEC-043 and now of this limit (`docs/OWNER_DECISIONS.md`).** **20:50: the eighth full check is green on `d530e45`
+THE SECOND VENDOR'S READ OF `85fd7ee` ARRIVED AT 23:59, and again it found something: the wrong-disk class is
+closed by that read (no remaining path that changes a file on the wrong disk), but ONE item is open, C1, Low, a
+source finding confirmed by the first reader at 00:02 and not yet shown by a test: a copy that is still on its
+disk but cannot be READ (for example its folder lost search permission) is taken to be gone, so undo, and the
+next launch after an interrupted undo, can record a step as undone while the copy is still there, unnamed.
+Nothing is moved or lost by it; the history says something that is not true. The chief ruled at 00:01 that it is
+fixed for version 1 (plan agreed 00:07, the engine lead is coding; then guards, my retest, both readers, a ninth
+full check and a new tag). It is not mine and I have not reproduced it; the data-integrity lead writes the guard.
+So `85fd7ee` is NOT the final engine, and "no finding open" is true of my file only. Waiting on the owner,
+unchanged: written acceptance of SEC-042, SEC-043 and now of the leftover limit (`docs/OWNER_DECISIONS.md`).**
+**20:50: the eighth full check is green on `d530e45`
 (engine `85fd7ee`; reported by the data-integrity lead at 20:45), with my suite as it stands in it, 161 tests, no
 known issue in any suite. No finding of mine is open. For the owner's own trial: yes, with a backup of the
 folders he adds, on the internal disk and, as far as my tests reach, on an external disk formatted APFS or Mac
