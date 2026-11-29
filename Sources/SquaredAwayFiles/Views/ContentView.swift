@@ -259,6 +259,32 @@ struct NoRulesHint: View {
     }
 }
 
+/// U2: shown after rules are saved, in the place of the "No rules yet" bar: the next step, with its button.
+struct RulesSavedBar: View {
+    let model: AppModel
+    let message: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.circle").foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(message).font(.callout)
+            Spacer()
+            Button("Preview") { model.previewActiveRuleSet() }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.previewDisabledReason != nil)
+                .help(model.previewDisabledReason ?? "Show every change before anything moves. Nothing changes until you click Apply.")
+            Button { model.savedRuleSetPrompt = nil } label: { Image(systemName: "xmark") }
+                .buttonStyle(.borderless)
+                .help("Hide this message")
+                .accessibilityLabel("Hide this message")
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(Color.accentColor.opacity(0.10))
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .contain)
+    }
+}
+
 struct TreePane: View {
     @Bindable var model: AppModel
 
@@ -280,6 +306,7 @@ struct TreePane: View {
                 header
                 Divider()
                 if model.ruleSets.isEmpty { NoRulesHint(model: model) }
+                else if let prompt = model.savedRuleSetPrompt { RulesSavedBar(model: model, message: prompt) }
                 TreeView(controller: model.tree)
             }
         }

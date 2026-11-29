@@ -148,6 +148,19 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         await service.drain()
     }
 
+    /// U2: after the first save the window says what to do next; previewing clears it.
+    @Test func savingRulesSaysWhatComesNext() async throws {
+        let (model, service) = fixture()
+        let set = RuleSet(name: "Downloads", rules: [])
+        model.saveRuleSet(set)
+        try await waitFor { model.savedRuleSetPrompt != nil }
+        #expect(model.savedRuleSetPrompt == "Rules saved. Preview what they would do to this folder.")
+        #expect(model.activeRuleSetID == set.id)
+        model.previewActiveRuleSet()
+        #expect(model.savedRuleSetPrompt == nil)
+        await service.drain()
+    }
+
     /// AS-021: a run cut short by Quit, a crash or power loss can only be reported if launch asks the
     /// journal about the last run (which is also what makes the engine settle interrupted work).
     @Test func launchReadsTheLastRun() async throws {

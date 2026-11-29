@@ -156,6 +156,8 @@ final class AppModel {
     var previewOnScreen = false
     var undoSession: UndoSession?
     var editingRuleSet: RuleSet?
+    /// U2: set when rules were just saved, so the window can say what to do next. Cleared by a preview or a dismissal.
+    var savedRuleSetPrompt: String?
     var pendingRuleSetDeletion: RuleSet?
     var alert: AlertInfo?
     var sort: TreeSort = .name { didSet { tree.setSort(sort, ascending: sortAscending) } }
@@ -558,6 +560,7 @@ final class AppModel {
                 if let i = ruleSets.firstIndex(where: { $0.id == set.id }) { ruleSets[i] = set } else { ruleSets.append(set) }
                 activeRuleSetID = set.id
                 editingRuleSet = nil
+                savedRuleSetPrompt = "Rules saved. Preview what they would do to this folder."
             } catch {
                 alert = Self.failure("Could not save rules", error, next: "Your edits are still in the editor. Fix the problem and press Save again.")
             }
@@ -609,6 +612,7 @@ final class AppModel {
 
     func previewActiveRuleSet() {
         guard !isBusy else { return }
+        savedRuleSetPrompt = nil
         guard let set = activeRuleSet else { alert = AlertInfo(title: "No rule set", message: "Create a rule set first."); return }
         guard let root = selectedRoot else { alert = AlertInfo(title: "No folder", message: "Add or select a folder first."); return }
         guard let generation = beginRequest(.planning) else { return }
