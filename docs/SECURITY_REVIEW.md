@@ -11,7 +11,19 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, to anyone but the owner.** **20:10: on Opus's `85fd7ee` (the owner's four: AS-051,
+**Would I ship today? Not yet, to anyone but the owner.** **20:50: the eighth full check is green on `d530e45`
+(engine `85fd7ee`; reported by the data-integrity lead at 20:45), with my suite as it stands in it, 161 tests, no
+known issue in any suite. No finding of mine is open. For the owner's own trial: yes, with a backup of the
+folders he adds, on the internal disk and, as far as my tests reach, on an external disk formatted APFS or Mac
+OS Extended (taken away and brought back, or another disk in its place, both behave; exFAT, FAT and network
+disks are refused whole). For anyone else, not yet: the second vendor has not read `85fd7ee` (after 23:53) and
+has found something on every read today; the first reader's read of `85fd7ee` is not on the board yet;
+SEC-042 and SEC-043 await the owner's written acceptance; and no check shows a real stick, a real iCloud
+placeholder, power loss, the rendered windows or the real privacy prompts. Two things from that check to keep
+in view, neither a finding: the soak ran about 12 percent longer than on the tagged engine (one run each; the
+first cycle much slower, cause unknown; the gate has no speed limit), and the leftover copy folder the engine
+lead saw once has still not shown in any run of mine. The gate's own last line stands: not permission to
+distribute.** **20:10: on Opus's `85fd7ee` (the owner's four: AS-051,
 AS-052 which is my SEC-057, AS-053, AS-054 which covers my SEC-058) my suite passes in all three builds: 161
 tests, plain, ThreadSanitizer, AddressSanitizer, no reports. Both findings of mine are fixed and retested (see
 the table); no finding of mine is open. An item is now known by its volume's UUID and its inode, never by the
