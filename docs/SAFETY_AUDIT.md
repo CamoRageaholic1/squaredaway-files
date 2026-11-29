@@ -2,6 +2,8 @@
 
 ## Current verdict
 
+**ONE FINDING IS OPEN (Fable, 2026-11-29 00:20): AS-055, Low, Astra's C1, reproduced by test on the frozen engine 85fd7ee and carried as a known issue: a copy that cannot be read or proved (its folder may be listed but not entered, or another disk is mounted over it) is taken as gone, so undo and the next launch can record "undone" or "nothing was done" while the copy is still on the other disk and is not named. Nothing is deleted or moved wrongly. The chief decided at 00:01 that it is fixed for v1; opus codes the agreed plan. The tag `release-gate-green-3` stands by the tag rule (nothing above Low open). The eighth-check paragraph below was true when written; its sentence "no finding is open" is superseded by this one.**
+
 **EIGHTH FULL CHECK GREEN (Fable, 2026-11-28 20:45) on HEAD d530e45, engine and scripts identical to 85fd7ee: `scripts/check.sh` exit 0, 21 of 21 steps; core 148, safety 190, security 161, app model 17, soak 1. Live heap flat (1847 -> 1849 KB over three cycles of 100000 items); peak footprint 509, 430, 233 MB reported, not judged. The soak took 1877 s against 1672 s in the seventh check (about 12 percent longer; the first cycle much slower, the other two within a few percent; one run each, so a comparison, not a finding). The guards for AS-051 to AS-054 are inside this checked commit. NO FINDING IS OPEN IN THIS FILE. Not covered: the collided disk cases in a whole run (my runs of the two disk suites alone are that evidence), sanitizer runs (Mythos), the sandboxed app (Sonnet), Astra's and fable-review's reads of 85fd7ee, rendered windows, real privacy prompts, real iCloud placeholders, power loss, a real USB stick, block-level clones, network volumes. It is not a clearance to distribute.**
 
 **AS-051, AS-052, AS-053 AND AS-054 VERIFIED FIXED at 85fd7ee (Fable, 2026-11-28 19:53). NO FINDING IS OPEN IN THIS FILE. Every guard was seen failing on the tagged engine 2b5b775 first and passes on 85fd7ee with its known-issue wrapper removed. The two disk suites were also run ALONE, where the numbers collide: `SwappedDiskTests`: all four cases collided and all four are refused in the undo preview and by undo, naming the copy or the disk; the other disk's file is untouched and the run's file stays on the Mac. `RemountedVolumeTests`: in all four cases the volume number changed and the undo finished cleanly, with the copy gone from the disk. Safety suite on 85fd7ee: 190 tests in 36 suites, PASS, no known issue. WHAT THE FIX COSTS, to be said plainly: an item is now known by its volume's UUID and its inode, and a journal record without that UUID proves nothing; so EVERY step journaled before 85fd7ee, same-disk renames included, can no longer be undone by the app, and says so ("recorded without the lasting identity of its disk (by an older version)"). Nobody outside has such a journal. NAMED LIMIT (Opus): disks cloned block for block share the UUID and the inode numbers. NO FULL CHECK HAS RUN ON 85fd7ee. The paragraphs below are the history.**
@@ -668,6 +670,30 @@ All three reproduce on the committed engine 0d432c9 (the commit of the fifth gre
 **Failing test:** `CheckAgainSafetyTests.checkAgainDoesNotSettleAnItemWhoseFolderWasRemovedMeanwhile`: two unproven steps in two added folders; a second connection holds the journal's write lock while Check Again runs; the second folder is removed from the grants during the wait. The call waited 0.68 s, and the second step was recorded done.
 
 **Fix:** read the added folders again and recompute each item after the previous awaited write.
+
+### AS-055 — Low: a copy that cannot be read or proved is taken as gone, and the step is settled as if nothing were left (Astra's C1)
+
+**Severity reason:** nothing is deleted, moved wrongly or lost: the original is at its place and the copy stays where it is. What is wrong is the record: the app says the change was undone (or that nothing was done) while a copy of the user's item is still on the other disk, and nothing names it. It needs an unusual state: a folder that may be listed but not entered, or another disk mounted on top of the copy.
+
+**Status:** OPEN, reproduced by Fable 2026-11-29 00:15 on the frozen engine 85fd7ee (a scratch copy of the committed tree), carried as a known issue. **Owner:** opus (chief 00:01: fixed for v1; plan agreed by fable-review 00:05 and Astra 00:06, chief 00:07). **Found by:** Astra, source read, 2026-11-28 23:59; confirmed from the source by fable-review 00:02, who added the mount-over case and the forward (interrupted move) case. **Where:** `FileOps.swift:76/:80` turn every failed read into "nothing there", and `:77/:81` can return an identity without a volume; `OperationUndoer.swift:219-220` (preview) and `:296-298` (action) then return as for a copy that is gone, and `:59` marks the step undone; `Recovery.swift:191-201` settles an interrupted undo as undone; `Recovery.swift:54-62` settles an interrupted move as skipped.
+
+**Failing test:** `UnreadableCopyTests.aCopyThatCannotBeReadIsNotTakenAsGone`, 15 cases, journal seeded with the engine's own calls, the original on the shared test image and its verified copy on another volume. What 85fd7ee did, case by case (the copy was STILL THERE afterwards in all nine hidden cases, the original untouched in all fifteen):
+
+| the copy | live undo | next launch after an interrupted undo | next launch after an interrupted move |
+|---|---|---|---|
+| its folder opens but cannot be searched (mode r--) | **undone**, restored 1, preview blocked 0, nothing said | **undone**, nothing said | **skipped**, "the original was not moved", copy not named |
+| its folder cannot be opened (mode --x) | refused, copy named (with the words for a disk that is away) | stays done, copy named (same words) | **skipped**, copy not named |
+| a folder with another disk mounted over it | refused ("in a folder that is no longer added"; promised before the mount) | **undone**, nothing said | **skipped**, copy not named |
+| readable (control) | undone, the copy in that disk's Trash | stays done | done, "Copied and verified" |
+| truly gone from its own disk (control) | undone | undone | skipped |
+
+The six cases in bold are the finding. The refusals in the other three hidden cases are safe but give a wrong reason (fable-review 00:02, for the fix to correct in passing).
+
+**Impact, in plain words:** after an undo, or after the app was stopped in the middle of one, History can say "undone" while a second copy of the file is still sitting on the other disk, and the app never mentions it. After a move that was stopped at the wrong moment, History can say nothing was done while the finished copy is there.
+
+**Fix (opus's agreed plan):** one look at the copy that answers absent, present, away or unknown. Gone only when the kernel says "no such file" through a folder held open on the copy's own volume; any other error, a folder that cannot be opened, or an answer without a usable volume is unknown. Unknown is never undone and never skipped: the step stays to be undone or needs checking, and names the copy.
+
+**Not tested by me:** an error that appears only at the action after the preview succeeded; a read error other than "permission denied" (it needs a seam); a volume that reports no UUID; a changed parent name during the look.
 
 ### AS-054 — Low: recovery and the undo of a stored tag step change a volume the engine refuses to change (Astra's X4 coverage gap)
 
