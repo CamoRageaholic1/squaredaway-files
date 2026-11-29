@@ -93,9 +93,10 @@ struct SquaredAwayCommands: Commands {
                 .disabled(model.isBusy)
         }
         CommandMenu("Organize") {
+            // U10: off for the same reasons as the toolbar's Preview button (AppModel.previewDisabledReason).
             Button("Preview Rules") { model.previewActiveRuleSet() }
                 .keyboardShortcut("r")
-                .disabled(model.isBusy)
+                .disabled(model.previewDisabledReason != nil)
             Button("Edit Rules\u{2026}") { model.editActiveRuleSet() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(model.isBusy)

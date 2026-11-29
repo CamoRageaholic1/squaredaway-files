@@ -622,8 +622,9 @@ final class AppModel {
     func previewActiveRuleSet() {
         guard !isBusy else { return }
         savedRuleSetPrompt = nil
-        guard let set = activeRuleSet else { alert = AlertInfo(title: "No rule set", message: "Create a rule set first."); return }
-        guard let root = selectedRoot else { alert = AlertInfo(title: "No folder", message: "Add or select a folder first."); return }
+        // The toolbar and the menu are both off while previewDisabledReason is set; this is the last guard, in the same words.
+        guard let root = selectedRoot else { alert = AlertInfo(title: "No folder", message: previewDisabledReason ?? "Add a folder first"); return }
+        guard let set = activeRuleSet else { alert = AlertInfo(title: "No rule set", message: previewDisabledReason ?? "Make a rule set first, or import one"); return }
         guard let generation = beginRequest(.planning) else { return }
         Task {
             do {

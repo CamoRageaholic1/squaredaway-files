@@ -195,6 +195,16 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         #expect(Words.nothingToUndo.hasPrefix("Nothing to undo."))
     }
 
+    /// U10: the menu and the toolbar use one rule; a preview asked for anyway says the same reason.
+    @Test func previewRefusalUsesTheToolbarReason() async throws {
+        let (model, service) = fixture()
+        model.ruleSets = []; model.activeRuleSetID = nil
+        model.previewActiveRuleSet()
+        #expect(model.alert?.message == model.previewDisabledReason)
+        #expect(model.pending == nil)
+        await service.drain()
+    }
+
     /// AS-021: a run cut short by Quit, a crash or power loss can only be reported if launch asks the
     /// journal about the last run (which is also what makes the engine settle interrupted work).
     @Test func launchReadsTheLastRun() async throws {
