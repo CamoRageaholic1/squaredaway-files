@@ -135,13 +135,12 @@ struct UnreadableCopyTests {
         let namesTheCopy = said.contains { $0.contains(name) }
         if state.hidesTheCopy {
             #expect(copyNow == bytes, "nothing could have removed the copy; the fixture is wrong if it is gone")
-            // Seen on 85fd7ee (2026-11-29 00:15, a scratch copy of the committed tree), which cases fail:
+            // AS-055. Seen on 85fd7ee (2026-11-29 00:15, a scratch copy of the committed tree), six cases failed:
             //  r-- folder: all three moments (undone, undone, skipped; nothing said about the copy);
-            //  --x folder: only the interrupted move (skipped, copy not named); undo is refused, with the words for a disk that is away;
-            //  a disk over the copy: the interrupted undo (undone) and the interrupted move (skipped); live undo is refused.
-            let reproduces = state == .folderNotSearchable || moment == .nextLaunchAfterAnInterruptedMove
-                || (state == .anotherDiskMountedOverIt && moment == .nextLaunchAfterAnInterruptedUndo)
-            withKnownIssue("AS-055: a copy that cannot be read or proved is taken as gone (Astra C1); engine frozen at 85fd7ee until opus's agreed fix") {
+            //  --x folder: only the interrupted move (skipped, copy not named); undo was refused, with the words for a disk that is away;
+            //  a disk over the copy: the interrupted undo (undone) and the interrupted move (skipped); live undo was refused.
+            // Fixed by opus 95e9f3d (one look: absent, present, away or unknown); the known-issue wrapper is gone.
+            do {
                 #expect(entry.outcome != .undone, "the step is settled as undone although the copy is still on its disk")
                 #expect(!stored.isUndone, "the run is recorded as undone although the copy is still on its disk")
                 #expect(namesTheCopy, "the step must name the copy that is still there")
@@ -153,7 +152,17 @@ struct UnreadableCopyTests {
                     #expect(entry.outcome != .skipped, "the step is settled as 'nothing was done' although its verified copy is on the disk")
                 case .nextLaunchAfterAnInterruptedUndo: break
                 }
-            } when: { reproduces }
+            }
+            // Astra 00:06: once the copy can be read again, the same undo must finish (the copy is on a test image
+            // here, so its Trash is the image's own; not asked for the mount-over case, whose copy is on the Mac's disk).
+            if state != .anotherDiskMountedOverIt, moment != .nextLaunchAfterAnInterruptedMove, entry.outcome == .done {
+                let again = try await undoer.undo(try #require(try await undoer.recentRuns(limit: 5).first { $0.id == runID }))
+                let after = try #require(try await undoer.recentRuns(limit: 5).first { $0.id == runID })
+                print("UNREADABLE-NOTE \(state) \(moment): readable again, undo once more: restored \(again.restored), skipped \(again.skipped.map { $0.message ?? "" }); step \(String(describing: after.entries.first?.outcome)); the copy at its place: \(text(copy) == nil ? "NOT THERE" : "STILL THERE")")
+                #expect(again.restored == 1 && after.entries.first?.outcome == .undone, "readable again, the undo must finish")
+                #expect(text(copy) == nil, "readable again, the copy must leave its place (to that disk's Trash)")
+                #expect(text(source) == bytes, "the original must stay at its place")
+            }
         } else if state == .present {
             switch moment {
             case .liveUndo:
