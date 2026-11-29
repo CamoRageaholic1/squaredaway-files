@@ -550,7 +550,8 @@ struct SourceSurfaceTests {
             Reviewed("FileOps.swift", "do { trashed = try await UserFiles.trash(sourcePlace, expected: current, from: containment, grants: grants) }"),
             Reviewed("FileOps.swift", "let (made, identity) = try await UserFiles.makeFolder(name, in: folder, grants: grants)"),
             // Undo: the journaled copy (volume and inode, S3), and a folder the run created, only if empty.
-            Reviewed("OperationUndoer.swift", "try await UserFiles.trash(.init(in: folder, Paths.lastComponent(real)),"),
+            // (85fd7ee: `now` is the item at the copy's place read afresh and required to be the journaled result by volume UUID and inode.)
+            Reviewed("OperationUndoer.swift", "try await UserFiles.trash(.init(in: folder, Paths.lastComponent(real)), expected: now, grants: grantedRoots)"),
             Reviewed("OperationUndoer.swift", "if (try? await UserFiles.trash(place, expected: id, contents: .nothingBut([\".DS_Store\"]), grants: grantedRoots)) != nil {"),
             // Apply's Trash step: the gate-checked item of the preview.
             Reviewed("PlanApplier.swift", "let trashed = try await UserFiles.trash(.init(in: folder, source.diskName), expected: source.identity,"),
@@ -576,7 +577,7 @@ struct SourceSurfaceTests {
             Reviewed("FileOps.swift", "? .atMostCopyOf(name: dstName, identity: child, source: srcReal, original: current, sourceIn: containment)"),   // a folder or link copy
             Reviewed("FileOps.swift", ": .atMost(name: dstName, identity: child)"),                                                                      // a file the engine created
             Reviewed("Recovery.swift", "contents = .atMostCopyOf(name: copyName, identity: child, source: e.fromPath, original: original,"),
-            Reviewed("Recovery.swift", "contents = .atMost(name: copyName, identity: FileIdentity(device: copyDevice, inode: copyInode, isDirectory: false, isSymlink: false))"),
+            Reviewed("Recovery.swift", "contents = .atMost(name: copyName, identity: FileIdentity(device: copyDevice, inode: copyInode, isDirectory: false, isSymlink: false, volume: copyVolume))"),
             Reviewed("FileOps.swift", "guard provedCopy(c, of: s, depth: depth + 1) else { return false }"),                                             // the proof, one level down
         ]
         let compiled = try Self.regexes(patterns)
@@ -614,7 +615,7 @@ struct SourceSurfaceTests {
             ("UserFiles.swift", "case S_IFLNK: break"),
             ("UserFiles.swift", "guard let source, let original = openSource(source.path, expected: source.original, containment: source.in, gate: gate) else { return false }"),
             ("Recovery.swift", "if let original = e.original, e.originalKind != \"file\" {"),
-            ("OperationLog.swift", "originalKind: r[20].text.flatMap { [\"file\", \"folder\", \"link\"].contains($0) ? $0 : nil })"),
+            ("OperationLog.swift", "originalKind: r[20].text.flatMap { [\"file\", \"folder\", \"link\"].contains($0) ? $0 : nil },"),
             ("FileOps.swift", "let n = freadlink(fd, &buffer, buffer.count - 1)"),
         ]
         for (file, line) in pins {
@@ -648,6 +649,12 @@ struct SourceSurfaceTests {
             Reviewed("FileOps.swift", "if let refusal = srcFolder.map({ FileOps.uncheckableVolume(fd: $0.fd) }) ?? FileOps.uncheckableVolume(atPath: Paths.parent(srcReal)) {"),          // the mover, before anything is made
             Reviewed("FileOps.swift", "if let refusal = FileOps.uncheckableVolume(fd: nearest.fd) { throw FileOps.Failure(refusal) }"),
             Reviewed("FileOps.swift", "if let refusal = FileOps.uncheckableVolume(fd: dstFolder.fd) { throw FileOps.Failure(refusal) }"),
+            // 85fd7ee (AS-054): asked at the change itself, inside the choke point and the tag store, and in undo's preview.
+            Reviewed("UserFiles.swift", "if let refusal = (place.folder ?? place.witness).map({ FileOps.uncheckableVolume(fd: $0.fd) }) ?? FileOps.uncheckableVolume(atPath: Paths.parent(real)) {"),   // prove: the item taken
+            Reviewed("UserFiles.swift", "if let refusal = FileOps.uncheckableVolume(fd: folder.fd) { throw Refused(refusal) }", 2),                       // proveTarget, and the copy's folder
+            Reviewed("TagStore.swift", "if let refusal = FileOps.uncheckableVolume(fd: folder.fd) {"),                                                    // every tag write
+            Reviewed("OperationUndoer.swift", "if let refusal = FileOps.uncheckableVolume(atPath: Paths.parent(real)) { throw Skip(refusal) }"),          // undo of a tag, in the preview
+            Reviewed("OperationUndoer.swift", "if let refusal = FileOps.uncheckableVolume(atPath: Paths.parent(real)) {"),                                // undo's copy, in the preview
         ]
         let (outside, miscounted) = try Self.audit(patterns, reviewed: reviewed)
         print("volume checks asked where nobody reviewed them: \(outside.count)")
@@ -658,7 +665,7 @@ struct SourceSurfaceTests {
             "guard fstatfs(fd, &volume) == 0 else { return volumeRefusal(nil) }",
             "guard p != \"/\", !p.isEmpty else { return volumeRefusal(nil) }",
             "guard fstatfs(fd, &now) == 0 else { return volumeRefusal(nil) }",
-            "guard answered == 0, buffer[0] >= 36 else { return volumeRefusal(type) }",
+            "guard answered == 0, buffer[0] >= 56, buffer[2] & UInt32(ATTR_VOL_CAPABILITIES) != 0 else { return volumeRefusal(type) }",
             "let persistent = UInt32(VOL_CAP_FMT_PERSISTENTOBJECTIDS), exclusive = UInt32(VOL_CAP_INT_RENAME_EXCL)",
             "guard formatValid & persistent != 0, format & persistent != 0,",
             "interfacesValid & exclusive != 0, interfaces & exclusive != 0 else { return volumeRefusal(type) }",
@@ -693,6 +700,106 @@ struct SourceSurfaceTests {
         }
         print("volume checks asked through the item itself: \(throughTheItem.count)")
         #expect(throughTheItem.isEmpty, "the volume is asked through the item itself, which opens it (a placeholder, a special file):\n\(throughTheItem.joined(separator: "\n"))")
+    }
+
+    /// The code lines of each `static func` of one engine file, in order, the line of the declaration first.
+    private static func bodies(of file: String) -> [(name: String, lines: [String])] {
+        var result: [(name: String, lines: [String])] = []
+        guard let start = try? NSRegularExpression(pattern: "^(?:private |fileprivate )?static func (\\w+)\\(") else { return [] }
+        for line in code(of: file) {
+            let text = line as NSString
+            if let match = start.firstMatch(in: line, range: NSRange(location: 0, length: text.length)) {
+                result.append((text.substring(with: match.range(at: 1)), [line]))
+            } else if !result.isEmpty {
+                result[result.count - 1].lines.append(line)
+            }
+        }
+        return result
+    }
+
+    // AS-054 (the second vendor's X4 coverage gap, 18:56): the volume was asked at eight call sites and four kinds of
+    // change never passed any of them. My fence of 17:25 listed where the question WAS asked, which cannot show where
+    // it is missing. This one starts from the other end, the list of changes: every action of the choke point and
+    // both tag writes must reach the question in their own body or through the proof they call, the two proofs must
+    // ask it themselves, and a function this list does not know fails the test until someone has read it.
+    @Test func everyChangeAsksTheVolumeAtTheChangeItself() throws {
+        let asks = "uncheckableVolume("
+        let chokePoint = Self.bodies(of: "UserFiles.swift")
+        func bodies(_ name: String) -> [[String]] { chokePoint.filter { $0.name == name }.map(\.lines) }
+        for proof in ["prove", "proveTarget"] {
+            let found = bodies(proof)
+            #expect(found.count == 1 && found[0].contains { $0.contains(asks) }, "UserFiles.\(proof) does not ask the volume (found \(found.count) definition(s))")
+        }
+        let actions: [(String, [String])] = [
+            ("trash", ["try prove("]), ("rename", ["try prove(", "try proveTarget("]),
+            ("renameThroughTemporary", ["try prove(", "try proveTarget("]), ("copy", ["try prove(", asks]),
+            ("makeFile", ["try proveTarget("]), ("makeFolder", ["try proveTarget("]),
+        ]
+        for (action, needed) in actions {
+            let found = bodies(action)
+            #expect(found.count == 1, "UserFiles.\(action) has \(found.count) definitions; this fence reads exactly one")
+            for call in needed {
+                #expect(found.first?.contains { $0.contains(call) } == true, "UserFiles.\(action) changes a user item without `\(call)`: the volume is not asked for that place")
+            }
+        }
+        let read = Set(actions.map(\.0) + ["prove", "proveTarget", "accounted", "openSource"])
+        let unread = chokePoint.map(\.name).filter { !read.contains($0) }
+        #expect(unread.isEmpty, "a function in the choke point this fence has not read (is it a change? what does it ask?): \(unread)")
+
+        let tags = Self.bodies(of: "TagStore.swift")
+        let opener = tags.filter { $0.name == "openItem" }
+        #expect(opener.count == 1 && opener[0].lines.contains { $0.contains(asks) }, "TagStore.openItem does not ask the volume")
+        for write in ["add", "remove"] {
+            let proven = tags.filter { $0.name == write && $0.lines[0].contains("expected: FileIdentity") }
+            #expect(proven.count == 1 && proven[0].lines.contains { $0.contains("try openItem(") }, "TagStore.\(write) writes a tag without going through openItem")
+        }
+        // The two tag functions that take the identity at that moment are for tests and tools; the engine never calls them.
+        let loose = Self.coreLines().filter { ($0.code.contains("TagStore.add(") || $0.code.contains("TagStore.remove(")) && !$0.code.contains("expected:") }
+            .map { "\($0.file):\($0.number)" }
+        #expect(loose.isEmpty, "the engine writes a tag on an identity it takes at that moment instead of the one it proved: \(loose)")
+    }
+
+    // AS-051, AS-052 / SEC-057: a volume NUMBER is handed out per mount and reused, and inodes repeat on disks prepared
+    // alike, so two numbers that are equal prove nothing about an item across an unplug. Since 85fd7ee an item is the
+    // same item only by its volume's UUID and its inode, decided in ONE place (FileIdentity.isSameItem). What undid
+    // the earlier fixes was a consumer comparing on its own. So every direct comparison of a volume number or an
+    // inode in the engine is a listed line with the reason it may be one; a new one fails the test.
+    @Test func volumeNumbersAndInodesAreComparedOnlyWhereReviewed() throws {
+        let number = "(?:st_dev|st_ino|\\.device|\\.inode|\\.fileID)"
+        // (A comparison with nil asks whether a number was recorded at all, not whether two items are the same.)
+        let patterns = ["\(number)\\)?\\s*(?:==|!=)(?!\\s*nil\\b)", "(?:==|!=)\\s*(?:U?Int64\\()?[\\w.?]*\(number)\\b",
+                        "(?<![\\w.])(?:device|inode|fileID)\\s*(?:==|!=)(?!\\s*nil\\b)"]
+        let reviewed = [
+            Reviewed("FileOps.swift", "return mine == theirs && inode == other.inode"),                                   // isSameItem itself: after both UUIDs
+            // An item gets its folder's UUID only if it is on the folder's mount at that moment.
+            Reviewed("FileOps.swift", "return (st, Int64(st.st_dev) == folder.device ? folder.volume : nil)"),
+            Reviewed("FileOps.swift", "guard let witness, Int64(st.st_dev) == witness.device, let held = witness.volume, volumeUUID(fd: witness.fd) == held else { return (st, nil) }"),
+            Reviewed("FileOps.swift", "volume: Int64(st.st_dev) == folder.device ? folder.volume : nil)"),
+            Reviewed("ItemInfo.swift", "volume = Int64(st.st_dev) == folder.device ? folder.volume : nil"),
+            Reviewed("TagStore.swift", "guard let folder = try? FileOps.openFolder(Paths.parent(real)), FileOps.identity(ofOpened: fd)?.device == folder.device else {"),
+            // The same descriptor, or the same open folder, looked at twice.
+            Reviewed("FileOps.swift", "guard fstat(fd, &now) == 0, now.st_dev == st.st_dev, now.st_ino == st.st_ino else { close(fd); return nil }"),
+            Reviewed("FileOps.swift", "guard fstat(folder.fd, &st) == 0, Int64(st.st_dev) == folder.device else { return nil }"),
+            // Which way to move between two places open now: a rename on one mount, or a copy across two. Not "is it the recorded item".
+            Reviewed("FileOps.swift", "let sameVolume = device == source.identity.device"),
+            Reviewed("FileOps.swift", "if dstFolder.device == current.device {"),
+            Reviewed("SafetyGate.swift", "if let destDevice = folder.device, destDevice != item.identity.device {"),
+            Reviewed("ProtectedPaths.swift", "return st.st_dev != up.st_dev"),                                           // where a mount begins
+        ]
+        let compiled = try Self.regexes(patterns)
+        // The lines of 2b5b775 that AS-051 and AS-052 went through: the fence has to see each kind.
+        for was in ["guard let now = FileSnapshot.of(disk), now.device == copy.device, now.fileID == copy.fileID else { return }",
+                    "return snap.device == original.device && snap.fileID == original.inode ? snap : nil",
+                    "func isSameItem(_ other: FileIdentity) -> Bool { device == other.device && inode == other.inode }",
+                    "guard device == now.device, fileID == now.fileID, kind == now.kind else { return false }"] {
+            #expect(Self.hit(compiled, was), "the fence does not see a comparison of the kind that was the fault: \(was)")
+        }
+        #expect(!Self.hit(compiled, "if stat(p, &st) == 0 { return Int64(st.st_dev) }") && !Self.hit(compiled, "guard mine == theirs else { return false }"),
+                "the fence takes something else for a comparison of numbers")
+        let (outside, miscounted) = try Self.audit(patterns, reviewed: reviewed)
+        print("comparisons of a volume number or an inode that nobody reviewed: \(outside.count)")
+        #expect(outside.isEmpty, "a volume number or an inode is compared directly, outside the one place that also requires the volume's UUID:\n\(outside.joined(separator: "\n"))")
+        #expect(miscounted.isEmpty, "a reviewed comparison moved, changed, or was copied:\n\(miscounted.joined(separator: "\n"))")
     }
 
     // Test seams inside the choke point are mutable hooks in the most sensitive code there is, and they are compiled

@@ -111,7 +111,7 @@ struct UndoPreviewAdversarialTests {
         let snapshot = FileSnapshot(device: Int64(st.st_dev), fileID: UInt64(st.st_ino), size: Int64(st.st_size),
                                     modifiedNanoseconds: Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec),
                                     changedNanoseconds: Int64(st.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(st.st_ctimespec.tv_nsec),
-                                    kind: .file)
+                                    kind: .file, volume: volumeUUID(of: existing))
         let json = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self).replacingOccurrences(of: "'", with: "''")
         let landing = f.root.appendingPathComponent("pulled-in.txt")
         let db = try #require(sqliteFiles(in: f.support).first)

@@ -102,7 +102,7 @@ struct PlanAuthorityFieldTests {
             ("source snapshot size changed", { plan in
                 let s = try #require(plan.items[1].expectedSource)
                 plan.items[1].expectedSource = FileSnapshot(device: s.device, fileID: s.fileID, size: s.size + 1,
-                    modifiedNanoseconds: s.modifiedNanoseconds, changedNanoseconds: s.changedNanoseconds, kind: s.kind)
+                    modifiedNanoseconds: s.modifiedNanoseconds, changedNanoseconds: s.changedNanoseconds, kind: s.kind, volume: s.volume)
             }),
             ("item id changed", { $0.items[1].id = UUID() }),
             ("an item repeated", { $0.items.append($0.items[1]) }),

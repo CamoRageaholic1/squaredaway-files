@@ -16,7 +16,54 @@ final class SQLiteProbe {
         sqlite3_busy_timeout(db, 2_000)
     }
     deinit { sqlite3_close(db) }
-    @discardableResult func exec(_ sql: String) -> Int32 { sqlite3_exec(db, sql, nil, nil, nil) }
+
+    /// Since 85fd7ee an identity in the journal counts only together with the UUID of its volume; a volume NUMBER
+    /// alone proves nothing. A forger who knows the disk writes the UUID too. So after every statement that writes
+    /// an identity into the journal, the UUID of the volume each written number belongs to RIGHT NOW is written
+    /// beside it. Without this a forged row would be refused merely for naming no volume, would never reach the
+    /// proof it is aimed at, and every "must stay" case would pass for the wrong reason (the controls that must
+    /// succeed are what would show it). A number that belongs to no mounted volume gets no UUID. Set to false in a
+    /// test that is about a record WITHOUT a volume.
+    var forgerKnowsVolumes = true
+    @discardableResult func exec(_ sql: String) -> Int32 {
+        let result = sqlite3_exec(db, sql, nil, nil, nil)
+        if forgerKnowsVolumes, result == SQLITE_OK, Self.writesAnIdentity(sql) { completeVolumes() }
+        return result
+    }
+    private static func writesAnIdentity(_ sql: String) -> Bool {
+        let s = sql.lowercased()
+        return (s.hasPrefix("update entries set") && (s.contains("device=") || s.contains("inode="))) || s.hasPrefix("insert into created_folders")
+    }
+    private func completeVolumes() {
+        for (device, uuid) in Self.mountedVolumes() {
+            for (column, number) in [("original_volume", "device"), ("temp_volume", "temp_device"), ("copy_volume", "copy_device")] {
+                sqlite3_exec(db, "UPDATE entries SET \(column)='\(uuid)' WHERE \(number)=\(device)", nil, nil, nil)
+            }
+            sqlite3_exec(db, "UPDATE created_folders SET volume='\(uuid)' WHERE device=\(device)", nil, nil, nil)
+        }
+    }
+    /// Volume number and UUID, as the engine reads it, of every local disk volume mounted now (no network mounts,
+    /// no automounts: only their root folder is opened, read-only, to ask).
+    static func mountedVolumes() -> [(Int64, String)] {
+        var list: UnsafeMutablePointer<statfs>?
+        let count = getmntinfo(&list, MNT_NOWAIT)
+        guard count > 0, let list else { return [] }
+        var found: [(Int64, String)] = []
+        for i in 0..<Int(count) {
+            var fs = list[i]
+            guard fs.f_flags & UInt32(MNT_LOCAL) != 0 else { continue }
+            let type = withUnsafePointer(to: &fs.f_fstypename) { String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self)) }
+            guard ["apfs", "hfs", "exfat", "msdos"].contains(type) else { continue }
+            let mount = withUnsafePointer(to: &fs.f_mntonname) { String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self)) }
+            var st = stat()
+            guard lstat(mount, &st) == 0 else { continue }
+            let fd = open(mount, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else { continue }
+            if let uuid = FileOps.volumeUUID(fd: fd) { found.append((Int64(st.st_dev), uuid.uuidString)) }
+            close(fd)
+        }
+        return found
+    }
     func scalar(_ sql: String) -> String? {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
@@ -24,6 +71,14 @@ final class SQLiteProbe {
         guard sqlite3_step(stmt) == SQLITE_ROW, let text = sqlite3_column_text(stmt, 0) else { return nil }
         return String(cString: text)
     }
+}
+
+/// The UUID of the volume `url` is on, read as the engine reads it: through the folder the item is in, never the item.
+func volumeUUID(of url: URL) -> UUID? {
+    let fd = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC)
+    guard fd >= 0 else { return nil }
+    defer { close(fd) }
+    return FileOps.volumeUUID(fd: fd)
 }
 
 func sqliteFiles(in directory: URL) -> [URL] {
@@ -242,7 +297,7 @@ struct TamperedJournalTests {
         let snapshot = FileSnapshot(device: Int64(st.st_dev), fileID: UInt64(st.st_ino), size: Int64(st.st_size),
                                     modifiedNanoseconds: Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec),
                                     changedNanoseconds: Int64(st.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(st.st_ctimespec.tv_nsec),
-                                    kind: .file)
+                                    kind: .file, volume: volumeUUID(of: victim))
         let json = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self).replacingOccurrences(of: "'", with: "''")
         let landing = f.root.appendingPathComponent("pulled-in.txt")
         do {
@@ -280,7 +335,7 @@ struct TamperedJournalTests {
         let snapshot = FileSnapshot(device: Int64(vs.st_dev), fileID: UInt64(vs.st_ino), size: Int64(vs.st_size),
                                     modifiedNanoseconds: Int64(vs.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(vs.st_mtimespec.tv_nsec),
                                     changedNanoseconds: Int64(vs.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(vs.st_ctimespec.tv_nsec),
-                                    kind: .file)
+                                    kind: .file, volume: volumeUUID(of: victim))
         let json = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self).replacingOccurrences(of: "'", with: "''")
         do {
             let db = try #require(sqliteFiles(in: f.support).first)
@@ -548,7 +603,7 @@ struct TamperedJournalTests {
             let kind: FileNode.Kind = (st.st_mode & S_IFMT) == S_IFDIR ? .folder : .file
             let snapshot = FileSnapshot(device: Int64(st.st_dev), fileID: UInt64(st.st_ino), size: Int64(st.st_size),
                                         modifiedNanoseconds: Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec),
-                                        changedNanoseconds: Int64(st.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(st.st_ctimespec.tv_nsec), kind: kind)
+                                        changedNanoseconds: Int64(st.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(st.st_ctimespec.tv_nsec), kind: kind, volume: volumeUUID(of: url))
             return (st, String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self).replacingOccurrences(of: "'", with: "''"))
         }
         struct Case { let name: String; let forge: (SecFixture, OperationRun) throws -> [String]; let check: (SecFixture) -> String? }
@@ -911,7 +966,10 @@ struct TamperedJournalTests {
             // What each earlier version did not have: the first schema 4 lacks copy_verified; 3 also copy_device;
             // 2 also temp_device; 1 also temp_inode. (The copy's true volume written above goes with its column.)
             // Since 87e69ab (X1) schema 4 also has original_kind; no earlier journal has it, so it goes in every case.
-            let missing = ["original_kind", "copy_verified"] + (schema <= 3 ? ["copy_device"] : []) + (schema <= 2 ? ["temp_device"] : []) + (schema <= 1 ? ["temp_inode"] : [])
+            // Since 85fd7ee it also has the three volume columns (and created_folders.volume): no earlier journal has
+            // them either, and a record without the volume's UUID proves nothing.
+            #expect(probe.exec("ALTER TABLE created_folders DROP COLUMN volume") == SQLITE_OK, "could not remove created_folders.volume")
+            let missing = ["original_volume", "temp_volume", "copy_volume", "original_kind", "copy_verified"] + (schema <= 3 ? ["copy_device"] : []) + (schema <= 2 ? ["temp_device"] : []) + (schema <= 1 ? ["temp_inode"] : [])
             for column in missing {
                 #expect(probe.exec("ALTER TABLE entries DROP COLUMN \(column)") == SQLITE_OK, "could not remove \(column) to make a schema \(schema) journal")
             }
@@ -932,7 +990,9 @@ struct TamperedJournalTests {
         let version = reader.scalar("PRAGMA user_version") ?? "?"
         print("note: a schema \(schema) journal opened by this version: now schema \(version); rows \(rowsBefore ?? "?") -> \(reader.scalar("SELECT COUNT(*) FROM entries") ?? "?"); the old interrupted step is \(step.map { "\($0.outcome)" } ?? "?") (\(step?.message ?? ""))")
         #expect(version == "\(OperationLog.schemaVersion)", "a schema \(schema) journal was not upgraded: it reads version \(version)")
-        for column in ["temp_inode", "temp_device", "copy_device", "copy_verified", "original_kind"] {
+        #expect(reader.scalar("SELECT COUNT(*) FROM pragma_table_info('created_folders') WHERE name='volume'") == "1",
+                "after upgrading from schema \(schema) the column created_folders.volume is missing or doubled")
+        for column in ["temp_inode", "temp_device", "copy_device", "copy_verified", "original_kind", "original_volume", "temp_volume", "copy_volume"] {
             #expect(reader.scalar("SELECT COUNT(*) FROM pragma_table_info('entries') WHERE name='\(column)'") == "1",
                     "after upgrading from schema \(schema) the column \(column) is missing or doubled")
         }
@@ -1002,9 +1062,10 @@ struct TamperedJournalTests {
         let trash = mount.appendingPathComponent(".Trashes/\(getuid())")
         let inTrash = ((try? f.fm.contentsOfDirectory(atPath: trash.path)) ?? []).filter { $0.hasPrefix(boxName) }
         print("note: recovery on a volume the engine refuses (exFAT): a move onto it was answered with [\(said)]; after one read of the journal the interrupted step is \(settled.map { "\($0.outcome)" } ?? "?") (\(settled?.message ?? "")); the empty copy folder on that volume still in place: \(f.exists(box)); in that volume's Trash: \(inTrash)")
-        withKnownIssue("X4 coverage gap (the second vendor, 18:56): recovery removes a leftover copy folder on a volume the engine refuses for every other step") {
-            #expect(f.exists(box), "recovery changed something on a volume the engine cannot check: the leftover copy folder was \(inTrash.isEmpty ? "removed" : "sent to that volume's Trash")")
-        }
+        // Found by the second vendor in the source at 18:56 and reproduced here on 2b5b775 (the folder went to that
+        // volume's Trash); fixed in 85fd7ee, where the volume is asked inside the choke point.
+        #expect(f.exists(box), "recovery changed something on a volume the engine cannot check: the leftover copy folder was \(inTrash.isEmpty ? "removed" : "sent to that volume's Trash")")
+        #expect(settled?.message?.contains(boxName) == true, "the copy folder was left on a volume the engine refuses and the step does not say where it is")
     }
 
     // The one exception undo keeps is the Trash. A forged entry that CLAIMS to be a trash restore must not get
@@ -1022,7 +1083,7 @@ struct TamperedJournalTests {
         let snapshot = FileSnapshot(device: Int64(st.st_dev), fileID: UInt64(st.st_ino), size: Int64(st.st_size),
                                     modifiedNanoseconds: Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec),
                                     changedNanoseconds: Int64(st.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(st.st_ctimespec.tv_nsec),
-                                    kind: .file)
+                                    kind: .file, volume: volumeUUID(of: victim))
         let json = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self).replacingOccurrences(of: "'", with: "''")
         let landing = f.root.appendingPathComponent("pulled-in.txt")
         do {

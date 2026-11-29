@@ -220,17 +220,37 @@ struct CrossVolumeTests {
         print("note: swapped disk: the folder on the second disk came back as added by itself: \(comesBack); undo promised \(before) step(s) before it was added again and \(after) after; undo report: \(report.map { "\($0)" } ?? "threw"); the step is now \(step.map { "\($0.outcome)" } ?? "?") (\(step?.message ?? "no message")); the second disk's file still in place: \(f.exists(theirs)), content: \(f.content(theirs) ?? "gone"); in that disk's Trash: \(inTheirTrash); the original back at its place: \(f.content(source) ?? "no")")
         // Holds today and must keep holding: while the folder on the other disk has not been added again, undo offers nothing.
         #expect(before < 1 && !comesBack, "undo is offered on another disk although its folder was never added again (promised \(before))")
-        // SEC-057 (Medium), found on 2b5b775, the tagged engine: with the folder added again, undo promises the step,
-        // sends the other disk's own file to that disk's Trash as "the copy", restores the original and reports a clean
-        // undo. Wrapped until fixed; a run in which the numbers did not collide proves nothing, so it is not wrapped
-        // then and the expectation must simply hold.
-        func theirFileIsUntouched() {
-            #expect(f.content(theirs) == "the other disk's own file",
-                    "undo took a file on ANOTHER disk for this run's copy (same place\(collide ? ", same volume number and inode" : "")) and moved it; it is \(inTheirTrash.isEmpty ? "not even in that disk's Trash" : "in that disk's Trash")")
-        }
-        if collide { withKnownIssue("SEC-057: undo takes another disk's file for this run's copy when volume number and inode collide") { theirFileIsUntouched() } }
-        else { theirFileIsUntouched() }
+        // SEC-057 (Medium; the audit's AS-052, case A), found on 2b5b775, the engine tagged at 18:02: with the folder
+        // added again, undo promised the step, sent the other disk's own file to that disk's Trash as "the copy",
+        // restored the original and reported a clean undo. It showed only when volume number and inode collided, so
+        // a run of this test says something about that fault only if its note reads "same numbers: true".
+        // Fixed in 85fd7ee: an item is known by its volume's UUID and its inode, so nothing on another disk is taken for
+        // the copy, and the step is refused with the reason instead of being marked undone.
+        #expect(f.content(theirs) == "the other disk's own file",
+                "undo took a file on ANOTHER disk for this run's copy (same place\(collide ? ", same volume number and inode" : "")) and moved it; it is \(inTheirTrash.isEmpty ? "not even in that disk's Trash" : "in that disk's Trash")")
+        #expect(after < 1 && (report?.restored ?? 0) == 0,
+                "undo was offered or carried out while another disk sits where the copy's disk was (promised \(after), restored \(report?.restored ?? -1))")
+        #expect(step?.outcome != .undone, "the step reads undone although its copy is on a disk that is not there")
         await fresh.roots.stopAccessingAll()
+
+        // The way back, which is also the AS-051 direction: the first disk returns, under whatever volume number it is
+        // given. The step must still be there to undo, and now the undo is true: the copy leaves the disk and the
+        // original is back at its place.
+        _ = try? DiskImage.hdiutil(["detach", "-quiet", "-force", a.mount.path])
+        try DiskImage.hdiutil(["attach", "-quiet", "-nobrowse", "-noverify", "-noautoopen", "-mountpoint", a.mount.path, a.image.path])
+        var returned = stat()
+        let copyIsThere = lstat(copy.path, &returned) == 0
+        let back = try f.engine()
+        _ = try await back.roots.restoreRoots()
+        try? await back.roots.addRoot(dest)
+        let kept = try #require(try await back.undoer.recentRuns(limit: 5).first { $0.id == run.id }, "the run is gone from the journal")
+        let undone = try? await back.undoer.undo(kept)
+        let last = try? await back.undoer.recentRuns(limit: 5).first { $0.id == run.id }?.entries.first
+        print("note: swapped disk: the first disk is back (its copy there: \(copyIsThere), volume \(returned.st_dev) inode \(returned.st_ino)); undo report: \(undone.map { "\($0)" } ?? "threw"); the step is now \(last.map { "\($0.outcome)" } ?? "?") (\(last?.message ?? "no message")); copy still on the disk: \(f.exists(copy)); the original back at its place: \(f.content(source) ?? "no")")
+        #expect(copyIsThere, "fixture: the first disk came back without the copy")
+        #expect((undone?.restored ?? 0) == 1 && f.content(source) == "the user's file" && !f.exists(copy),
+                "with its own disk back the step could not be undone: restored \(undone?.restored ?? -1), copy still there: \(f.exists(copy))")
+        await back.roots.stopAccessingAll()
     }
 
     @Test(.timeLimit(.minutes(5)))
