@@ -3,12 +3,14 @@
 # Developer ID signing, notarization, stapling, a DMG, and the checks Gatekeeper makes. Read docs/SIGNING.md first.
 #
 #   scripts/package.sh --identity "<Developer ID Application: Name (TEAMID)>" --profile <notarytool-keychain-profile> \
-#                      --owner-signoff [--out DIR] [--no-build] [--dry-run]
+#                      --commit <sha> --owner-signoff [--out DIR] [--no-build] [--dry-run]
 #
 #   --identity   the exact name of the Developer ID Application certificate in the login keychain (never the
 #                "Apple Development" one: that cannot be notarized). Nothing is stored in this repo.
 #   --profile    the name given to `xcrun notarytool store-credentials` (the owner created it; the credentials live in
 #                the keychain, not in this script and not in any file of the repo).
+#   --commit     required: the commit named in the owner's sign-off. The script refuses unless HEAD is that commit, so a
+#                later commit can never be the one that is notarized by mistake. Check it out first.
 #   --owner-signoff   required. It says the owner has signed off on distributing this commit (docs/OWNER_DECISIONS.md).
 #                Without it the script refuses before it signs, uploads or writes anything.
 #   --out        where the signed app, the DMG and the logs go (default .build/package, ignored by git).
@@ -18,7 +20,10 @@
 # Steps: release bundle -> sign (hardened runtime, secure timestamp, the three sandbox entitlements) -> verify the
 # signature -> zip -> notarize and wait -> staple the app -> DMG with an Applications link -> sign the DMG ->
 # notarize -> staple the DMG -> spctl and stapler checks on both, and on the app inside the mounted DMG.
-# Nothing here deletes a user file: it only writes inside --out, and it only removes the folders it made there.
+# Nothing here deletes a user file: it writes only inside --out (never overwriting) and removes only an empty temporary
+# mount point it made. The one exception is the build step: scripts/bundle.sh replaces .build/local/"SquaredAway Files.app".
+# --dry-run and a real run print the identity and profile names (the identity holds the Team ID): do not paste that
+# output into the board or Notion.
 # Not called by scripts/build.sh, scripts/bundle.sh or scripts/check.sh, and it must stay that way.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -30,13 +35,14 @@ ENTITLEMENTS=Resources/SquaredAwayFiles-sandbox.entitlements
 WANT_ENT="com.apple.security.app-sandbox com.apple.security.files.bookmarks.app-scope com.apple.security.files.user-selected.read-write"
 SRC_APP=".build/local/$NAME.app"
 
-IDENTITY=""; PROFILE=""; OUT=".build/package"; SIGNOFF=0; BUILD=1; DRY=0
+IDENTITY=""; PROFILE=""; COMMIT_WANT=""; OUT=".build/package"; SIGNOFF=0; BUILD=1; DRY=0
 usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 }
 while (( $# )); do
   case $1 in
     --identity) (( $# >= 2 )) || usage; IDENTITY=$2; shift ;;
     --profile)  (( $# >= 2 )) || usage; PROFILE=$2; shift ;;
     --out)      (( $# >= 2 )) || usage; OUT=$2; shift ;;
+    --commit)   (( $# >= 2 )) || usage; COMMIT_WANT=$2; shift ;;
     --owner-signoff) SIGNOFF=1 ;;
     --no-build) BUILD=0 ;;
     --dry-run)  DRY=1 ;;
@@ -52,6 +58,7 @@ say() { print -r -- "==> $*" }
 run() { print -r -- "    \$ ${(q-)@}"; (( DRY )) || "$@" }
 
 [[ -n "$IDENTITY" && -n "$PROFILE" ]] || { echo "both --identity and --profile are required" >&2; usage }
+[[ "$COMMIT_WANT" =~ '^[0-9a-f]{7,40}$' ]] || { echo "--commit <sha> is required (7 to 40 hex digits): the commit named in the owner's sign-off" >&2; usage }
 (( SIGNOFF )) || die "refusing: pass --owner-signoff once the owner has signed off on distributing this commit"
 [[ "$IDENTITY" == "Developer ID Application:"* ]] || die "the identity must be a 'Developer ID Application: ...' certificate (got: $IDENTITY)"
 [[ "$OUT" != "" && "$OUT" != "/" && "$OUT" != "." ]] || die "unsafe --out: $OUT"
@@ -64,9 +71,11 @@ if (( ! DRY )); then
   # The certificate and its private key must both be in the keychain. -v lists only valid, usable identities.
   security find-identity -v -p codesigning | grep -qF -- "\"$IDENTITY\"" \
     || die "no valid code-signing identity named '$IDENTITY' in the keychain (see docs/SIGNING.md, step 1)"
-  # A clean, committed tree, so the notarized build can be named by a commit.
+  # The tree must BE the signed-off commit, and clean, so the notarized build is named by that commit.
+  HEAD_FULL=$(git rev-parse HEAD 2>/dev/null) || die "not a git checkout"
+  [[ "$HEAD_FULL" == "$COMMIT_WANT"* ]] || die "HEAD is ${HEAD_FULL[1,12]}, not the signed-off commit $COMMIT_WANT: check that commit out first"
   [[ -z "$(git status --porcelain -- Sources Resources scripts Package.swift 2>/dev/null)" ]] \
-    || die "uncommitted changes in Sources, Resources or scripts: package a committed tree"
+    || die "uncommitted changes in Sources, Resources, scripts or Package.swift: package a committed tree"
   # The profile must work. This is the one preflight that talks to Apple (a read-only history request).
   xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1 \
     || die "notarytool cannot use the keychain profile '$PROFILE' (see docs/SIGNING.md, step 2)"
@@ -153,7 +162,7 @@ say "6/9 build the DMG: the app and a link to /Applications"
 run mkdir -p "$DMG_STAGE"
 run ditto "$APP" "$DMG_STAGE/$NAME.app"
 run ln -s /Applications "$DMG_STAGE/Applications"
-run hdiutil create -volname "$NAME" -srcfolder "$DMG_STAGE" -fs HFS+ -format UDZO -ov "$DMG"
+run hdiutil create -volname "$NAME" -srcfolder "$DMG_STAGE" -fs HFS+ -format UDZO "$DMG"   # no -ov: an existing image is an error, never overwritten
 
 say "7/9 sign the DMG"
 run codesign --force --timestamp --sign "$IDENTITY" "$DMG"
@@ -177,12 +186,12 @@ run xcrun stapler validate "$DMG"
 if (( ! DRY )); then
   # The app as a user gets it: open the DMG read-only and assess the copy inside. Detached again afterwards.
   MNT=$(mktemp -d "${TMPDIR:-/tmp}/SquaredAwayFilesPackage.XXXXXX")
-  hdiutil attach -readonly -nobrowse -noverify -mountpoint "$MNT" "$DMG" >/dev/null || die "could not open the DMG"
+  hdiutil attach -readonly -nobrowse -mountpoint "$MNT" "$DMG" >/dev/null || die "could not open the DMG"
   rc=0
   spctl --assess --type execute --verbose=4 "$MNT/$NAME.app" || rc=$?
   codesign --verify --strict "$MNT/$NAME.app" || rc=$?
-  hdiutil detach "$MNT" >/dev/null || rc=$?
-  rmdir "$MNT" 2>/dev/null || true
+  if hdiutil detach "$MNT" >/dev/null; then rmdir "$MNT" 2>/dev/null || true
+  else rc=1; print -r -- "    the image is still mounted at $MNT: eject it with: hdiutil detach ${(q-)MNT}" >&2; fi
   (( rc == 0 )) || die "the app inside the DMG failed its check"
   SUM=$(shasum -a 256 "$DMG" | awk '{print $1}')
   say "DONE: $DMG"
