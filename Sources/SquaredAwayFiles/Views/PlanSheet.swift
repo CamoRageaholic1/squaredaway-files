@@ -38,7 +38,7 @@ struct PlanSheet: View {
                           note: "The run stopped early. Completed changes stay in place; Undo Last Run reverses them.")
         case .needsRecovery:
             ResultContent(model: model, title: "Needs recovery", run: run,
-                          note: "\(AppInfo.name) could not prove the state of some items and stopped. Nothing further was changed. Click Where Are My Files? to see where each one is.")
+                          note: "\(AppInfo.name) could not prove the state of some items and stopped. Nothing further was changed. Click Where Are My Files? to see what is known about each one.")
         }
     }
 }

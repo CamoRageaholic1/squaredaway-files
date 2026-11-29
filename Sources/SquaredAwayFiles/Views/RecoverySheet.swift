@@ -50,7 +50,7 @@ struct RecoverySheet: View {
                                    description: Text("\(message)\n\nNothing was changed. Quit and open \(AppInfo.name) again to try once more."))
         case .loaded(let report):
             if report.items.isEmpty {
-                ContentUnavailableView("Every Item Is Where It Should Be", systemImage: "checkmark.seal",
+                ContentUnavailableView("Every Item Is Accounted For", systemImage: "checkmark.seal",
                                        description: Text("Every change in this run is accounted for."))
             } else {
                 List(report.items) { RecoveryRow(item: $0) }.listStyle(.inset)
@@ -103,7 +103,7 @@ private struct RecoveryRow: View {
                 if case .original = item.places.first, item.places.count == 1 {
                     Label("Nothing happened to it. Check Again clears this.", systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Label("Click Check Again. If the item can be confirmed, Undo will put it back with the rest.", systemImage: "arrow.uturn.backward")
+                    Label("Click Check Again. If the item can be confirmed, Undo can put it back with the rest.", systemImage: "arrow.uturn.backward")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

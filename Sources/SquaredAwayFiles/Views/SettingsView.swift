@@ -40,7 +40,7 @@ struct GeneralSettings: View {
             Section("Safety") {
                 Label("Every change is shown in a preview before anything moves.", systemImage: "eye")
                 Label("Nothing is ever deleted. Removed items go to the Trash.", systemImage: "trash")
-                Label("You can undo the last run at any time: Organize > Undo Last Run.", systemImage: "arrow.uturn.backward")
+                Label("To undo the last run, choose Organize > Undo Last Run. It lists anything it cannot put back.", systemImage: "arrow.uturn.backward")
                 Label("Fully offline. No network access, no telemetry.", systemImage: "wifi.slash")
             }
             .foregroundStyle(.secondary)
