@@ -207,7 +207,7 @@ struct RuleDraft: Identifiable, Hashable {
     }
 
     static func blank() -> RuleDraft {
-        RuleDraft(Rule(name: "New Rule", conditions: [.extensionIn(["pdf"])], action: .move(toFolder: "Documents")))
+        RuleDraft(Rule(name: "New Rule", conditions: [.extensionIn(["pdf"])], action: .move(toFolder: "PDFs")))
     }
 
     var rule: Rule {
@@ -263,5 +263,53 @@ enum TokenHelp {
         var out = template
         for (k, v) in values { out = out.replacingOccurrences(of: k, with: v) }
         return kind == .rename ? "Example: invoice.pdf becomes \(out)" : "Example: invoice.pdf goes into \(out)"
+    }
+}
+
+/// U3: the line under a move rule's destination, and the Choose button's check.
+/// The line is not a second copy of the engine's path rule (RulePlanner): it speaks only for a plain destination
+/// (no token, no "~", no ".."), where the engine's answer is simply "inside this folder" or the full path typed.
+/// For anything else it shows the pattern; the preview shows the real place for every item before Apply.
+/// Choose only ever produces text for the field; nothing of the panel's answer is kept, and the folder is not added.
+enum Destination {
+    static func tilde(_ path: String, home: String) -> String {
+        if path == home { return "~" }
+        return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+    }
+
+    static func isPlain(_ t: String) -> Bool {
+        !t.contains("{") && !t.hasPrefix("~") && !t.split(separator: "/").contains("..") && !t.split(separator: "/").contains(".")
+    }
+
+    static func goesTo(_ text: String, root: URL?, home: String = NSHomeDirectory()) -> String? {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return nil }
+        guard isPlain(t) else {
+            return "Goes to a folder made from the pattern \u{201C}\(t)\u{201D} for each item. The preview shows each place."
+        }
+        if t.hasPrefix("/") { return "Goes to " + tilde(t, home: home) }
+        guard let root else { return "Goes to a folder called \u{201C}\(t)\u{201D} inside the folder being organized." }
+        return "For this folder, goes to \(tilde(root.standardizedFileURL.path + "/" + t, home: home)). Used on another folder, it goes inside that folder."
+    }
+
+    enum Choice: Equatable { case store(String), refused(String) }
+    static let notInside = "Choose a folder inside the folder being organized. To use another folder, type its full path."
+
+    /// Path components for comparison: links resolved, Unicode composed, case folded (as this disk compares names).
+    private static func parts(_ url: URL) -> [String] {
+        url.standardizedFileURL.resolvingSymlinksInPath().pathComponents
+            .map { $0.precomposedStringWithCanonicalMapping.lowercased() }
+    }
+
+    /// Only a folder strictly inside the selected folder is taken, stored relative to it (never with "..").
+    static func choose(_ picked: URL, selectedRoot: URL?) -> Choice {
+        guard let root = selectedRoot else { return .refused(notInside) }
+        let r = parts(root), p = parts(picked)
+        guard p.count > r.count, Array(p.prefix(r.count)) == r else {
+            return .refused(p == r ? "That is the folder being organized itself. Choose a folder inside it." : notInside)
+        }
+        // Keep the user's own spelling of the remaining components.
+        let shown = picked.standardizedFileURL.resolvingSymlinksInPath().pathComponents.suffix(p.count - r.count)
+        return .store(shown.joined(separator: "/"))
     }
 }

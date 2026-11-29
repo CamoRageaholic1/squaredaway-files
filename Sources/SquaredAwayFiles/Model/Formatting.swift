@@ -88,7 +88,7 @@ extension PlanItem.Issue {
         switch self {
         case .destinationExists(let u): return "\u{201C}\(u.lastPathComponent)\u{201D} already exists there"
         case .destinationInsideSource: return "Would move a folder into itself"
-        case .outsideGrantedRoot: return "Outside the folders \(AppInfo.name) can access"
+        case .outsideGrantedRoot: return "Outside the folders \(AppInfo.name) can access. Add that folder with Add Folder, then preview again."
         case .protectedPath: return "Protected system or home location. Organize a folder inside it instead."
         case .iCloudNotDownloaded: return "iCloud item not downloaded"
         case .sourceMissing: return "Item no longer exists"

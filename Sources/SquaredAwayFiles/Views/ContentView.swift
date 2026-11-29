@@ -174,7 +174,7 @@ struct FirstRunView: View {
             Image(systemName: "folder.badge.gearshape").font(.system(size: 44)).foregroundStyle(.secondary).accessibilityHidden(true)
             Text("Choose a folder to tidy").font(.title2.weight(.semibold))
             VStack(spacing: 6) {
-                Text("You will see the folder as a tree. Then you write rules, such as \u{201C}PDFs go to Documents\u{201D}, and look at a preview of every change before anything moves.")
+                Text("You will see the folder as a tree. Then you write rules, such as \u{201C}PDFs go into a folder called PDFs\u{201D}, and look at a preview of every change before anything moves.")
                 Text("Nothing is ever deleted: removed items go to the Trash, and every run can be undone.")
             }
             .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440)

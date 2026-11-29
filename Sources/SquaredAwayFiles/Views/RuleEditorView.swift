@@ -161,7 +161,7 @@ struct RuleEditorView: View {
     @ViewBuilder
     private var detail: some View {
         if let i = index(of: selection) {
-            RuleDetailView(rule: rulesState.projectedValue[i]).id(rules[i].id)
+            RuleDetailView(model: model, rule: rulesState.projectedValue[i]).id(rules[i].id)
         } else {
             ContentUnavailableView("No Rule Selected", systemImage: "list.bullet",
                                    description: Text("Add a rule or select one on the left."))
@@ -170,6 +170,7 @@ struct RuleEditorView: View {
 }
 
 struct RuleDetailView: View {
+    let model: AppModel
     @Binding var rule: RuleDraft
 
     var body: some View {
@@ -200,7 +201,7 @@ struct RuleDetailView: View {
                 Text("When")
             }
             Section("Then") {
-                ActionEditor(action: $rule.action)
+                ActionEditor(model: model, action: $rule.action)
             }
             if rule.name.trimmingCharacters(in: .whitespaces).isEmpty {
                 ValidationText("Give the rule a name.")
@@ -272,7 +273,26 @@ struct ConditionRow: View {
 }
 
 struct ActionEditor: View {
+    let model: AppModel
     @Binding var action: ActionDraft
+
+    /// U3: pick the destination instead of typing it. Only a folder inside an added folder is taken.
+    private func chooseDestination() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = model.selectedRoot
+        panel.prompt = "Choose"
+        panel.message = "Choose a folder inside the folder being organized."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        // Only the text is kept: no access is started, no bookmark is made, and the folder is not added.
+        switch Destination.choose(url, selectedRoot: model.selectedRoot) {
+        case .store(let path): action.text = path
+        case .refused(let why): model.alert = AlertInfo(title: "Cannot use that folder", message: why)
+        }
+    }
 
     var body: some View {
         Picker("Action", selection: $action.kind) {
@@ -280,9 +300,18 @@ struct ActionEditor: View {
         }
         switch action.kind {
         case .move:
-            TextField("Destination folder", text: $action.text, prompt: Text("Documents/PDF/{year}"))
-                .font(.body.monospaced())
-            Text("Relative to the folder being organized, or an absolute path.").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                TextField("Destination folder", text: $action.text, prompt: Text("PDFs/{year}"))
+                    .font(.body.monospaced())
+                Button("Choose\u{2026}") { chooseDestination() }
+                    .disabled(model.selectedRoot == nil)
+                    .help("Pick a folder inside the folder being organized")
+            }
+            if let goes = Destination.goesTo(action.text, root: model.selectedRoot) {
+                Text(goes).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+            } else {
+                Text("A folder inside the folder being organized, or the full path of a folder you added.").font(.caption).foregroundStyle(.secondary)
+            }
             tokenBar
         case .rename:
             TextField("Name template", text: $action.text, prompt: Text("{name} {year}-{month}-{day}.{ext}"))

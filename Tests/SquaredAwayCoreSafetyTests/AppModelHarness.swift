@@ -232,6 +232,35 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         #expect(TokenHelp.example("", kind: .rename, date: date) == nil)
     }
 
+    /// U3: the line speaks only for a plain destination and shows the pattern otherwise; Choose takes only a folder
+    /// strictly inside the selected folder, compares whole components without case, and keeps nothing else.
+    @Test func destinationSaysWhereAndChooseStaysInside() throws {
+        let home = "/Users/probe"
+        let root = URL(fileURLWithPath: "/Users/probe/Downloads")
+        #expect(Destination.goesTo("PDFs", root: root, home: home)?.hasPrefix("For this folder, goes to ~/Downloads/PDFs.") == true)
+        #expect(Destination.goesTo("/Volumes/Disk/PDFs", root: root, home: home) == "Goes to /Volumes/Disk/PDFs")
+        for patterned in ["Bills/{year}", "~/Documents", "../x", "./x"] {
+            let line = try #require(Destination.goesTo(patterned, root: root, home: home))
+            #expect(line.hasPrefix("Goes to a folder made from the pattern"), "\(patterned) must not be resolved by the app")
+        }
+        #expect(Destination.goesTo("  ", root: root, home: home) == nil)
+        #expect(Destination.choose(root.appendingPathComponent("PDFs/2026"), selectedRoot: root) == .store("PDFs/2026"))
+        #expect(Destination.choose(URL(fileURLWithPath: "/Users/probe/downloads/Bills"), selectedRoot: root) == .store("Bills"))
+        #expect(Destination.choose(URL(fileURLWithPath: "/Users/probe/Downloads2/x"), selectedRoot: root) == .refused(Destination.notInside))
+        #expect(Destination.choose(URL(fileURLWithPath: "/Users/probe/Desktop/Inbox"), selectedRoot: root) == .refused(Destination.notInside))
+        #expect(Destination.choose(root, selectedRoot: nil) == .refused(Destination.notInside))
+        if case .refused = Destination.choose(root, selectedRoot: root) {} else { Issue.record("the folder itself must be refused") }
+    }
+
+    /// U3 (mythos S1): a refused choice changes neither the added folders nor the selection.
+    @Test func aRefusedChoiceAddsNothing() async throws {
+        let (model, service) = fixture()
+        let before = (model.roots, model.selectedRoot)
+        _ = Destination.choose(URL(fileURLWithPath: "/elsewhere"), selectedRoot: model.selectedRoot)
+        #expect(model.roots == before.0 && model.selectedRoot == before.1)
+        await service.drain()
+    }
+
     /// AS-021: a run cut short by Quit, a crash or power loss can only be reported if launch asks the
     /// journal about the last run (which is also what makes the engine settle interrupted work).
     @Test func launchReadsTheLastRun() async throws {
