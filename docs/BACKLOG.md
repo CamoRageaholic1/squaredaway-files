@@ -138,3 +138,5 @@ The suites attack a file-moving engine and run outside the agent sandboxes. A bu
 
 ## PACKAGING (the owner has the Apple Developer account, 2026-11-29)
 - P8. `scripts/package.sh` plus `docs/SIGNING.md` (sonnet drafts, NOT RUN until the owner signs off). Sign the app with the owner's Developer ID Application identity, with the hardened runtime and the sandbox entitlements. Notarize with `xcrun notarytool submit --keychain-profile <name> --wait`, staple, build the DMG with `hdiutil`, staple the DMG, and check with `spctl -a -vv` and `stapler validate`. Every identity and profile name comes from arguments, never from the repo. SIGNING.md lists the owner's one-time steps: create the Developer ID Application certificate, then run `notarytool store-credentials` himself. No secret ever goes in the repo, the board or Notion.
+
+- P9. The remaining engine sentences that still say 'step' or 'record' to a reader (opus 06:29: OperationLog.swift:86, OperationUndoer.swift:329, Recovery.swift:33 and the like). One wording commit after the owner's trial. Keep the words 'older version' that RecoveryReliabilityTests pins.
