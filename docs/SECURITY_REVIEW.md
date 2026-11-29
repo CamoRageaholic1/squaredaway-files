@@ -11,7 +11,24 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 10:00: THE SECOND VENDOR HAS READ
+**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 13:27: THE TWELFTH FULL CHECK IS GREEN
+(reported by the data-integrity lead at 13:26; one run, 12:51 to 13:25, on `898d841`, whose code is that of
+`6c47b22`): every step passed, core 157, safety 194, security 162 in 31 suites (MY suite, unchanged, run inside
+this check, not by me), app model 30, soak flat, no known issue in any suite.** Against the trial build's tag it
+is fifteen files, all on the app side: the owner's first trial finding (P11), the thirteen first-run fixes with
+the destination chooser, the sentences I asked to be made true, the icon, and the fix for the chooser storing
+text the engine reads as another place (AS-058, which is my U3-1). I READ EVERY ONE OF THOSE COMMITS from this
+seat for one thing, that none opens a new way to a file, and none does; the chooser is a system panel that
+offers folders only, has no New Folder button, keeps nothing but text, and whatever it writes the engine checks
+again at preview and at Apply. The ENGINE is the one of `52dc132` with fifteen lines of wording (`ae60574`); my
+three sanitizer builds were on `52dc132` and I have not run them on anything since. NOT SHOWN BY THIS CHECK OR
+BY ME: the new screens as drawn (the chooser panel, the new menu, the icon), a sanitizer run on the app
+commits, the second vendor's read of the first-run batch, and everything in the list further down that needs
+a real disk, a real stick or a real iCloud folder. One smaller point of mine on the chooser's hint line is
+still open (a typed or imported destination that begins with a slash followed by a combining mark gets the
+line "For this folder, goes to"; the preview shows the truth). Waiting on the owner as before: his written
+acceptance of SEC-042, SEC-043 and the leftover limit, and his sign-off. My answer is unchanged: yes for the
+owner's own trial with a backup, on the internal disk; not yet for anyone else.** **2026-11-29 10:00: THE SECOND VENDOR HAS READ
 `52dc132` AND CLOSED THE CLASS (her line on the board at 09:59).** She read the diff from `95e9f3d` to `52dc132`
 against her own C2 and traced all six users of the look: C2 / AS-057 is fixed and no caller goes around it. She
 ran nothing; the runs are the data-integrity lead's and mine (three builds at 05:30). That was the one item
