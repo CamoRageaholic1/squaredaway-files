@@ -70,12 +70,13 @@ struct RemountedVolumeTests {
         // What must be true instead: either the copy is gone too, or the step is not reported cleanly undone
         // and its message names the copy that was left.
         let said = (entryAfter?.message ?? "") + undone.skipped.map { $0.message ?? "" }.joined()
-        withKnownIssue("AS-051: after a re-plug under a new volume number, undo of a move onto the disk leaves the copy there and says nothing") {
-            #expect(atDestination == nil || said.contains(destination.lastPathComponent),
-                    "undo left the copy on the disk and neither its report nor the record names it")
-            if undone.restored == 1 && undone.skipped.isEmpty {
-                #expect(atSource == bytes && atDestination == nil, "undo reported a clean undo but the file is at both places")
-            }
-        } when: { direction == .ontoTheDisk && before != after }
+        // Before 85fd7ee, when the volume number changed, undo of a move ONTO the disk reported restored 1
+        // with no message and left the copy on the disk. Since 85fd7ee an item is known by its volume's UUID
+        // and its inode, so the same disk is recognised under a new number.
+        #expect(atDestination == nil || said.contains(destination.lastPathComponent),
+                "undo left the copy on the disk and neither its report nor the record names it")
+        if undone.restored == 1 && undone.skipped.isEmpty {
+            #expect(atSource == bytes && atDestination == nil, "undo reported a clean undo but the file is at both places")
+        }
     }
 }

@@ -195,7 +195,11 @@ struct RefusalHonestyTests {
         try await log.markStarted(step, original: try #require(FileIdentity.of(source.path)), tempPath: box.path, crossVolume: true)
         try f.fm.createDirectory(at: box, withIntermediateDirectories: false)
         let identity = try #require(FileIdentity.of(box.path))
-        try await log.recordTempIdentity(step, device: identity.device + journaledDeviceOffset, inode: identity.inode)
+        // Since 85fd7ee a folder is known by its volume's UUID and its inode; the mount number only routes.
+        // A non-zero offset therefore also journals ANOTHER volume's UUID: "the right inode and name, but a
+        // different disk", which is what the offset stood for before.
+        try await log.recordTempIdentity(step, device: identity.device + journaledDeviceOffset, inode: identity.inode,
+                                         volume: journaledDeviceOffset == 0 ? identity.volume : UUID())
         return (runID, box, source)
     }
 
@@ -247,11 +251,10 @@ struct RefusalHonestyTests {
         let boxStill = f.fm.fileExists(atPath: seeded.box.path)
         let after = ((try? f.fm.contentsOfDirectory(atPath: destinationRoot.path)) ?? []).sorted()
         print("REFUSAL-NOTE X4 recovery on \(fileSystem): step is \(entry.outcome); copy folder still there: \(boxStill); the folder on that volume held \(before), now \(after); message: \(entry.message ?? "")")
-        withKnownIssue("X4 gap: recovery sends an empty copy folder to the Trash on a volume the engine refuses to change") {
-            #expect(boxStill, "recovery changed a volume the engine refuses to change: the copy folder is gone from its place")
-            #expect(before == after, "recovery changed what the folder on that volume holds")
-            #expect((entry.message ?? "").contains(seeded.box.lastPathComponent), "the step must name the folder it left")
-        }
+        // AS-054: before 85fd7ee recovery sent the folder to that volume's Trash.
+        #expect(boxStill, "recovery changed a volume the engine refuses to change: the copy folder is gone from its place")
+        #expect(before == after, "recovery changed what the folder on that volume holds")
+        #expect((entry.message ?? "").contains(seeded.box.lastPathComponent), "the step must name the folder it left")
         #expect(try f.content(seeded.source) == "original", "the original must be untouched")
     }
 
@@ -462,10 +465,10 @@ struct RefusalHonestyTests {
             try await log.markStarted(step, original: sourceID, tempPath: box.path, crossVolume: true)
             // The journal says: the copy folder was on the SOURCE's volume number (so: not the volume the
             // unrelated file is on), and the copy's inode number is the one the unrelated file happens to have.
-            try await log.recordTempIdentity(step, device: sourceID.device, inode: 424_242)
+            try await log.recordTempIdentity(step, device: sourceID.device, inode: 424_242, volume: sourceID.volume)
             // Since schema 4 the copy's own volume is journaled too: here it is the source's volume, NOT the
             // one the unrelated file is on, so only the inode number matches.
-            try await log.recordCopy(step, copyInode: unrelatedID.inode, device: sourceID.device)
+            try await log.recordCopy(step, copyInode: unrelatedID.inode, device: sourceID.device, volume: sourceID.volume)
         }
         let root = f.root
         let p = parts(f, grants: { [root, destinationRoot] })
@@ -506,13 +509,13 @@ struct RefusalHonestyTests {
             try await log.markStarted(step, original: sourceID, tempPath: box.path, crossVolume: true)
             try f.fm.createDirectory(at: box, withIntermediateDirectories: false)
             let boxID = try #require(FileIdentity.of(box.path))
-            try await log.recordTempIdentity(step, device: boxID.device, inode: boxID.inode)
+            try await log.recordTempIdentity(step, boxID)
             // The file the engine made for the copy, with only the first bytes in it, as a stop in the middle
             // of the copy leaves it. This is what onCopyTarget journals, before any byte is copied.
             let unfinished = box.appendingPathComponent(source.lastPathComponent)
             try Data("the whole".utf8).write(to: unfinished)
             let unfinishedID = try #require(FileIdentity.of(unfinished.path))
-            try await log.recordCopy(step, copyInode: unfinishedID.inode, device: unfinishedID.device)
+            try await log.recordCopy(step, unfinishedID, verified: false)
             // The app stops here. Then someone moves the unfinished file to the destination name.
             try f.fm.moveItem(at: unfinished, to: destination)
         }
@@ -554,11 +557,11 @@ struct RefusalHonestyTests {
             try await log.markStarted(step, original: sourceID, tempPath: box.path, crossVolume: true)
             try f.fm.createDirectory(at: box, withIntermediateDirectories: false)
             let boxID = try #require(FileIdentity.of(box.path))
-            try await log.recordTempIdentity(step, device: boxID.device, inode: boxID.inode)
+            try await log.recordTempIdentity(step, boxID)
             let copy = box.appendingPathComponent(source.lastPathComponent)
             try Data("the whole original, every byte of it".utf8).write(to: copy)
             let copyID = try #require(FileIdentity.of(copy.path))
-            try await log.recordCopy(step, copyInode: copyID.inode, device: copyID.device, verified: true)   // what onCopied writes
+            try await log.recordCopy(step, copyID, verified: true)   // what onCopied writes
             try f.fm.moveItem(at: copy, to: destination)                                                      // the publish
         }
         let root = f.root

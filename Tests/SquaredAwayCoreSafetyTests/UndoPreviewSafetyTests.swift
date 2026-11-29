@@ -395,7 +395,7 @@ struct UndoPreviewSafetyTests {
             OperationLog.Entry(id: entryID, position: 0, kind: "move", fromPath: original.path, toPath: copy.path,
                                state: .pending, crossVolume: false)])
         try await log.markStarted(entryID, original: originalID, crossVolume: true)
-        try await log.recordCopy(entryID, copyInode: copySnapshot.fileID, device: copySnapshot.device)   // since schema 4 a copy is proved by volume and inode
+        try await log.recordCopy(entryID, copyInode: copySnapshot.fileID, device: copySnapshot.device, volume: copySnapshot.volume)   // since 85fd7ee a copy is proved by its volume's UUID and its inode
         try await log.finish(entryID, .done, result: copySnapshot)
         try await log.finishRun(runID, completion: .completed)
     }

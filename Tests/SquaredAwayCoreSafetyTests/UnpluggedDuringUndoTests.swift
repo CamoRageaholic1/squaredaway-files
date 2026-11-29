@@ -35,7 +35,7 @@ struct UnpluggedDuringUndoTests {
             try await log.beginRun(id: runID, date: Date(), ruleSetName: "An undo that stopped half way", entries: [
                 OperationLog.Entry(id: step, position: 0, kind: "move", fromPath: source.path, toPath: copy.path, state: .pending, crossVolume: false)])
             try await log.markStarted(step, original: sourceID, crossVolume: true)
-            try await log.recordCopy(step, copyInode: copyID.inode, device: copyID.device, verified: true)
+            try await log.recordCopy(step, copyID, verified: true)
             try await log.finish(step, .done, result: FileSnapshot.of(copy.path))
             try await log.finishRun(runID, completion: .completed)
             try await log.markUndoing(step)
@@ -62,11 +62,11 @@ struct UnpluggedDuringUndoTests {
         let stored = try #require(try await undoer.recentRuns(limit: 5).first { $0.id == runID })
         let entry = try #require(stored.entries.first)
         print("UNDOING-NOTE copy disk \(state): step after the next launch: \(entry.outcome); run undone: \(stored.isUndone); message: \(entry.message ?? "(none)"); original at its place: \(text(source) ?? "NOTHING"); at the copy's path now: \(text(copy) ?? "nothing")")
-        withKnownIssue("Astra 19:19: an interrupted undo is settled as cleanly undone although its copy is on a disk that is away") {
-            #expect(entry.outcome != .undone, "the step was settled as undone although the copy was never dealt with")
-            #expect(!stored.isUndone, "the run is recorded as undone although the copy is still on the disk that is away")
-            #expect((entry.message ?? "").contains(name), "the step must name the copy that is still on that disk")
-        }
+        // Before 85fd7ee: unplugged, the step was settled undone with no message; with another disk in place,
+        // done with no message (AS-051, Astra 19:19).
+        #expect(entry.outcome != .undone, "the step was settled as undone although the copy was never dealt with")
+        #expect(!stored.isUndone, "the run is recorded as undone although the copy is still on the disk that is away")
+        #expect((entry.message ?? "").contains(name), "the step must name the copy that is still on that disk")
         #expect(text(source) == bytes, "the original must stay at its place")
         if state == .replacedByAnotherDisk { #expect(text(copy) == theirs, "the other disk's own file must not be touched") }
     }

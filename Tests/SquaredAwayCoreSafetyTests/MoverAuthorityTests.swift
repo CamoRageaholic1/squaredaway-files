@@ -344,10 +344,10 @@ struct MoverAuthorityTests {
         let stillSomewhere = inode(planted) == lookAlike || inode(destination.path) == lookAlike
         let originalText = try? f.fm.destinationOfSymbolicLink(atPath: source.path)
         print("AUTHORITY-NOTE AC9 extra attribute: step after apply: \(String(describing: applied?.outcome)) \(applied?.message ?? ""); the look-alike got the destination name: \(published); undo restored \(undone.restored), skipped \(undone.skipped.map { $0.message ?? "" }); the look-alike is still where it was put or at the destination: \(stillSomewhere); the user's link at its place points to: \(originalText ?? "NOTHING")")
-        withKnownIssue("AC9 remainder: a look-alike link with an attribute of its own is taken for the copy, published, and trashed by the undo") {
-            #expect(!published, "a link the engine did not copy got the destination name as this run's copy")
-            #expect(stillSomewhere, "the look-alike link was sent to the Trash by the undo")
-        }
+        // AS-053: before 85fd7ee the look-alike got the destination name and the undo sent it to the Trash.
+        #expect(!published, "a link the engine did not copy got the destination name as this run's copy")
+        #expect(stillSomewhere, "the look-alike link was sent to the Trash by the undo")
+        #expect(applied?.outcome != .done, "the step was recorded done on a copy that is not the engine's")
         // Nothing of the user's is lost either way: the link is at its place, or still where the move put it.
         let atDestinationText = try? f.fm.destinationOfSymbolicLink(atPath: destination.path)
         #expect(originalText == linkText || atDestinationText == linkText, "the user's link is at neither place")

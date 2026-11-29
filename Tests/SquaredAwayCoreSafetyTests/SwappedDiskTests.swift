@@ -115,11 +115,12 @@ struct SwappedDiskTests {
         let sameVolumeNumber = firstDisk.dev == now.dev
         let collided = sameVolumeNumber && (direction == .ontoTheDisk ? (wanted != 0 && planted == wanted) : (theirNumbers?.ino == originalInode))
         print("SWAP-NOTE \(fileSystem) \(direction): the numbers collide: \(collided) (the run's original had inode \(originalInode))")
-        withKnownIssue("AS-052: with another disk at the same place, undo takes a file with the same volume and inode numbers for the run's item") {
-            #expect(theirNow == theirs, "undo touched a file on a disk that was never part of the run")
-            // Nothing of the run's may leave the Mac while the disk it belongs with is unplugged.
-            #expect(direction == .ontoTheDisk || text(macSide) == bytes, "the run's file is gone from the Mac although the disk it came from is unplugged")
-        } when: { collided }
+        // Before 85fd7ee both of these failed whenever the numbers collided (AS-052). They must hold always.
+        #expect(theirNow == theirs, "undo touched a file on a disk that was never part of the run")
+        // Nothing of the run's may leave the Mac while the disk it belongs with is unplugged.
+        #expect(direction == .ontoTheDisk || text(macSide) == bytes, "the run's file is gone from the Mac although the disk it came from is unplugged")
+        // With another disk in place the step cannot be undone: it must be refused, in the preview too.
+        #expect(undone.restored == 0 && preview.blocked.count == 1, "undo acted, or the preview promised an undo, with another disk at the place")
         if let theirNumbers, let after = numbers(onFirstDisk.path) { #expect(after.ino == theirNumbers.ino, "the other disk's file was replaced by another item") }
         if direction == .ontoTheDisk { #expect(text(source) == bytes || undone.restored == 0, "undo reported the original restored but it is not back") }
         #expect(Set(preview.blocked.keys) == Set(undone.skipped.map(\.id)), "the preview and the undo disagree about which steps cannot be undone")

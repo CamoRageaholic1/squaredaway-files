@@ -202,10 +202,10 @@ struct ForeignVolumeTests {
         let preview = try await undoer.undoPreview(for: stored)
         let undone = try await undoer.undo(stored)
         print("FOREIGN-NOTE \(fileSystem) undo of a stored tag step: preview blocked \(preview.blocked.count) \(preview.blocked.values.map { "\($0)" }); undo restored \(undone.restored), skipped \(undone.skipped.map { $0.message ?? "" }); tags on the file now: \(tags())")
-        withKnownIssue("X4 gap: undo of a stored tag step changes an item on a volume the engine refuses to change") {
-            #expect(tags() == ["Preview"], "undo took a tag off a file on a volume the engine refuses to change")
-            #expect(undone.restored == 0, "undo reported a change on a volume the engine refuses to change")
-        }
+        // AS-054: before 85fd7ee undo took the tag off and reported restored 1.
+        #expect(tags() == ["Preview"], "undo took a tag off a file on a volume the engine refuses to change")
+        #expect(undone.restored == 0, "undo reported a change on a volume the engine refuses to change")
+        #expect(preview.blocked.count == 1, "the undo preview must block a step on a volume the engine refuses to change")
         #expect(text(file) == "tagged before the rule", "the file itself must be untouched")
         #expect(Set(preview.blocked.keys) == Set(undone.skipped.map(\.id)), "the preview and the undo disagree about which steps cannot be undone")
     }

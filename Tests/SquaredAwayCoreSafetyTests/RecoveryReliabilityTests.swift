@@ -19,7 +19,7 @@ struct RecoveryReliabilityTests {
             toPath: copy.path, state: .pending, crossVolume: false)
         try await log.beginRun(id: runID, date: Date(), ruleSetName: "Copy cleanup checkpoint", entries: [entry])
         try await log.markStarted(entryID, original: original, crossVolume: true)
-        try await log.recordCopy(entryID, copyInode: copySnapshot.fileID, device: copySnapshot.device)   // since schema 4 a copy is proved by volume and inode
+        try await log.recordCopy(entryID, copyInode: copySnapshot.fileID, device: copySnapshot.device, volume: copySnapshot.volume)   // since 85fd7ee a copy is proved by its volume's UUID and its inode
         try await log.finish(entryID, .done, result: copySnapshot)
         try await log.finishRun(runID, completion: .completed)
         // Model a verified copy whose original never left, then an ordinary locked-file failure
@@ -85,7 +85,7 @@ struct RecoveryReliabilityTests {
             toPath: copy.path, state: .pending, crossVolume: false)
         try await log.beginRun(id: runID, date: Date(), ruleSetName: "Copy cleanup retry", entries: [entry])
         try await log.markStarted(entryID, original: original, crossVolume: true)
-        try await log.recordCopy(entryID, copyInode: copySnapshot.fileID, device: copySnapshot.device)   // since schema 4 a copy is proved by volume and inode
+        try await log.recordCopy(entryID, copyInode: copySnapshot.fileID, device: copySnapshot.device, volume: copySnapshot.volume)   // since 85fd7ee a copy is proved by its volume's UUID and its inode
         try await log.finish(entryID, .done, result: copySnapshot)
         try await log.finishRun(runID, completion: .completed)
         try #require(chflags(copy.path, UInt32(UF_IMMUTABLE)) == 0)
