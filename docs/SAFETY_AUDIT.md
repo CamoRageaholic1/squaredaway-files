@@ -2,6 +2,8 @@
 
 ## Current verdict
 
+**AS-057 (ASTRA'S C2, LOW) IS FIXED AT 52dc132 AND GREEN BY TEST; RED BEFORE THE FIX IS NOT YET SHOWN BY ME (Fable, 2026-11-29 05:20). On the tree at 52dc132: core suite 157 tests in 17 suites PASS (it holds the new displaced-folder cases in `CopyLookTests`), safety suite 194 tests in 37 suites PASS, no known issue. The tag `release-gate-green-4` is still on fa2dd0a (engine 95e9f3d), which does NOT have this fix; the tenth full check on 52dc132 has not run. Still to come: mythos's plain and sanitizer runs, Astra's read of 52dc132 (after 09:57), my red run on a patched copy of 95e9f3d, the tenth full check. The paragraphs below were written before C2.**
+
 **NOTHING IS OPEN FOR A DECISION (Fable, 2026-11-29 01:54): the chief placed AS-056 at 01:29 as BACKLOG P7, after the owner's trial. The tagged v1 (release-gate-green-4, engine 95e9f3d) carries three decided limits a user can meet, all safe: the two untrue refusal sentences of AS-056 (P7), the "folder is no longer added" refusal under a mounted-over copy (P6), and the empty copy folder left after a stop before its identity is journaled (b). The paragraph below is how AS-056 was reported.**
 
 **HISTORY: ONE OBSERVATION WAS OPEN FOR A DECISION (Fable, 2026-11-29 01:27), nothing else open: AS-056, Low, wording only, seen on the tagged engine 95e9f3d: on one disk, when the folder an item was moved into cannot be searched or read, undo is refused correctly but says the item "is no longer at" its place or "is not the one that was moved there". Nothing is changed; the step stays to be undone and the undo finishes once the folder is readable. The chief places it (with BACKLOG P6, or accepted for v1). The ninth-check paragraph below was written before it.**
@@ -679,6 +681,22 @@ All three reproduce on the committed engine 0d432c9 (the commit of the fifth gre
 
 **Fix:** read the added folders again and recompute each item after the previous awaited write.
 
+### AS-057 — Low: a look through a folder that was swapped out during the look is taken as an answer about the recorded place (Astra's C2)
+
+**Severity reason:** nothing is deleted or moved wrongly, and the original is where it should be. What can go wrong is the record: an undo can be settled as "undone" while the copy the run made is still at its recorded name. It needs a rename of the copy's folder in the instant between the engine opening that folder and asking it for the copy, which a person does not do by hand; another program working in the same folder could.
+
+**Status:** FIXED at 52dc132 (opus, 2026-11-29 05:15); GREEN BY TEST after the fix (Fable, 05:20): core suite 157 tests in 17 suites and safety suite 194 tests in 37 suites, both PASS on the tree at 52dc132, no known issue. **Not yet shown by me:** that the new cases FAIL on 95e9f3d. Until then this is "fixed and green", not "verified fixed" in the sense of this audit (a failing test first). Astra reported it from the source and said it was not reproduced at run time. **Owner:** opus (chief 05:02: fixed now, the C1 way; plan agreed by Astra and fable-review 05:03-05:06). **Found by:** Astra, source read of 85fd7ee..95e9f3d, 2026-11-29 04:59. Class read of the fix: fable-review 05:15, closed by his source read. **Where (at 95e9f3d):** `FileOps.swift:131-136`, the branch of `FileOps.look` for a name that was found: it returned "present" from the folder it held without checking that this folder was still the one at the recorded path. Only the "not found" branch (`:137-145`) checked that. A different item seen there is treated as "the copy is gone" by `OperationUndoer.swift:223/:304` and `Recovery.swift:203`, and `Recovery.swift:254` then settles the undo as undone.
+
+**Failing test (opus's, in the core suite, not in mine):** `CopyLookTests`, the cases `parentReplacedOverAnother` (the copy's folder renamed away, a new folder at its path holds the copy, another file takes the copy's name in the old folder) and `parentReplacedWithCopy` (the folder renamed away still holding the copy; the new folder is empty), made with the engine's test seam between the open and the lookup. They run through the look itself (12 cases), a live undo at its first and at its last look (4 cases), an undo stopped mid-way (12 cases), a move stopped after its verified copy, and the recovery report's two looks (2 + 2). All pass at 52dc132.
+
+**Impact, in plain words:** if another program renames the folder holding the copy at exactly the wrong instant during an undo, History could say "undone" while the second copy of the file is still on the disk.
+
+**Fix (as built):** one check inside the look, used for both definite answers: the recorded folder, opened again the same way, must be the folder that was asked (same disk by its UUID, same inode, the same names missing below it). If not, the answer is "unknown" ("… changed while it was checked"), and unknown is never undone and never skipped. No caller was changed.
+
+**Limit that stays, stated in the source:** a change AFTER that second check is not seen.
+
+**Not tested by me:** I wrote no test for this. The cases need the engine's seam to place the rename between two system calls; my suite has no way to do that without it.
+
 ### AS-056 — Low, OBSERVATION for a decision: on one disk, a refused undo says the item "is no longer at" its place, or "is not the one that was moved there", when it only could not be read
 
 **Severity reason:** nothing is done wrongly: the undo is refused, nothing is restored, the preview and the undo agree, the step stays to be undone, and once the folder is readable again the same undo finishes. Only the sentence is untrue. It tells the user that a file is gone, or was replaced, when the file is there and is the one; a person could go looking for a lost file that is not lost. Same family as the wording the chief placed in BACKLOG P6 (a refusal that is safe and gives a wrong reason), and the words-only remainder of AS-055's rule ("cannot be read" is not "is not there") on the same-disk path, which AS-055's fix did not touch.
@@ -713,7 +731,7 @@ The six cases in bold are the finding. The refusals in the other three hidden ca
 
 **Fix (opus's agreed plan):** one look at the copy that answers absent, present, away or unknown. Gone only when the kernel says "no such file" through a folder held open on the copy's own volume; any other error, a folder that cannot be opened, or an answer without a usable volume is unknown. Unknown is never undone and never skipped: the step stays to be undone or needs checking, and names the copy.
 
-**Not tested by me:** an error that appears only at the action after the preview succeeded; a read error other than "permission denied" (it needs a seam); a volume that reports no UUID; a changed parent name during the look.
+**Not tested by me:** an error that appears only at the action after the preview succeeded; a read error other than "permission denied" (it needs a seam); a volume that reports no UUID; a changed parent name during the look (that last one became Astra's C2, AS-057 above).
 
 ### AS-054 — Low: recovery and the undo of a stored tag step change a volume the engine refuses to change (Astra's X4 coverage gap)
 
