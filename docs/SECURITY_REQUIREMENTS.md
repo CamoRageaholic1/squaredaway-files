@@ -277,6 +277,11 @@ unproved. The lines below are what closed it at `2b5b775`. Checks named without 
   another disk mounted there, a path that changed during the look) is UNKNOWN, and unknown never ends as "undone"
   or "skipped": the step stays to be undone or uncertain, and its message names the copy's path and the reason.
   The look opens folders only, never the item (SR-I9), and follows no link.
+  **Sharpened at `52dc132` (C2, the audit's AS-057, the second vendor's read of 04:59):** the same proof is
+  required for EVERY definite answer, not only "absent". "Present" (the copy, or another item at its name) also
+  counts only when the recorded path, opened again, still leads to the folder the answer came from; a "different
+  item" answer ends in the same "gone" as "absent" and so needs the same proof. The general rule this stands for:
+  two answers that lead to the same act need the same proof. Named limit: a swap after the confirmation.
   **Check (neither is mine):** core suite `CopyLookTests` (the engine lead's: every outcome of the look, some by
   the seam) and safety suite `UnreadableCopyTests` (the data-integrity lead's: 15 cases over a folder that cannot
   be searched, one that cannot be opened, another disk mounted over the copy, with controls, without the seam);

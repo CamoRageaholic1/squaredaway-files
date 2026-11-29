@@ -11,7 +11,21 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 05:05: THE SECOND VENDOR READ `95e9f3d`
+**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 05:30: on the engine lead's `52dc132`
+(the fix for C2, the audit's AS-057) my suite passes in all three builds: 162 tests in 31 suites, plain,
+ThreadSanitizer and AddressSanitizer, no reports, no known issue, every fence at 0 unreviewed and unchanged
+(jailed, one at a time, on the committed tree `d33a839`). The change is one check inside the look, shared by both
+definite answers: "nothing there" and "something there" now each count only when the recorded folder, opened
+again, is still the one the answer came from; otherwise the answer is "unknown" and the step stays open, naming
+the copy. No caller changed. I read it; this time I checked it against the first reader's table of what each
+answer means to each of the five callers, which is the step I skipped at 00:30. The behaviour is shown by the
+engine lead's core tests (13 new cases that fail on the old code, by his run) and the data-integrity lead's two
+suites (157 and 194, green); the first reader closed the class by source read. In two of my three runs the two
+test disks got the same volume number. STILL OUTSTANDING: the tenth full check (next), the second vendor's read
+of `52dc132` (after 09:57; by the owner's rule the tag does not wait for it, and she has found something on every
+read so far, C2 included), the owner's written acceptance of SEC-042, SEC-043 and the leftover limit. No finding
+of mine is open. My answer is unchanged: yes for the owner's own trial with a backup, on the internal disk; not
+yet for anyone else.** **2026-11-29 05:05: THE SECOND VENDOR READ `95e9f3d`
 (04:59) AND AGAIN FOUND ONE THING: C2, Low, a source finding, not yet shown by a test. The fix for C1 holds by her
 read (an unreadable copy, or one whose disk gives no identity, is no longer taken as gone). What is left is the
 other answer of the same look: when the look FINDS something at the copy's name and it is a different item, undo
@@ -963,6 +977,14 @@ All retests ran inside the write jail against committed code (commit in the Stat
   no network framework linked. The only environment reads left are inside `#if DEBUG`.
 
 ## Checked and found clean
+- **`52dc132` (C2 / AS-057), read 2026-11-29 05:15, against the table of answers.** `FileOps.look` has four
+  answers and six call sites. After this commit both definite answers (absent, present) are given only when
+  `stillLeadsToHeld` holds: the recorded parent, opened again the same way, is the held folder by volume and
+  inode with the same names missing below it. Away and unknown only ever refuse or keep a step open. So no call
+  site can turn a look through a displaced folder into "gone", "not there", or "is at this path". No new place
+  where anything is changed; no new open of an item; no new direct comparison of numbers (the confirmation goes
+  through `isSameItem`); the seam is unchanged. Limit, named by all three readers: a swap AFTER the confirmation
+  is not seen. Not checked by me: that the 13 new core cases fail on the old code (the engine lead's run).
 - **`95e9f3d` (C1 / AS-055), read 2026-11-29 00:30 to 00:50, from the security seat.** `FileOps.look` and its six
   call sites (undo's preview and its action, the settling of an interrupted undo, the settling of a move stopped
   after its verified copy, and two in the recovery sheet, which still asks "is this place inside the added
