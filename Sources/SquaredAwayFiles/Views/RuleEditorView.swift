@@ -11,6 +11,7 @@ struct RuleEditorView: View {
     private let nameState: State<String>
     private let rulesState: State<[RuleDraft]>
     private let selectionState: State<UUID?>
+    private let confirmDiscardState = State(initialValue: false)
     private var name: String { get { nameState.wrappedValue } nonmutating set { nameState.wrappedValue = newValue } }
     private var rules: [RuleDraft] { get { rulesState.wrappedValue } nonmutating set { rulesState.wrappedValue = newValue } }
     private var selection: UUID? { get { selectionState.wrappedValue } nonmutating set { selectionState.wrappedValue = newValue } }
@@ -59,7 +60,14 @@ struct RuleEditorView: View {
                         .foregroundStyle(.orange)
                 }
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel", role: .cancel) {
+                    if RuleSetEdits.hasChanges(original: original, name: name, drafts: rules) {
+                        confirmDiscardState.wrappedValue = true
+                    } else {
+                        dismiss()
+                    }
+                }
+                .keyboardShortcut(.cancelAction)
                 Button("Save") {
                     model.saveRuleSet(RuleSet(id: original.id, name: name.trimmingCharacters(in: .whitespaces),
                                               rules: rules.map(\.rule)))
@@ -70,6 +78,13 @@ struct RuleEditorView: View {
             .padding()
         }
         .frame(minWidth: 760, idealWidth: 860, minHeight: 520, idealHeight: 600)
+        .interactiveDismissDisabled(RuleSetEdits.hasChanges(original: original, name: name, drafts: rules))
+        .confirmationDialog("Discard your changes to this rule set?", isPresented: confirmDiscardState.projectedValue) {
+            Button("Keep Editing", role: .cancel) {}
+            Button("Discard", role: .destructive) { dismiss() }
+        } message: {
+            Text("The rules you changed here are not saved. No file is touched either way.")
+        }
     }
 
     // MARK: Rule list

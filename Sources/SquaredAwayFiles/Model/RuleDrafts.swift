@@ -225,3 +225,11 @@ struct RuleDraft: Identifiable, Hashable {
     }
     var isValid: Bool { validationErrors.isEmpty }
 }
+
+/// U5: whether the editor holds anything Cancel or Escape would lose. Compares what Save would write with the
+/// original, so opening a rule set and closing it unchanged asks nothing.
+enum RuleSetEdits {
+    static func hasChanges(original: RuleSet, name: String, drafts: [RuleDraft]) -> Bool {
+        name.trimmingCharacters(in: .whitespaces) != original.name || drafts.map(\.rule) != original.rules
+    }
+}

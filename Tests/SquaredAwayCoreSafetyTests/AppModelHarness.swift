@@ -178,6 +178,16 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         await service.drain()
     }
 
+    /// U5: Cancel asks only when something would be lost; an unchanged rule set closes at once.
+    @Test func cancelAsksOnlyWhenRulesChanged() throws {
+        let set = RuleSet(name: "Downloads", rules: [RuleDraft.blank().rule])
+        var drafts = set.rules.map(RuleDraft.init)
+        #expect(!RuleSetEdits.hasChanges(original: set, name: "Downloads", drafts: drafts))
+        #expect(RuleSetEdits.hasChanges(original: set, name: "Downloads 2", drafts: drafts))
+        drafts.append(RuleDraft.blank())
+        #expect(RuleSetEdits.hasChanges(original: set, name: "Downloads", drafts: drafts))
+    }
+
     /// AS-021: a run cut short by Quit, a crash or power loss can only be reported if launch asks the
     /// journal about the last run (which is also what makes the engine settle interrupted work).
     @Test func launchReadsTheLastRun() async throws {
