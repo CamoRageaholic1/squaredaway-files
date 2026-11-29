@@ -248,7 +248,7 @@ struct NoRulesHint: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "list.bullet.rectangle").foregroundStyle(.secondary).accessibilityHidden(true)
-            Text("No rules yet. Make a rule set to see what it would do to this folder.").font(.callout)
+            Text("No rule set yet. \(Words.ruleSet) Make one to see what it would do to this folder.").font(.callout)
             Spacer()
             Button("New Rule Set\u{2026}") { model.newRuleSet() }
         }

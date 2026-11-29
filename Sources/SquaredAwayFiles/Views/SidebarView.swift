@@ -21,6 +21,11 @@ struct SidebarView: View {
                 }
             }
             Section("Rule Sets") {
+                if model.ruleSets.isEmpty {
+                    Text(Words.ruleSet).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("New Rule Set\u{2026}") { model.newRuleSet() }.buttonStyle(.link)
+                }
                 ForEach(model.ruleSets) { set in
                     let active = set.id == model.activeRuleSetID
                     Label {

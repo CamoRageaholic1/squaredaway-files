@@ -118,7 +118,7 @@ private struct PreviewContent: View {
             Divider()
             HStack {
                 if !session.plan.items.isEmpty {
-                    Text("Nothing changes until you click Apply. Every run can be undone.")
+                    Text("Nothing changes until you click Apply. \(Words.run)")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()

@@ -113,6 +113,13 @@ struct AlertInfo: Identifiable {
     var message: String
 }
 
+/// U6: one plain sentence for each word the app uses that a newcomer will not know, said where it first appears.
+enum Words {
+    static let ruleSet = "A rule set is a list of rules for tidying a folder."
+    static let run = "Applying a preview is one run. Undo Last Run puts back everything that run changed."
+    static let nothingToUndo = "Nothing to undo. You have not applied any changes yet, or they are already undone."
+}
+
 @MainActor
 @Observable
 final class AppModel {
@@ -804,7 +811,7 @@ final class AppModel {
                 }
                 guard endRequest(generation) else { return }
                 guard let run = candidate else {
-                    alert = AlertInfo(title: "Nothing to undo", message: "No applied run is left to reverse.")
+                    alert = AlertInfo(title: "Nothing to undo", message: Words.nothingToUndo)
                     return
                 }
                 presentUndo(run)

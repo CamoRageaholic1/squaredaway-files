@@ -188,6 +188,13 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         #expect(RuleSetEdits.hasChanges(original: set, name: "Downloads", drafts: drafts))
     }
 
+    /// U6: the two words a newcomer meets first are each explained in one plain sentence.
+    @Test func ruleSetAndRunAreExplained() {
+        #expect(Words.ruleSet.hasPrefix("A rule set is"))
+        #expect(Words.run.contains("one run") && Words.run.contains("Undo Last Run"))
+        #expect(Words.nothingToUndo.hasPrefix("Nothing to undo."))
+    }
+
     /// AS-021: a run cut short by Quit, a crash or power loss can only be reported if launch asks the
     /// journal about the last run (which is also what makes the engine settle interrupted work).
     @Test func launchReadsTheLastRun() async throws {
