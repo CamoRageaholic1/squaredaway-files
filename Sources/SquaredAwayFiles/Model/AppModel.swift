@@ -116,7 +116,7 @@ struct AlertInfo: Identifiable {
 /// U6: one plain sentence for each word the app uses that a newcomer will not know, said where it first appears.
 enum Words {
     static let ruleSet = "A rule set is a list of rules for tidying a folder."
-    static let run = "Applying a preview is one run. Undo Last Run puts back everything that run changed."
+    static let run = "Applying a preview is one run. Undo Last Run puts back what that run changed, and lists anything it cannot."
     static let nothingToUndo = "Nothing to undo. You have not applied any changes yet, or they are already undone."
 }
 
