@@ -183,4 +183,97 @@ struct UnreadableCopyTests {
             }
         }
     }
+
+    enum FolderState: String, CaseIterable, Sendable {
+        case notSearchable, notReadable, readable
+        var mode: mode_t? { self == .notSearchable ? 0o400 : self == .notReadable ? 0o100 : nil }
+    }
+
+    /// The same question on ONE volume (pool, 2026-11-29, after AS-055): fable-review's miss was "what a FAILED
+    /// read is taken to mean", and AS-055 covered the copy on another disk. Here an item was moved into a folder
+    /// on the same disk, and that folder then cannot be searched (r--) or cannot be opened (--x). The rule is the
+    /// same and is stated on the disk, not on the engine's path through it: the record must match where the item
+    /// is. While the item is still where the run put it, the step is never undone and never "nothing was done";
+    /// a refused undo restores nothing and agrees with its preview; once the folder is readable again a step
+    /// left to be undone can be undone.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil), arguments: FolderState.allCases, Moment.allCases)
+    func anItemThatCannotBeReadOnTheSameDiskIsNotTakenAsGone(_ state: FolderState, _ moment: Moment) async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        func text(_ url: URL) -> String? { try? String(contentsOf: url, encoding: .utf8) }
+        let kept = f.root.appendingPathComponent("kept-\(UUID().uuidString)", isDirectory: true)
+        try f.fm.createDirectory(at: kept, withIntermediateDirectories: false)
+        defer { chmod(kept.path, 0o700) }
+        let name = "unreadable-\(UUID().uuidString).txt", bytes = "moved inside one disk"
+        let source = try f.file(name, bytes), moved = kept.appendingPathComponent(name)
+        let sourceID = try #require(FileIdentity.of(source.path))
+        let runID = UUID(), step = UUID()
+        do {
+            let log = OperationLog(supportDirectory: f.support)
+            try await log.beginRun(id: runID, date: Date(), ruleSetName: "An item that cannot be read", entries: [
+                OperationLog.Entry(id: step, position: 0, kind: "move", fromPath: source.path, toPath: moved.path, state: .pending, crossVolume: false)])
+            try await log.markStarted(step, original: sourceID, crossVolume: false)
+            try f.fm.moveItem(at: source, to: moved)
+            if moment != .nextLaunchAfterAnInterruptedMove {
+                try await log.finish(step, .done, result: FileSnapshot.of(moved.path))
+                try await log.finishRun(runID, completion: .completed)
+            }
+            if moment == .nextLaunchAfterAnInterruptedUndo { try await log.markUndoing(step) }
+        }
+        if let mode = state.mode {
+            try #require(chmod(kept.path, mode) == 0)
+            var st = stat()
+            let answer = lstat(moved.path, &st), code = errno
+            if state == .notSearchable { try #require(answer != 0 && code == EACCES, "precondition: reading the item must fail with EACCES") }
+            else { try #require(answer == 0, "precondition: the item must still answer by its path") }
+        }
+        let root = f.root
+        let undoer = OperationUndoer(log: OperationLog(supportDirectory: f.support), grantedRoots: { [root] })
+        var stored = try #require(try await undoer.recentRuns(limit: 5).first { $0.id == runID })
+        var restored: Int?, said: [String] = [], previewAgrees = true, blocked = 0
+        if moment == .liveUndo {
+            let preview = try await undoer.undoPreview(for: stored)
+            let report = try await undoer.undo(stored)
+            restored = report.restored; blocked = preview.blocked.count
+            said = preview.blocked.values.map { "\($0)" } + report.skipped.map { $0.message ?? "" }
+            previewAgrees = Set(preview.blocked.keys) == Set(report.skipped.map(\.id))
+            stored = try #require(try await undoer.recentRuns(limit: 5).first { $0.id == runID })
+        }
+        let entry = try #require(stored.entries.first)
+        said.append(entry.message ?? "")
+        chmod(kept.path, 0o700)
+        let movedNow = text(moved), sourceNow = text(source)
+        print("UNREADABLE-NOTE one disk, folder \(state), \(moment): step \(entry.outcome); run undone: \(stored.isUndone); preview blocked \(blocked); restored \(restored.map(String.init) ?? "-"); said: \(said.filter { !$0.isEmpty }); where the run put it: \(movedNow == nil ? "NOT THERE" : "STILL THERE"); at its original place: \(sourceNow == nil ? "nothing" : "THE ITEM")")
+
+        // The record must match the disk.
+        #expect((movedNow == bytes) != (sourceNow == bytes), "the item must be at exactly one of its two places, whole")
+        if movedNow == bytes {
+            #expect(entry.outcome != .undone && !stored.isUndone, "recorded as undone, but the item is still where the run put it")
+            #expect(entry.outcome != .skipped, "recorded as 'nothing was done', but the item was moved")
+            if moment == .liveUndo {
+                #expect(restored == 0, "undo reported the step undone although the item did not move back")
+                #expect(previewAgrees, "the preview and the undo disagree about this step")
+            }
+            // A refused undo must give a reason. WHICH reason is not pinned here: on 95e9f3d the r-- folder gets
+            // "It is no longer at …" and the --x folder "… is not the one that was moved there", both said of an
+            // item that is there and is the one (AS-056, an observation for a decision). After a stop, a --x
+            // folder on one disk is still read (by its path, with a folder on that disk held), so "done" with
+            // no message is simply true there; an r-- folder gives needsRecovery with no message on the step.
+            if state != .readable, moment == .liveUndo { #expect(said.contains { !$0.isEmpty }, "a refused undo must say why") }
+        } else {
+            #expect(entry.outcome == .undone, "the item is back at its original place, so the step is undone")
+            if moment == .liveUndo { #expect(restored == 1) }
+        }
+        if state == .readable {
+            // Controls: a readable folder behaves as always.
+            if moment == .liveUndo { #expect(sourceNow == bytes, "control: undo puts a readable item back") }
+            else { #expect(movedNow == bytes && entry.outcome == .done, "control: the moved item is found and the step is done") }
+        } else if movedNow == bytes, entry.outcome == .done {
+            // Readable again: a step left to be undone can now be undone.
+            let again = try await undoer.undo(try #require(try await undoer.recentRuns(limit: 5).first { $0.id == runID }))
+            let after = try #require(try await undoer.recentRuns(limit: 5).first { $0.id == runID })
+            print("UNREADABLE-NOTE one disk, folder \(state), \(moment): readable again, undo once more: restored \(again.restored), skipped \(again.skipped.map { $0.message ?? "" }); step \(String(describing: after.entries.first?.outcome)); at its original place: \(text(source) == nil ? "nothing" : "THE ITEM")")
+            #expect(again.restored == 1 && after.entries.first?.outcome == .undone && text(source) == bytes, "readable again, the undo must finish")
+        }
+    }
 }

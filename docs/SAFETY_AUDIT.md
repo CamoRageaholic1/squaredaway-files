@@ -2,6 +2,8 @@
 
 ## Current verdict
 
+**ONE OBSERVATION OPEN FOR A DECISION (Fable, 2026-11-29 01:27), nothing else open: AS-056, Low, wording only, seen on the tagged engine 95e9f3d: on one disk, when the folder an item was moved into cannot be searched or read, undo is refused correctly but says the item "is no longer at" its place or "is not the one that was moved there". Nothing is changed; the step stays to be undone and the undo finishes once the folder is readable. The chief places it (with BACKLOG P6, or accepted for v1). The ninth-check paragraph below was written before it.**
+
 **NINTH FULL CHECK GREEN (Fable, 2026-11-29 01:18) on HEAD fa2dd0a, engine and scripts identical to 95e9f3d: `scripts/check.sh` exit 0, every step PASS; core 153, safety 193, security 162, app model 17, soak 1; no known issue in any suite. Live heap flat (1850, 1878, 1857 KB over three cycles of 100000 items); peak footprint 445, 376, 282 MB reported, not judged. The soak took 1633 s (eighth 1877 s, seventh 1672 s; one run each): the slow first cycle of the eighth did not repeat. The AS-055 test without its wrapper is inside this checked commit. NO FINDING IS OPEN IN THIS FILE. Not covered: the collided disk cases in a whole run (Mythos's runs had them; my runs of the two disk suites alone were on 85fd7ee), sanitizer runs (Mythos), the sandboxed app (Sonnet), Astra's read of 95e9f3d, an injected I/O error and a volume without a UUID for AS-055 (Opus's core tests, not read by me), rendered windows, real privacy prompts, real iCloud placeholders, power loss, a real failing disk, a real USB stick, block-level clones, network volumes. Decided limits that stand: the leftover copy folder after a stop before its identity is journaled (b), and the wording of a live undo under a mounted-over copy (backlog P6). It is not a clearance to distribute.**
 
 **AS-055 VERIFIED FIXED at 95e9f3d (Fable, 2026-11-29 00:33). NO FINDING IS OPEN IN THIS FILE. All 15 cases of `UnreadableCopyTests` pass without the known-issue wrapper: a copy that cannot be read or proved is never taken as gone; the step stays to be undone or needs checking, names the copy and gives the true reason; once the copy can be read again the undo finishes. Every case was seen failing on 85fd7ee first. When this was written no full check had run on 95e9f3d (the ninth, above, has since); the tag `release-gate-green-3` is on d530e45 (engine 85fd7ee), which HAS this fault. Not covered by my test: an error that appears only at the action, read errors other than "permission denied", a volume without a UUID (opus's core tests name these; I have not run or read them). The paragraphs below are the history.**
@@ -674,6 +676,18 @@ All three reproduce on the committed engine 0d432c9 (the commit of the fifth gre
 **Failing test:** `CheckAgainSafetyTests.checkAgainDoesNotSettleAnItemWhoseFolderWasRemovedMeanwhile`: two unproven steps in two added folders; a second connection holds the journal's write lock while Check Again runs; the second folder is removed from the grants during the wait. The call waited 0.68 s, and the second step was recorded done.
 
 **Fix:** read the added folders again and recompute each item after the previous awaited write.
+
+### AS-056 — Low, OBSERVATION for a decision: on one disk, a refused undo says the item "is no longer at" its place, or "is not the one that was moved there", when it only could not be read
+
+**Severity reason:** nothing is done wrongly: the undo is refused, nothing is restored, the preview and the undo agree, the step stays to be undone, and once the folder is readable again the same undo finishes. Only the sentence is untrue. It tells the user that a file is gone, or was replaced, when the file is there and is the one; a person could go looking for a lost file that is not lost. Same family as the wording the chief placed in BACKLOG P6 (a refusal that is safe and gives a wrong reason), and the words-only remainder of AS-055's rule ("cannot be read" is not "is not there") on the same-disk path, which AS-055's fix did not touch.
+
+**Status:** OPEN as an observation, seen by Fable 2026-11-29 01:27 on the tagged engine 95e9f3d; not carried as a known issue, because no test expectation fails: the test pins the behaviour, not the wording. **Owner:** the chief, to place (fix with P6, or accept for v1). **Found by:** Fable, pool, by test.
+
+**Where it shows:** `UnreadableCopyTests.anItemThatCannotBeReadOnTheSameDiskIsNotTakenAsGone` (9 cases, all pass), in its printed lines. An item moved into a folder on the same disk; the folder then loses search permission (r--) or read permission (--x). Live undo, r--: "It is no longer at <the path where it is>." Live undo, --x: "The item at <path> is not the one that was moved there; it was left alone." After an interrupted undo with the r-- folder the step is needsRecovery with no sentence on the step at all (the recovery sheet was not asked by this test); after an interrupted move it says "Interrupted mid-step; where this item is cannot be proven, so undo leaves it alone.", which is true.
+
+**Impact, in plain words:** if a folder's permissions are odd, Undo declines (correctly) but may say the file is no longer there. It is.
+
+**Fix, if wanted:** use the same three-way look for the item of a same-disk step as AS-055 gave the copy: "could not be checked (Permission denied) … undo again once it can be read."
 
 ### AS-055 — Low: a copy that cannot be read or proved is taken as gone, and the step is settled as if nothing were left (Astra's C1)
 
