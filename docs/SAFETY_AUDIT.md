@@ -712,6 +712,8 @@ All three reproduce on the committed engine 0d432c9 (the commit of the fifth gre
 
 **Why, by reading only:** the copy on the disk no longer matches the journaled volume number, so the cleanup treats it as not this run's copy and leaves it. That rule is right (it is the AS-040 fix). What is missing is saying so.
 
+**The same fault in an interrupted undo (Astra, 19:19; reproduced by Fable 19:37 on the tagged engine 2b5b775):** `UnpluggedDuringUndoTests.anInterruptedUndoIsNotSettledAsUndoneWhileItsCopyIsOnADiskThatIsAway`, journal seeded with the engine's own calls up to `markUndoing`: the original is back, the verified copy is still on the disk, and the app stopped there. With the copy's disk UNPLUGGED, the next launch settles the step as `undone`, with no message: the copy was never dealt with and nothing names it. With ANOTHER disk at the place whose own file has the same numbers, the step is settled `done` (to be retried), again with no message; that retry would then act on the other disk's file (AS-052). Carried as a known issue. What must be true: the step stays open (not undone) and its message names the copy that is on the disk that is away.
+
 **Fix:** when the copy cannot be proven after the original is back, the step must not be reported cleanly undone, and its message must name the copy left at its path (as AS-028 does for a copy in a folder that is no longer added); the undo preview should say the same before. Knowing a disk by something that survives a re-plug (the volume's UUID) would let the undo finish, and is a bigger change.
 
 ### AS-050 — Low: the preview of a move or a rename opens the item it only plans to act on (fable-review's X5)
