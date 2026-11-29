@@ -11,7 +11,20 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 05:30: on the engine lead's `52dc132`
+**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 06:25: the tenth full check is green on
+the tree at `52dc132` (reported by the data-integrity lead at 06:03: every step passed, core 157, safety 194,
+security 162, app model 17, soak flat at 1580 s, no known issue in any suite), and the chief tagged
+`release-gate-green-5` on it at 06:06. C2 is verified fixed the full way: the new cases fail on the old code (the
+data-integrity lead's run, 26 issues, all in the two swapped-folder cases) and pass on the fix. No finding of
+mine is open; none is open in the safety audit. SINCE THE TAG the engine has changed again, WORDS ONLY
+(`ae60574`: 15 lines of sentences in four engine files, plus one app view): I read the diff and it changes no
+logic, only what the app says; I have not run my suite on it and was not routed to; the eleventh full check, which
+tags the trial build, will run it. Not covered by anything, unchanged: the second vendor's read of `52dc132`
+(after 09:57), a real failing disk, a real stick, a real iCloud placeholder, power loss, the rendered windows,
+the real privacy prompts, clones, network disks. Waiting on the owner: written acceptance of SEC-042, SEC-043
+and the leftover limit. My answer: yes for the owner's own trial with a backup, on the internal disk; not yet
+for anyone else. The gate's own last line stands: not permission to distribute.** **2026-11-29 05:30: on the
+engine lead's `52dc132`
 (the fix for C2, the audit's AS-057) my suite passes in all three builds: 162 tests in 31 suites, plain,
 ThreadSanitizer and AddressSanitizer, no reports, no known issue, every fence at 0 unreviewed and unchanged
 (jailed, one at a time, on the committed tree `d33a839`). The change is one check inside the look, shared by both
