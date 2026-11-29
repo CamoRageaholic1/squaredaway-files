@@ -11,7 +11,19 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 01:20: the ninth full check is green on
+**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 05:05: THE SECOND VENDOR READ `95e9f3d`
+(04:59) AND AGAIN FOUND ONE THING: C2, Low, a source finding, not yet shown by a test. The fix for C1 holds by her
+read (an unreadable copy, or one whose disk gives no identity, is no longer taken as gone). What is left is the
+other answer of the same look: when the look FINDS something at the copy's name and it is a different item, undo
+and recovery take the copy as gone; but only the "nothing there" answer is checked against the recorded path
+afterwards, the "something else there" answer is not. So if the copy's folder is swapped for another in the
+instant between opening it and asking for the name, a different item in the old folder reads as "the copy is
+gone", and the step can end as undone while the real copy sits at its recorded place in the new folder. Nothing
+is moved or lost by it; the history would say undone with a copy left behind. It needs a folder swapped inside
+one look, on the copy's own disk. The engine tagged `release-gate-green-4` therefore has one Low open by source
+read; the chief routes it. I READ THAT FUNCTION AT 00:30 AND DID NOT SEE THIS (see "Mistakes of mine"). My answer
+is unchanged: yes for the owner's own trial with a backup, on the internal disk; not yet for anyone else.**
+**2026-11-29 01:20: the ninth full check is green on
 `fa2dd0a` (engine `95e9f3d`; reported by the data-integrity lead at 01:18): every step passed, core 153, safety
 193, security 162 (my suite as it stands, with the fences for this engine), app model 17, the soak flat and no
 slower than before the volume change (1633 s; the eighth check's 1877 s did not repeat). No known issue in any
@@ -964,6 +976,9 @@ All retests ran inside the write jail against committed code (commit in the Stat
   only if something set it: `theTestSeamsInTheChokePointAreNeverSetByShippedCode` holds that nothing under
   `Sources/` does. Not checked by me: the wording of the new sentences in the window; behaviour on a real failing
   disk (the I/O error is only injected, in the engine lead's tests).
+  **NOT CLEAN AFTER ALL (05:05): the second vendor's C2.** The sentence above about "absent" is true and is half
+  of what needed checking: a "present, different item" answer is also taken as "gone" by undo and recovery, and
+  that answer is not checked against the recorded path. See the verdict at the top and "Mistakes of mine".
 - **No network, no process, no script surface** (source tripwires over all of `Sources/`; release binary links and
   symbols). One reviewed exception since Phase D (fadf6e2, 6b6a93a): the "Open Privacy Settings" button calls
   `NSWorkspace.shared.open` once. `SourceSurfaceTests.privacySettingsLinksAreFixedSystemAddresses` allows exactly
@@ -1377,6 +1392,13 @@ All retests ran inside the write jail against committed code (commit in the Stat
 - Apple's frameworks and Quick Look generators: out of scope (`THREAT_MODEL.md`).
 
 ## Mistakes of mine this pass (so nobody repeats them)
+- I read `FileOps.look` at `95e9f3d` and wrote it up as clean; the second vendor found C2 in it four hours later.
+  I checked what the "absent" answer requires (the recorded path must lead to the same folder again) and listed
+  the one comparison in the "present" branch as reviewed, with its reason. I did not ask what each ANSWER IS TAKEN
+  TO MEAN by its callers: "present, but a different item" is taken as "the copy is gone", exactly like "absent",
+  and it is not bound to the recorded path. The first reader made the same kind of miss on C1 ("what a failed
+  read is taken to mean"). For a function that returns a verdict: list every answer, then for each caller what it
+  does with each answer, and require the same proof for any two answers that lead to the same act.
 - A status line of mine set off two watchers, 2026-11-29 00:37 to 00:42. My MACHINE TAKEN line named the
   hand-over phrase for the full check in its "next" field. The chief's watcher and the data-integrity lead's both
   fired on the words, and the chief nudged for a full check while my sanitizer builds were running and one of my
