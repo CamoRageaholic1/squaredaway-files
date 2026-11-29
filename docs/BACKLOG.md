@@ -130,3 +130,7 @@ The suites attack a file-moving engine and run outside the agent sandboxes. A bu
 - A torture-tree generator for manual testing in a temp directory: symlink loops, packages, odd names, placeholders (astra or mythos, under your own test folder).
 - Accessibility pass on the app with VoiceOver labels listed per view (sonnet builds, grok reviews wording).
 - Read another pane's newest commits and report anything wrong.
+
+## COPY (from sonnet's 2026-11-29 read of the AS-055 sentences, docs/UX_COPY_REVIEW.md; wording only, after the tag)
+- Engine (opus): `FileOps.look` reasons: drop "record" and the circular "does not say which disk it is"; "once the copy can be read"; "change" not "step"; "Check Again" spelled as the button; the "where it could be looked for" sentence (RecoveryReporting.swift line 153).
+- App (sonnet): `~/` for the home folder in the recovery explanation, and one line saying how to add a folder back (items 6 and 7 of the review).
