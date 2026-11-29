@@ -136,7 +136,7 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         model.ruleSets = []; model.activeRuleSetID = nil
         #expect(model.ruleSetMenuTitle == "No rule set loaded")
         #expect(model.ruleSetMenuHelp.contains("tells SquaredAway Files how to tidy a folder"))
-        #expect(model.previewDisabledReason == "Import or choose a rule set first")
+        #expect(model.previewDisabledReason == "Make a rule set first, or import one")
         model.selectedRoot = nil
         #expect(model.previewDisabledReason == "Add a folder first")
         model.selectedRoot = ModelProbeEngine.root

@@ -53,8 +53,8 @@ struct ContentView: View {
                     .pickerStyle(.inline)
                     Divider()
                 }
-                Button("Import Rule Set\u{2026}") { model.importRuleSet() }
                 Button("New Rule Set\u{2026}") { model.newRuleSet() }
+                Button("Import Rule Set\u{2026}") { model.importRuleSet() }
             } label: {
                 Text(model.ruleSetMenuTitle)
             }

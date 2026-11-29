@@ -238,7 +238,7 @@ final class AppModel {
     var previewDisabledReason: String? {
         if isBusy { return "Wait for the current task to finish" }
         if selectedRoot == nil { return "Add a folder first" }
-        if activeRuleSet == nil { return "Import or choose a rule set first" }
+        if activeRuleSet == nil { return ruleSets.isEmpty ? "Make a rule set first, or import one" : "Choose a rule set first" }
         return nil
     }
     /// True while any sheet is up, any request is in flight, or the app is quitting. Every command that starts
@@ -591,6 +591,7 @@ final class AppModel {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.prompt = "Import"
+        panel.message = "Choose a rule set file (.json) exported from \(AppInfo.name)."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task {
             do {
