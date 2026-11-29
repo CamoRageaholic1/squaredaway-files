@@ -265,6 +265,24 @@ unproved. The lines below are what closed it at `2b5b775`. Checks named without 
 - **SR-I10 Test seams stay test seams.** The four hooks in the choke point are the only ones, are never assigned
   under `Sources/`, and a new hook of that shape fails the suite. Open note T2: they are unsynchronized globals in
   a test binary that runs suites in parallel. **Check:** `theTestSeamsInTheChokePointAreNeverSetByShippedCode`.
+- **SR-I12 A copy that is stopped leaves nothing hidden, with one accepted limit for v1** (added 2026-11-29, the
+  chief's decision of 2026-11-28 23:50, option (b)). After the app dies in the middle of a move to another volume,
+  the next launch settles the step, the original is intact, nothing partial carries the final name, and the
+  engine's own copy folder, once its identity was journaled, is in the destination volume's Trash with whatever
+  it held. THE LIMIT: stopped after
+  the copy folder (or the empty copy file inside it) was made and before that identity reached the journal,
+  recovery cannot prove the folder is its own (SR-I5), so it leaves it and names it in the step's message. What may
+  be left is exactly that: the engine-named copy folder, holding nothing or one empty file (for a folder: its one
+  empty top folder), never a copied byte. It is hidden, empty, and stays until someone removes it by hand; nothing
+  is lost. Closing it is post-v1 (`docs/BACKLOG.md` P1 for the folder, P2 for the file case), and the owner's
+  acceptance of the limit is listed in `docs/OWNER_DECISIONS.md`.
+  **Check:** `killMidCrossVolumeCopyKeepsTheOriginalAndNoPartialName` and
+  `killMidFolderCopyKeepsTheOriginalAndTheStepNamesWhatIsLeft` (random kills; any other leftover fails);
+  `aStopBeforeAnIdentityIsJournaledLeavesOnlyWhatTheKillTestAllows` (both stops without timing: the leftover the
+  engine really leaves passes the rule, seven near-misses do not; it fails if a later engine stops leaving the
+  folder, and the allowance then goes); safety suite `RefusalHonestyTests` (`aStopBefore…LeavesItNamed`, twice).
+  Not hit by any random kill of mine so far on `85fd7ee` (0 of 162 killed file copies, 0 of 28 killed folder
+  copies, idle machine); seen once by the engine lead in a loaded run, cause not proven.
 - **What a pinned line does and does not say.** Several checks above list source lines by exact text and count.
   That shows a line is where it was read and has not been copied; it does not show the line is reached (X1 was a
   listed line whose condition could never be true). Each such fence needs a behaviour test beside it, and has one

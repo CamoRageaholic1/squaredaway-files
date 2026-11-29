@@ -11,7 +11,23 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, to anyone but the owner.** **20:50: the eighth full check is green on `d530e45`
+**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 00:10: the verdict of 20:50 below stands;
+one limit is now accepted for version 1 by the chief (23:50, option (b)) and my suite is brought in line with it.
+The engine is unchanged and frozen at `85fd7ee`. THE LIMIT (Low, part of SEC-054): if the app dies in the instant
+after it made its hidden copy folder on the other disk, or the empty copy file inside it, and before that reached
+the journal, the folder stays there for good: empty, hidden, named in the step's message, the original untouched,
+nothing lost. Until now my test of a killed FILE copy allowed no hidden leftover at all, so it could have turned a
+full check red on behaviour the engine documents; it now allows exactly that one leftover and nothing else, and a
+new test without any timing shows that what the engine really leaves at both stops passes the rule and that seven
+near-misses (one copied byte, one more item, another name, no naming in the message, and so on) do not. Runs on
+my test commit `c011bcd`, jailed, one at a time: plain, ThreadSanitizer and AddressSanitizer each 162 tests in 31
+suites pass, no reports, no known issue. The instant itself was not hit by any random kill of mine on this engine
+(0 of 162 killed file copies, 0 of 28 killed folder copies, idle machine); the engine lead saw it once under load,
+cause not proven. In these three runs the two test disks got the same volume number once (the AddressSanitizer
+run), so the collision evidence for SEC-057 is still the four runs of 20:10 plus that one. This is not a full
+check: the ninth has not been run, the tag `release-gate-green-3` is on `d530e45`, whose tests are the older ones.
+Still waiting, unchanged: the second vendor's read of `85fd7ee`; the owner's written acceptance of SEC-042,
+SEC-043 and now of this limit (`docs/OWNER_DECISIONS.md`).** **20:50: the eighth full check is green on `d530e45`
 (engine `85fd7ee`; reported by the data-integrity lead at 20:45), with my suite as it stands in it, 161 tests, no
 known issue in any suite. No finding of mine is open. For the owner's own trial: yes, with a backup of the
 folders he adds, on the internal disk and, as far as my tests reach, on an external disk formatted APFS or Mac
@@ -189,7 +205,7 @@ owner's trial would be well spent.
 | SEC-057 | Undo takes a file on ANOTHER disk for this run's copy: the journal knows the copy of a cross-volume move by volume number and inode, and a different disk that comes up in the same place can carry both numbers on a file of its own. With that disk's folder added again, undo sends its file to its Trash, restores the original and reports a clean undo | Medium | opus | **FIXED `85fd7ee`** (the audit's AS-052), retested 20:07: an item is known by its volume's UUID and its inode. `undoAfterAnotherDiskCameUpInTheSamePlaceLeavesItsFileAlone` passes without its wrapper in four runs (plain twice, ThreadSanitizer, AddressSanitizer), volume number and inode colliding in each: undo is refused, the other disk's file stays, and with the first disk back the undo completes. Was open at the tagged `2b5b775` (found 18:40) |
 | SEC-056 | `UserFiles.makeFolder` creates a folder with `mkdirat` and then opens it by name: a directory put at that name between the two calls is adopted as the folder the engine made (the folder sibling of the second vendor's AC7). For the top of a folder copy the adopted directory is journaled as the copy target, and a failed copy then sends it, with whatever it holds, to the Trash | Low | opus | the second reader's AC8 (same finding, posted first). **Narrowed, not closed**, in fa75120: the opened handle must be an empty, new folder of this user's, which bounds the harm but does not prove the folder is the one that was made; the second vendor keeps it **open** (a fresh empty folder swapped in and then filled is still trashed by cleanup), and the mode and birth-time tests are too strict for FAT and exFAT disks. A plan is being agreed (15:30). **18:45:** done in `53d615f` and `87e69ab`: the claim is narrowed to "proved empty", and what a copy folder holds is accounted for on the child's own descriptor before it goes to the Trash; the first reader reads AC8 as closed as narrowed at `2b5b775`; the second vendor has not read those commits yet. Held here as closed as narrowed, pending that read |
 | SEC-055 | The recovery report and Check Again take a journal-named place without asking whether it is inside the added folders: for an uncertain step whose item sits outside (forged journal, or a folder since removed from the app) the sheet offers "Check again, then Undo can put it back" and Check Again records the step as done there. Undo then refuses, so nothing on disk changes | Info | opus | **fixed** 8017bf8 + 0d432c9, retested 13:00 (a place outside: not found, not offered, "not inside the folders you added", nothing recorded; the folder the item came from no longer added, the end the second reader found: not offered, the sheet names that folder and says it must be added again; once it is added again the step is offered and undo puts the item back) |
-| SEC-054 | A cross-volume move of a FOLDER killed during the copy leaves its hidden copy folder (up to the full size of the folder) in the destination for good: recovery cannot prove what is inside is its own, leaves it, and no later launch looks again. The original is intact and the step names the place | Low | opus | **fixed** 6b0791a, retested 11:40 (found 11:05 at `5f75484`: 5 of 8 kills left 44 to 96 MB; on `6b0791a` 0 of 12 kills leave anything hidden, and in 7 of 8 the copy folder is in the destination volume's Trash with its copy; a failed copy leaves nothing either) |
+| SEC-054 | A cross-volume move of a FOLDER killed during the copy leaves its hidden copy folder (up to the full size of the folder) in the destination for good: recovery cannot prove what is inside is its own, leaves it, and no later launch looks again. The original is intact and the step names the place | Low | opus | **fixed** 6b0791a, retested 11:40 (found 11:05 at `5f75484`: 5 of 8 kills left 44 to 96 MB; on `6b0791a` 0 of 12 kills leave anything hidden, and in 7 of 8 the copy folder is in the destination volume's Trash with its copy; a failed copy leaves nothing either). ONE LIMIT STAYS, ACCEPTED FOR v1 by the chief 2026-11-28 23:50 and waiting for the owner's acceptance: killed before the copy folder's (or the empty copy file's) identity is journaled, the engine's EMPTY copy folder is left and named; closing it is post-v1 (BACKLOG P1, P2); requirement SR-I12 |
 | SEC-053 | Recovery sends whatever exists at the journal's `temp_path` to the Trash, with no identity, containment or name check: a forged interrupted entry gets a never-added file or folder trashed when the journal is next read (at launch) | **High** | opus | **fixed** 38bda54, retested 09:45 (the forged entry gets nothing trashed, outside or inside the added folders; found 09:24 in the journal-side sweep, and independently by astra as R5) |
 | SEC-052 | Undo's cross-volume cleanup sends the "verified copy" to the Trash without asking whether it is inside the added folders: a forged journal entry gets a never-added file trashed (the tampered-journal side of AS-028) | Medium | opus | **fixed** a07ce18, retested 09:30 (preview promises 0, undo restores 0 and says why, the never-added file stays) |
 | SEC-051 | The undo preview promises a step that undo then skips when the item is locked or a folder is read-only (the shared check does not look at whether a place may be changed) | Low | opus | **fixed** 64e523c + d6c82aa, retested 08:25 (all 5 cases blocked in the preview; fuzzer with locks and read-only folders: about 900 runs, 0 over-promises; read-only but movable things still put back) |
@@ -399,6 +415,27 @@ step and leaves nothing hidden (`folderHoldingAPipeMovedToAnotherVolumeComesBack
 killed in the instant after the top of a copy is made and before its identity reaches the journal, the copy folder
 is left holding that one empty item (not hit in 12 kills; the test allows exactly that and fails on any leftover
 holding copied data); and a link has no target made first, but a link copy is too short to interrupt in a test.
+
+**The first limit, as it stands on 2026-11-29 (engine `85fd7ee`, unchanged).** The engine lead saw it once, in a
+loaded whole-suite run he reported at 19:46: an engine copy folder left after a killed copy (2 of 6 kills). The data-integrity
+lead then showed both stops without timing in the safety suite (20:49 and 21:54): stopped after the copy folder
+was made and before its identity was journaled, and stopped after the empty copy file was made inside it and
+before the file's identity was journaled, the next launch leaves the folder, names it in the step's message, and
+the launch after that does the same. The chief decided at 23:50: accepted for version 1 (option (b)); the
+engine's removal of such a folder is post-v1 (`docs/BACKLOG.md` P1; the file case is P2, because recovery cannot
+prove by identity that the empty file is the engine's and needs its own rule). What that means for a person: after
+a crash or force quit in that instant, an empty hidden folder named `.squaredaway-partial-…` stays in the
+destination folder until removed by hand; the history names its full path; nothing of theirs is touched.
+My suite before this: the folder kill test allowed it, the FILE kill test did not (see "Mistakes of mine"). Now
+both ask the same, and `aStopBeforeAnIdentityIsJournaledLeavesOnlyWhatTheKillTestAllows` holds the rule on what
+the engine really leaves: at both stops the step is skipped, the original intact, nothing under the final name,
+exactly the engine's folder left (empty, or holding the one empty file), the message "Interrupted while copying;
+the original was not moved. Something is left at <full path>; it was not removed because it cannot be proven to
+be this app's own unfinished copy." (first stop) or "… it was not removed (<full path> holds something this app
+cannot prove is its own, so it was left where it is.)" (second stop); undo afterwards leaves the original and adds
+nothing hidden. That test also fails if a later engine stops leaving the folder, which is the signal to take the
+allowance out again. Random kills on this engine by me: 162 file copies, 28 folder copies, the instant not hit
+once on an idle machine.
 *As found:*
 **What.** A FOLDER being moved to another volume is copied into the engine's own hidden folder,
 `.squaredaway-partial-<run>-<step>`, in the destination folder. If the app dies during the copy, the flush or the
@@ -436,7 +473,8 @@ engine cannot prove it, which is a different sentence.
 **Changed by.** At `1850f30` recovery sent its own proven copy folder to the Trash whatever it held (the SEC-053
 fix). `5f75484` narrowed that on purpose (F2, AS-030: a folder holding something the engine cannot prove is left
 alone), which is the safe side; this is the cost for folders. For a regular file nothing changed: the file kill
-test still requires no hidden leftover and finds none.
+test still requires no hidden leftover and finds none. (True when written. Since 2026-11-29 the file kill test
+allows the one empty leftover described above, as the folder test does.)
 
 **Severity: Low.** Nothing is lost and nothing is acted on without proof. The cost is disk space, a hidden folder
 and one misleading sentence. It is not part of the "acts on a path" class and does not reopen it.
@@ -1286,6 +1324,17 @@ All retests ran inside the write jail against committed code (commit in the Stat
 - Apple's frameworks and Quick Look generators: out of scope (`THREAT_MODEL.md`).
 
 ## Mistakes of mine this pass (so nobody repeats them)
+- Two tests of mine disagreed about the same instant for half a day, and one of them could have turned a full
+  check red for nothing. Since `6b0791a` (11:40) my folder kill test allowed the engine's empty copy folder left
+  by a kill that falls before its identity is journaled, and its comment said "for files and folders alike"; my
+  file kill test went on requiring no hidden leftover at all. No run of mine hit the instant, so nothing showed
+  it. The engine lead's once-seen leftover (19:46) was most likely that test meeting that instant under load; I
+  saw the disagreement only at 21:18, reading my own two tests side by side. When I write down a limit, I now
+  look for every test of mine that asserts the opposite. And when I aligned the test (2026-11-29), my first
+  version passed 40 kills in which the allowed leftover never occurred, so the new rule had not run once; a rule
+  that only ever sees the empty case is not tested. It now has a test without timing that feeds it the real
+  leftover and seven near-misses. The same first version counted every kill twice in its summary note (40 kills
+  printed as 80 outcomes); the assertions were not affected, and I caught it in the first run's output.
 - X4, 17:25 to 18:56. I wrote, here, in the requirements (SR-I8) and to the owner, that version 1 refuses EVERY
   change on a volume it cannot check, and I fenced the eight places that ask the volume. The second vendor read
   the callers at 18:56: undo of a tag, recovery's removal of a leftover copy folder, and undo's two removals never
