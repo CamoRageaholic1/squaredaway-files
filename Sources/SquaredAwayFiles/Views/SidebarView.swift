@@ -30,15 +30,20 @@ struct SidebarView: View {
                     let active = set.id == model.activeRuleSetID
                     Label {
                         HStack {
-                            Text(set.name)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(set.name)
+                                if active { Text(Words.usedByPreview).font(.caption).foregroundStyle(.secondary) }
+                            }
                             Spacer()
-                            Text("\(set.rules.filter(\.isEnabled).count) on").foregroundStyle(.secondary).monospacedDigit()
-                                .accessibilityLabel("\(set.rules.filter(\.isEnabled).count) enabled rules")
+                            Text(Words.rulesOn(set.rules.filter(\.isEnabled).count)).foregroundStyle(.secondary).monospacedDigit()
+                                .font(.caption)
                         }
                     } icon: {
                         Image(systemName: active ? "checkmark.circle.fill" : "list.bullet.rectangle")
                     }
                     .tag(SidebarItem.ruleSet(set.id))
+                    .help("Click to use it for Preview. Double-click to edit its rules.")
+                    .simultaneousGesture(TapGesture(count: 2).onEnded { if !model.isBusy { model.editingRuleSet = set } })
                     .accessibilityLabel("Rule set \(set.name)\(active ? ", active" : "")")
                     .contextMenu {
                         Button("Edit Rules\u{2026}") { model.editingRuleSet = set }
@@ -62,6 +67,24 @@ struct SidebarView: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .accessibilityLabel("Add folder or rule set")
+                Menu {
+                    if let set = model.activeRuleSet {
+                        Button("Edit Rules of \u{201C}\(set.name)\u{201D}\u{2026}") { model.editingRuleSet = set }
+                        Button("Export \u{201C}\(set.name)\u{201D}\u{2026}") { model.exportRuleSet(set) }
+                        Button("Delete Rule Set \u{201C}\(set.name)\u{201D}\u{2026}", role: .destructive) { model.pendingRuleSetDeletion = set }
+                    }
+                    if let root = model.selectedRoot {
+                        if model.activeRuleSet != nil { Divider() }
+                        Button("Remove \u{201C}\(root.lastPathComponent)\u{201D} from Sidebar (Keeps Files)\u{2026}") { model.requestRemoveRoot(root) }
+                    }
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(model.isBusy || (model.activeRuleSet == nil && model.selectedRoot == nil))
+                .help("Edit, export or delete the rule set Preview uses, or remove the selected folder")
+                .accessibilityLabel("More actions")
                 Spacer()
             }
             .padding(8)

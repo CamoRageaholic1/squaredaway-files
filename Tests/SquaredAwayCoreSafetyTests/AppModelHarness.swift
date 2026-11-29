@@ -216,6 +216,12 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         await service.drain()
     }
 
+    /// U8: the sidebar's count says what it counts.
+    @Test func ruleCountSaysRules() {
+        #expect(Words.rulesOn(1) == "1 rule on")
+        #expect(Words.rulesOn(3) == "3 rules on")
+    }
+
     /// AS-021: a run cut short by Quit, a crash or power loss can only be reported if launch asks the
     /// journal about the last run (which is also what makes the engine settle interrupted work).
     @Test func launchReadsTheLastRun() async throws {

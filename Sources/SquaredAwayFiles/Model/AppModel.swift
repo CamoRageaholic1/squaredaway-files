@@ -117,6 +117,9 @@ struct AlertInfo: Identifiable {
 enum Words {
     static let ruleSet = "A rule set is a list of rules for tidying a folder."
     static let run = "Applying a preview is one run. Undo Last Run puts back what that run changed, and lists anything it cannot."
+    /// U8: a rule set's count in the sidebar, in words.
+    static func rulesOn(_ n: Int) -> String { n == 1 ? "1 rule on" : "\(n) rules on" }
+    static let usedByPreview = "used by Preview"
     static let nothingToUndo = "Nothing to undo. You have not applied any changes yet, or they are already undone."
 }
 
