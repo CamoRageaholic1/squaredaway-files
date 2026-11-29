@@ -262,8 +262,8 @@ struct ConditionRow: View {
             Picker("Kind", selection: $condition.fileKind) {
                 Text("File").tag(FileNode.Kind.file)
                 Text("Folder").tag(FileNode.Kind.folder)
-                Text("Package").tag(FileNode.Kind.package)
-                Text("Alias (not followed)").tag(FileNode.Kind.symlink)
+                Text("App or package (shown as one file)").tag(FileNode.Kind.package)
+                Text("Alias (the alias itself, not what it points to)").tag(FileNode.Kind.symlink)
             }
             .labelsHidden().fixedSize()
             .accessibilityLabel("Kind")

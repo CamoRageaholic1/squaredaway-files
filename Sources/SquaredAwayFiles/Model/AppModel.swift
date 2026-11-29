@@ -154,6 +154,8 @@ final class AppModel {
     private(set) var pending: PendingRequest?
     var isPlanning: Bool { pending == .planning }
     var isLoadingTree = false
+    /// U13(a): the selected folder was read and holds nothing.
+    var rootIsEmpty = false
     /// Why the selected folder cannot be shown (macOS blocked it, it is gone, ...). Shown in the tree pane with what
     /// to do about it, instead of only an alert that disappears.
     var treeProblem: String?
@@ -207,6 +209,7 @@ final class AppModel {
             MainActor.assumeIsolated { if self?.isBusy == false { self?.alert = AlertInfo(title: "Cannot move there", message: message) } }
         }
         tree.onSortChange = { [weak self] s, ascending in self?.sort = s; self?.sortAscending = ascending }
+        tree.onRootEmptyChange = { [weak self] empty in self?.rootIsEmpty = empty }
         tree.onLoadingChange = { [weak self] loading in
             self?.isLoadingTree = loading
             self?.loadingRoot = loading

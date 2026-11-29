@@ -104,7 +104,7 @@ struct PreviewBox: View {
             VStack(spacing: 10) {
                 Image(nsImage: Icons.icon(for: node)).resizable().scaledToFit().frame(width: 96, height: 96)
                     .accessibilityHidden(true)
-                Button("Show Preview", action: onRequest)
+                Button("Quick Look", action: onRequest)
                     .accessibilityLabel("Show preview of \(node.name)")
                     .help("Render this file with Quick Look. Space opens the Quick Look panel from the tree.")
             }

@@ -17,6 +17,7 @@ enum TreeSort: String { case name, size, date }
     var onError: ((String) -> Void)?
     var onSortChange: ((TreeSort, Bool) -> Void)?
     var onLoadingChange: ((Bool) -> Void)?
+    var onRootEmptyChange: ((Bool) -> Void)?
     init(scanner: any TreeScanning) {}
     func setSort(_ sort: TreeSort, ascending: Bool) {}
     func setRoot(_ root: URL?) {}
@@ -202,6 +203,16 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         model.previewActiveRuleSet()
         #expect(model.alert?.message == model.previewDisabledReason)
         #expect(model.pending == nil)
+        await service.drain()
+    }
+
+    /// U13(a): the window learns from the tree that the folder holds nothing, and forgets it on the next load.
+    @Test func anEmptyFolderIsSaidToBeEmpty() async throws {
+        let (model, service) = fixture()
+        model.tree.onRootEmptyChange?(true)
+        #expect(model.rootIsEmpty)
+        model.tree.onRootEmptyChange?(false)
+        #expect(!model.rootIsEmpty)
         await service.drain()
     }
 

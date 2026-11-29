@@ -308,6 +308,12 @@ struct TreePane: View {
                 if model.ruleSets.isEmpty { NoRulesHint(model: model) }
                 else if let prompt = model.savedRuleSetPrompt { RulesSavedBar(model: model, message: prompt) }
                 TreeView(controller: model.tree)
+                    .overlay {
+                        if model.rootIsEmpty {
+                            ContentUnavailableView("This Folder Is Empty", systemImage: "folder",
+                                                   description: Text("There is nothing here to organize yet."))
+                        }
+                    }
             }
         }
     }

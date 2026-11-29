@@ -24,8 +24,8 @@ struct GeneralSettings: View {
             .onChange(of: defaultSort) { AppDelegate.shared?.model.sort = TreeSort(rawValue: defaultSort) ?? .name }
             Toggle("Compute folder sizes as folders appear", isOn: $autoSummarize)
                 .onChange(of: autoSummarize) { AppDelegate.shared?.model.applySettings() }
-            Toggle("Preview files in the inspector as I select them", isOn: $autoPreview)
-            Text("Off by default: files you did not make are only rendered when you click Show Preview or press Space.")
+            Toggle("Show files with Quick Look in the inspector as I select them", isOn: $autoPreview)
+            Text("Off by default: files you did not make are only rendered when you click Quick Look or press Space.")
                 .font(.caption).foregroundStyle(.secondary)
             Section("Folder access") {
                 Text("\(AppInfo.name) only opens folders you choose. macOS may ask your permission the first time for Desktop, Documents or Downloads: allow it.")
@@ -40,7 +40,7 @@ struct GeneralSettings: View {
             Section("Safety") {
                 Label("Every change is shown in a preview before anything moves.", systemImage: "eye")
                 Label("Nothing is ever deleted. Removed items go to the Trash.", systemImage: "trash")
-                Label("The newest run can be undone, and a result sheet can undo the run it shows.", systemImage: "arrow.uturn.backward")
+                Label("You can undo the last run at any time: Organize > Undo Last Run.", systemImage: "arrow.uturn.backward")
                 Label("Fully offline. No network access, no telemetry.", systemImage: "wifi.slash")
             }
             .foregroundStyle(.secondary)

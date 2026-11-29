@@ -57,6 +57,8 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     var onError: ((String) -> Void)?
     /// Called when the loading state of the root changes (for a spinner).
     var onLoadingChange: ((Bool) -> Void)?
+    /// U13(a): called with true when the root has been read and holds nothing, so the window can say so.
+    var onRootEmptyChange: ((Bool) -> Void)?
     /// The user clicked a column header.
     var onSortChange: ((TreeSort, Bool) -> Void)?
 
@@ -69,6 +71,7 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         generation += 1
         rootURL = url
         top = []; byURL = [:]; rootLoaded = false
+        onRootEmptyChange?(false)
         outlineView?.reloadData()
         onSelect?(nil)
         guard let url else { return }
@@ -82,6 +85,7 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
                 let items = await orderedItems(nodes, parent: nil)
                 guard gen == generation else { return }
                 top = items
+                onRootEmptyChange?(items.isEmpty)
                 top.forEach { byURL[$0.node.id] = $0 }
                 rootLoaded = true
                 outlineView?.reloadData()
@@ -110,6 +114,7 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
                 guard gen == generation else { return }
                 byURL = [:]
                 top = items
+                onRootEmptyChange?(items.isEmpty)
                 top.forEach { byURL[$0.node.id] = $0 }
                 ov.reloadData()
                 for url in expanded {
