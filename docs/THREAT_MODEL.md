@@ -58,6 +58,9 @@ cannot keep the engine's promises, a volume that lies; requirements in section I
   (found by the data-integrity lead by test, 18:03, after the tag: undo then leaves the copy on the disk and reports
   a clean undo). The second half, a different disk matching a journaled volume number and inode, is reasoning of
   mine and untested. A journal that named the volume by its UUID would answer both.
+  (Later the same evening: the second half is proved, SEC-057 and the audit's AS-052. And a residual to name even
+  with the UUID, from the first reader at 19:00: a block-level clone of a disk, or a copied disk image, has the same
+  UUID and the same inodes, so UUID plus inode survives an unplug but does not tell clones apart.)
 - **Crash and power loss** (not an attacker, the same effect): SIGKILL, panic, power cut, full disk, volume unmount,
   read-only volume, permission denied mid-run. Goal of the design: every file in exactly one known place, and undo works.
 - **Foreign app** sending a drag, pasteboard data, Apple events or launch arguments.
