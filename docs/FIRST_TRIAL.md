@@ -2,9 +2,9 @@
 
 This plan is for your own private trial of SquaredAway Files on this Mac. It is not a release and not for posting. The release gate in `docs/CONTRACT.md` is met only after you have run the app on your own folders, are satisfied, and have answered the items in `docs/OWNER_DECISIONS.md` in writing.
 
-**Version to try:** the tag `release-gate-green-6`, on commit `f7ec603` (engine `52dc132` with the wording commit `ae60574`). The eleventh full check passed on it on 2026-11-29 at 07:02: core 157 tests, safety 194, security 162 and app 17, all passing with no known issue, and the 100,000-file soak flat. That check is local verification only. It is not permission to distribute.
+**Version to try:** the tag `release-gate-green-7`, on commit `91dcb6c` (engine `52dc132` with the wording commit `ae60574`; the app code is `6c47b22`). The twelfth full check passed on it on 2026-11-29 at 13:25: core 157 tests, safety 194, security 162 and app 30, all passing with no known issue, and the 100,000-file soak passed (three cycles, each undo restored 100,000). That check is local verification only. It is not permission to distribute.
 
-Refreshed on 2026-11-29 by opus from the engine and app source at that tag and from the status board. Nobody has run this trial yet.
+Refreshed on 2026-11-29 from the status board. Nobody has run this trial yet.
 
 ## Before you start
 
@@ -14,7 +14,7 @@ Refreshed on 2026-11-29 by opus from the engine and app source at that tag and f
 
    ```
    mkdir -p ~/SquaredAwayTrial
-   git -C ~/Projects/arbor archive release-gate-green-6 | tar -x -C ~/SquaredAwayTrial
+   git -C ~/Projects/arbor archive release-gate-green-7 | tar -x -C ~/SquaredAwayTrial
    cd ~/SquaredAwayTrial && ./scripts/bundle.sh --build
    open ".build/local/SquaredAway Files.app"
    ```
