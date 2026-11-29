@@ -224,7 +224,7 @@ enum Recovery {
             case .away(let path)?:
                 return (state, "The undo stopped before it dealt with the copy this run made at \(path), which is on a disk that is not the one plugged in there now; plug that disk in and undo again to finish.")
             case .unknown(let path, reason: let reason)?:
-                return (state, "The undo stopped before it dealt with the copy this run made at \(path), which could not be checked (\(reason)); undo again once it can be read.")
+                return (state, "The undo stopped before it dealt with the copy this run made at \(path), which could not be checked (\(reason)); undo again once the copy can be read.")
             case .gone?, .remains?, nil:
                 break
             }

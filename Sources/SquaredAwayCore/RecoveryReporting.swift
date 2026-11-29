@@ -27,7 +27,7 @@ extension OperationUndoer {
             guard item.canUndoAfterCheck, item.places.count == 1 else { continue }
             switch item.places[0] {
             case .original:
-                try await log.finish(entry.id, .skipped, message: "Checked again: it is still where it was; this step did not happen.")
+                try await log.finish(entry.id, .skipped, message: "Checked again: it is still where it was; this change was not made.")
             case .destination(let path), .temporary(let path), .trash(let path):
                 // R11: re-proved right before it is recorded: the snapshot written is of the original itself.
                 // SEC-055: nothing is recorded at a place outside the added folders (the Trash excepted).
@@ -124,33 +124,33 @@ extension OperationUndoer {
         let mustAddBack = " Undo can put it back only once the folder it came from (\(Paths.parent(Paths.standardized(backTo)))) is added again; add it, then Check Again."
         switch (places.count, places[0]) {
         case (1, .original(let p)):
-            explanation = "It is still at \(p); this step did not change it.\(copyNote)"
+            explanation = "It is still at \(p); this change was not made.\(copyNote)"
             settleable = !e.crossVolume
         case (1, .destination(let p)) where !canGoBack:
-            explanation = "It is at \(p), where this step was taking it: the step finished." + mustAddBack
+            explanation = "It is at \(p), where this change was taking it: the change was made." + mustAddBack
             settleable = false
         case (1, .destination(let p)):
-            explanation = "It is at \(p), where this step was taking it: the step finished. Check again, then Undo can put it back."
+            explanation = "It is at \(p), where this change was taking it: the change was made. Check Again, then Undo can put it back."
             settleable = true
         case (1, .temporary(let p)) where !canGoBack:
-            explanation = "It is under a temporary name, \(p): the step stopped halfway." + mustAddBack
+            explanation = "It is under a temporary name, \(p): the change stopped halfway." + mustAddBack
             settleable = false
         case (1, .temporary(let p)):
-            explanation = "It is under a temporary name, \(p): the step stopped halfway. Check again, then Undo can put it back."
+            explanation = "It is under a temporary name, \(p): the change stopped halfway. Check Again, then Undo can put it back."
             settleable = true
         case (1, .trash(let p)) where e.kind == "trash" && !canGoBack:
             explanation = "It is in the Trash at \(p)." + mustAddBack
             settleable = false
         case (1, .trash(let p)):
             explanation = e.kind == "trash"
-                ? "It is in the Trash at \(p). Check again, then Undo can put it back."
+                ? "It is in the Trash at \(p). Check Again, then Undo can put it back."
                 : "It is in the Trash at \(p). Put it back from the Trash in Finder if you want it.\(copyNote)"
             settleable = e.kind == "trash"
         case (_, .notFound) where !outside.isEmpty:
             explanation = "It may be at \(outside.joined(separator: " or ")), which is not inside the folders you added, so it was not looked at. Add that folder again, then Check Again.\(copyNote)"
             settleable = false
         case (_, .notFound) where !unchecked.isEmpty:
-            explanation = "It was not found where it could be looked for, but \(unchecked.joined(separator: " and ")) could not be checked, so it may be there.\(copyNote) Check Again once it can be read."
+            explanation = "It was not found in the places that could be read, but \(unchecked.joined(separator: " and ")) could not be checked, so it may be there.\(copyNote) Check Again once \(unchecked.count == 1 ? "that place" : "those places") can be read."
             settleable = false
         case (_, .notFound):
             explanation = "It is not at its old place, its new place or in the Trash (the Trash may not be readable without Full Disk Access).\(copyNote) Nothing more can be done automatically; look for it in Finder."

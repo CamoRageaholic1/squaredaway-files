@@ -112,16 +112,16 @@ enum FileOps {
     /// whole path; something found there that the walk did not find means the path changed. Either answer counts only
     /// once the recorded path, opened again, still leads to the held folder (C2); otherwise it is unknown.
     static func look(_ path: String, onVolume volume: UUID?) -> Look {
-        guard let volume else { return .unknown("the record does not say which disk it is on") }
+        guard let volume else { return .unknown("this change was saved without a disk name, by an older version") }
         let spelled = Paths.standardized(path), parent = Paths.parent(spelled), name = Paths.lastComponent(spelled)
-        guard (try? requireOneComponent(name)) != nil else { return .unknown("its name cannot be checked") }
-        guard Paths.isTrustworthyFolder(parent) else { return .unknown("a link that leads nowhere is on the way to it") }
+        guard (try? requireOneComponent(name)) != nil else { return .unknown("its name looks unsafe") }
+        guard Paths.isTrustworthyFolder(parent) else { return .unknown("a broken link is on the way to it") }
         let walked: (Folder, missing: [String])
         do { walked = try nearestExistingFolder(parent) } catch { return .unknown(clause(error)) }
         let held = walked.0, missing = walked.missing
         let fault = lookSeam?(spelled)
-        if case .noVolume? = fault { return .unknown("the disk at \(held.realPath) does not say which disk it is") }
-        guard let heldVolume = held.volume else { return .unknown("the disk at \(held.realPath) does not say which disk it is") }
+        if case .noVolume? = fault { return .unknown("the disk at \(held.realPath) cannot be told apart from other disks") }
+        guard let heldVolume = held.volume else { return .unknown("the disk at \(held.realPath) cannot be told apart from other disks") }
         guard heldVolume == volume else { return .away }
         let next = missing.first ?? name
         var st = stat()

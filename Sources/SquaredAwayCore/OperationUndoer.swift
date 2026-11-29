@@ -224,7 +224,7 @@ public struct OperationUndoer: OperationUndoing {
         case .present: break
         case .away: throw Skip(copyAway(toPath, then: "\(whereOriginal). Plug that disk in to undo it."))
         case .unknown(let reason):
-            throw Skip("The copy this run made at \(toPath) could not be checked (\(reason)), so this change cannot be undone right now. \(whereOriginal). Undo again once it can be read.")
+            throw Skip("The copy this run made at \(toPath) could not be checked (\(reason)), so this change cannot be undone right now. \(whereOriginal). Undo again once the copy can be read.")
         }
         let real = Paths.canonicalItem(disk), folder = Paths.parent(real)
         // X4 (AS-054): a copy on a volume the engine refuses is not sent to the Trash, so the whole step is refused now.
