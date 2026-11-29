@@ -290,6 +290,38 @@ struct RefusalHonestyTests {
         #expect(try f.content(seeded.source) == "original", "the original must be untouched")
     }
 
+    /// Opus's second suspected stop (20:46): the copy folder's identity IS journaled, the engine has made the
+    /// copy's empty file inside it under the destination name (FileOps, makeFile before onCopyTarget), and the
+    /// file's identity was never written down. Same record as above, at the next launch and the one after:
+    /// whatever is left must be named, the step is not done, the original is untouched.
+    @Test(.enabled(if: SafetyDiskImage.shared != nil))
+    func aStopBeforeTheCopyFilesIdentityIsJournaledLeavesItNamed() async throws {
+        let volume = try #require(SafetyDiskImage.shared)
+        let f = try SafetyFixture(on: volume)
+        let destinationRoot = f.base.appendingPathComponent("destination", isDirectory: true)
+        try f.fm.createDirectory(at: destinationRoot, withIntermediateDirectories: false)
+        let root = f.root
+        let seeded: (run: UUID, box: URL, source: URL)
+        do { seeded = try await seedInterruptedCopy(f, log: OperationLog(supportDirectory: f.support), into: destinationRoot) }
+        let copyFile = seeded.box.appendingPathComponent(seeded.source.lastPathComponent)
+        #expect(f.fm.createFile(atPath: copyFile.path, contents: Data()), "the empty copy file could not be made")
+        var notes: [String] = []
+        for launch in 1...2 {
+            let p = parts(f, grants: { [root, destinationRoot] })
+            let run = try #require(try await p.undoer.recentRuns(limit: 5).first { $0.id == seeded.run })
+            let entry = try #require(run.entries.first)
+            let boxStill = f.fm.fileExists(atPath: seeded.box.path)
+            let named = (entry.message ?? "").contains(seeded.box.lastPathComponent)
+            notes.append("launch \(launch): step \(entry.outcome), folder still there: \(boxStill), copy file still there: \(f.fm.fileExists(atPath: copyFile.path)), named: \(named)")
+            if boxStill { #expect(named, "launch \(launch): a folder the engine left behind must be named in the step's message") }
+            #expect(entry.outcome != .done, "launch \(launch): an interrupted copy must not be recorded as done")
+        }
+        print("REFUSAL-NOTE stop before the copy file's identity is journaled: \(notes); original: \((try? f.content(seeded.source)) ?? "GONE")")
+        #expect(try f.content(seeded.source) == "original", "the original must be untouched")
+        #expect(!f.fm.fileExists(atPath: destinationRoot.appendingPathComponent(seeded.source.lastPathComponent).path),
+                "nothing may be published at the destination name")
+    }
+
     /// Positive control and the case itself, in one fixture each: recovery may remove a copy folder it can
     /// prove is its own ONLY while that folder holds nothing it did not put there.
     @Test(.enabled(if: SafetyDiskImage.shared != nil))
