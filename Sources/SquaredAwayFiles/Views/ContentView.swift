@@ -40,6 +40,7 @@ struct ContentView: View {
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
             Button { model.addFolders() } label: { Label("Add Folder\u{2026}", systemImage: "folder.badge.plus") }
+                .labelStyle(.titleAndIcon)
                 .help("Add a folder to organize")
                 .disabled(model.isBusy)
         }
@@ -62,12 +63,16 @@ struct ContentView: View {
             .accessibilityLabel("Rule Set")
             .accessibilityValue(model.ruleSetMenuTitle)
             Button { model.editActiveRuleSet() } label: { Label("Edit Rules\u{2026}", systemImage: "slider.horizontal.3") }
+                .labelStyle(.titleAndIcon)
                 .help("Edit the rules in this rule set")
                 .disabled(model.isBusy)
             Button { model.previewActiveRuleSet() } label: { Label("Preview", systemImage: "eye") }
+                .labelStyle(.titleAndIcon)
+                .buttonStyle(.borderedProminent)
                 .help(model.previewDisabledReason ?? "Show every change before anything moves. Nothing changes until you click Apply.")
                 .disabled(model.previewDisabledReason != nil)
             Button { model.requestUndoLastRun() } label: { Label("Undo Last Run\u{2026}", systemImage: "arrow.uturn.backward") }
+                .labelStyle(.titleAndIcon)
                 .help("Reverse the last applied run")
                 .disabled(model.isBusy)
         }
