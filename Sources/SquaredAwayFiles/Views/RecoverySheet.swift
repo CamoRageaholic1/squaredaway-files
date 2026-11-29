@@ -84,13 +84,21 @@ private struct RecoveryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(item.entry.summary).fontWeight(.medium).lineLimit(2)
-            Text(item.explanation).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(Fmt.homeAbbreviated(item.explanation)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ForEach(Array(item.places.enumerated()), id: \.offset) { _, place in
                 Label(text(place), systemImage: symbol(place)).font(.caption).foregroundStyle(.secondary)
                     .lineLimit(2).truncationMode(.middle)
             }
             // canUndoAfterCheck means "Check Again can settle this entry", not "Undo will put something back": for an item
             // still at its original place it settles as "nothing happened", so there is nothing to undo.
+            // The engine's "add that folder again" sentences name an action this sheet has no button for. Say where it is.
+            // Matched on the sentence because the report has no flag for it; a miss only leaves this one line out.
+            if !item.canUndoAfterCheck, item.explanation.localizedCaseInsensitiveContains("add"),
+               item.explanation.localizedCaseInsensitiveContains("folder") {
+                Label("To add the folder back: close this window, choose Add Folder, then open Where Are My Files? again.",
+                      systemImage: "folder.badge.plus").font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if item.canUndoAfterCheck {
                 if case .original = item.places.first, item.places.count == 1 {
                     Label("Nothing happened to it. Check Again clears this.", systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary)
