@@ -135,3 +135,6 @@ The suites attack a file-moving engine and run outside the agent sandboxes. A bu
 ## COPY (from sonnet's 2026-11-29 read of the AS-055 sentences, docs/UX_COPY_REVIEW.md; wording only, after the tag)
 - Engine (opus): `FileOps.look` reasons: drop "record" and the circular "does not say which disk it is"; "once the copy can be read"; "change" not "step"; "Check Again" spelled as the button; the "where it could be looked for" sentence (RecoveryReporting.swift line 153).
 - App (sonnet): `~/` for the home folder in the recovery explanation, and one line saying how to add a folder back (items 6 and 7 of the review).
+
+## PACKAGING (the owner has the Apple Developer account, 2026-11-29)
+- P8. `scripts/package.sh` plus `docs/SIGNING.md` (sonnet drafts, NOT RUN until the owner signs off). Sign the app with the owner's Developer ID Application identity, with the hardened runtime and the sandbox entitlements. Notarize with `xcrun notarytool submit --keychain-profile <name> --wait`, staple, build the DMG with `hdiutil`, staple the DMG, and check with `spctl -a -vv` and `stapler validate`. Every identity and profile name comes from arguments, never from the repo. SIGNING.md lists the owner's one-time steps: create the Developer ID Application certificate, then run `notarytool store-credentials` himself. No secret ever goes in the repo, the board or Notion.

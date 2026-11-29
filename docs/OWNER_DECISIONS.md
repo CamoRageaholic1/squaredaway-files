@@ -35,7 +35,7 @@ Plan: `docs/SUITE_PLAN.md`. Work happens on branch `suite` in `/Users/dosisek/Pr
 - **Run it on your own folders.** The release gate needs this, and the security review says the same. `docs/FIRST_TRIAL.md` is the plan.
 - **Empty or restore from your Trash.** Two test files from early runs are there: `large.bin` (256 MB) and an 11-byte `ArborSafety-trash-*` file. Harmless. Left alone because the Trash is yours.
 - **Full Disk Access (optional).** Without it the app cannot list `~/.Trash`, so crash recovery of an interrupted Trash step falls back to "needs recovery" instead of finding the item by itself. Normal undo works without it.
-- **Signing and notarization** need a paid Apple Developer account. The sandboxed build exists but has never been launched and exercised by a person.
+- **Signing and notarization.** You have the paid Apple Developer account (you said so on 2026-11-29). This Mac has notarytool and stapler from the Command Line Tools, so no Xcode is needed. The Keychain holds only an "Apple Development" certificate. Shipping outside the App Store needs a **Developer ID Application** certificate (developer.apple.com, Certificates). Then store the notarization login in the Keychain yourself with `xcrun notarytool store-credentials`, so that secret never passes through an agent. The packaging script (BACKLOG P8) is written but not run until your sign-off. The sandboxed build exists but has never been launched and exercised by a person.
 - **Sign-off.** Owner sign-off remains mandatory before any distribution, whatever the local gate says.
 
 ## Housekeeping the chief will do when every pane is quiet
