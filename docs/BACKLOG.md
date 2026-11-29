@@ -123,6 +123,7 @@ The suites attack a file-moving engine and run outside the agent sandboxes. A bu
 - P3. Soak speed. The soak is about 12% slower (1877 s against 1672 s; the first cycle's apply is 51% slower). Suspected cause, not measured: each single-item read opens its parent as a full `FileOps.Folder`, including `F_GETPATH`. Fix: skip `F_GETPATH` in `FileOps.observe` and reuse the source folder at apply. Measure before and after on the same soak; the 64 MB limit stays. Held until after the owner's trial.
 - P4. An interrupted step settled by a history read with no grants leaves its copy folder named, and nothing retries it. `removeCopyFoldersOfFailedSteps` retries only failed steps. Fix: a retry for interrupted steps under the same proofs as P1 and P2, once grants are back.
 - P5. Check on real hardware what the tests cannot: a real USB stick, power loss during a cross-volume move, and block-level clones (named as a limit). Network volumes are refused in v1. Any finding from the owner's trial comes back as a routed item.
+- P6. Wording (fable 00:36, safe, not a finding): a LIVE undo refused because another disk is mounted over the copy's folder says the folder is no longer added and to add it again, although it IS added; the path-only containment check answers before FileOps.look. Fix: let look's 'away' answer name the mounted disk first. Engine frozen at 95e9f3d for v1, so after the owner's trial.
 
 ## POOL (anyone whose lane fits)
 - Review `Package.swift` against the real file layout (opus or sonnet).
