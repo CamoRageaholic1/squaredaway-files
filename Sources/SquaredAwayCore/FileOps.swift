@@ -82,6 +82,79 @@ enum FileOps {
         return (st, held)
     }
 
+    /// C1 (astra 23:59, chief 00:01; the plan as agreed with fable-review 00:05 and astra 00:06): what is at `path`
+    /// now, for deciding whether an item recorded on the volume `volume` (by its UUID) is GONE. Read-only.
+    enum Look: Sendable {
+        /// The kernel answered ENOENT for it through a folder held open on `volume`, and the recorded path still
+        /// leads to that same folder (its volume and inode) with the same names missing below it.
+        case absent
+        /// An item at the name, on the held folder's own device, so with the held folder's UUID. A different item
+        /// proved there is not the record's; it is left alone.
+        case present(FileIdentity)
+        /// The folder there now is on another disk, by its UUID: the record's disk is not plugged in there.
+        case away
+        /// Anything else: a folder that cannot be opened, any error but ENOENT, a disk that does not say which disk
+        /// it is, another disk mounted at the name, or a path that changed while it was checked. The reason, for
+        /// the step's message.
+        case unknown(String)
+    }
+
+    /// TEST SEAM, never set by the app (C1): called with the path being looked at, once its folder is held and
+    /// before the item is asked. It may change the disk there, or answer in the kernel's place (an errno, or a
+    /// folder whose disk gives no UUID), so a test reaches every outcome on one volume.
+    enum LookFault: Sendable { case error(Int32), noVolume }
+    nonisolated(unsafe) static var lookSeam: ((String) -> LookFault?)?
+
+    /// See `Look`. The folders on the way are opened the way every action opens them (`nearestExistingFolder`: the
+    /// canonical spelling, O_NOFOLLOW_ANY, walking up only past ENOENT), so a link never redirects the look and a
+    /// folder that cannot be opened is never taken as missing. Below the deepest folder that opens, only the next
+    /// name is asked, through that same held handle proved on `volume` (astra 00:06): ENOENT there answers for the
+    /// whole path; something found there that the walk did not find means the path changed.
+    static func look(_ path: String, onVolume volume: UUID?) -> Look {
+        guard let volume else { return .unknown("the record does not say which disk it is on") }
+        let spelled = Paths.standardized(path), parent = Paths.parent(spelled), name = Paths.lastComponent(spelled)
+        guard (try? requireOneComponent(name)) != nil else { return .unknown("its name cannot be checked") }
+        guard Paths.isTrustworthyFolder(parent) else { return .unknown("a link that leads nowhere is on the way to it") }
+        let walked: (Folder, missing: [String])
+        do { walked = try nearestExistingFolder(parent) } catch { return .unknown(clause(error)) }
+        let held = walked.0, missing = walked.missing
+        let fault = lookSeam?(spelled)
+        if case .noVolume? = fault { return .unknown("the disk at \(held.realPath) does not say which disk it is") }
+        guard let heldVolume = held.volume else { return .unknown("the disk at \(held.realPath) does not say which disk it is") }
+        guard heldVolume == volume else { return .away }
+        let next = missing.first ?? name
+        var st = stat()
+        let answer: Int32
+        if case .error(let injected)? = fault { answer = injected }
+        else { answer = fstatat(held.fd, next, &st, AT_SYMLINK_NOFOLLOW) == 0 ? 0 : errno }
+        switch answer {
+        case 0:
+            guard missing.isEmpty else { return .unknown("\(Paths.join(held.realPath, next)) appeared while it was checked") }
+            guard Int64(st.st_dev) == held.device else { return .unknown("another disk is mounted at \(spelled)") }
+            let type = st.st_mode & S_IFMT
+            return .present(FileIdentity(device: Int64(st.st_dev), inode: UInt64(st.st_ino), isDirectory: type == S_IFDIR,
+                                         isSymlink: type == S_IFLNK, volume: heldVolume))
+        case ENOENT:
+            // fable-review (C): the answer is about the RECORDED path only while that path still leads to the held
+            // folder, with the same names missing below it (the walk-up case included).
+            guard let again = try? nearestExistingFolder(parent), again.missing.count == missing.count,
+                  zip(again.missing, missing).allSatisfy({ Paths.sameBytes($0, $1) }),
+                  let now = identity(in: again.0), let before = identity(in: held), now.isSameItem(before) else {
+                return .unknown("\(held.realPath) changed while it was checked")
+            }
+            return .absent
+        default:
+            return .unknown(String(cString: strerror(answer)))
+        }
+    }
+
+    /// A refusal's sentence as a clause inside another sentence: no capital, no full stop.
+    private static func clause(_ error: Error) -> String {
+        var text = error.localizedDescription
+        if text.last == "." { text.removeLast() }
+        return text.prefix(1).lowercased() + text.dropFirst()
+    }
+
     /// The UUID in a getattrlist answer laid out as above, only if the volume says it returned one, and not all zeros.
     private static func answer(_ answered: Int32, _ buffer: [UInt8], uuidAt offset: Int) -> UUID? {
         guard answered == 0, buffer.count >= offset + 16 else { return nil }

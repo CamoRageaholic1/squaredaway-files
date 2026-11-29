@@ -214,10 +214,18 @@ public struct OperationUndoer: OperationUndoing {
         case .vacated: return
         case .unknown: throw Skip(UndoView.dependsReason)
         }
-        // AS-051, astra 19:07 (2): before a copy that is not found is taken as gone, the disk at its place must be the
-        // disk it was made on (by its UUID). A disk that is not plugged in, or another disk there, refuses the step.
-        try requireCopyDisk(copy, at: disk, toPath: toPath, then: "\(whereOriginal). Plug that disk in to undo it.")
-        guard let now = FileSnapshot.of(disk), now.identity.isSameItem(copy.identity) else { return }
+        // C1 (astra 23:59, chief 00:01), with AS-051: the copy is GONE only on ENOENT through a folder held on the disk
+        // it was made on (by its UUID), confirmed by the path; a different item proved there is not the copy and is
+        // left. Another disk there, or none, refuses the step; so does anything that cannot be read. A refused step
+        // stays done (retryable) and names the copy, never undone.
+        switch FileOps.look(disk, onVolume: copy.volume) {
+        case .absent: return
+        case .present(let now) where !now.isSameItem(copy.identity): return
+        case .present: break
+        case .away: throw Skip(copyAway(toPath, then: "\(whereOriginal). Plug that disk in to undo it."))
+        case .unknown(let reason):
+            throw Skip("The copy this run made at \(toPath) could not be checked (\(reason)), so this change cannot be undone right now. \(whereOriginal). Undo again once it can be read.")
+        }
         let real = Paths.canonicalItem(disk), folder = Paths.parent(real)
         // X4 (AS-054): a copy on a volume the engine refuses is not sent to the Trash, so the whole step is refused now.
         if let refusal = FileOps.uncheckableVolume(atPath: Paths.parent(real)) {
@@ -232,14 +240,10 @@ public struct OperationUndoer: OperationUndoing {
         }
     }
 
-    /// AS-051 (plan (iii)): the copy at `disk` may be taken as gone, or as not this run's, only on the disk it was made on:
-    /// the nearest folder of its place that exists now must be on the copy's volume, by its UUID. Otherwise the copy
-    /// may still be on a disk that is not plugged in (or another disk is at its place), and the step is refused.
-    private static func requireCopyDisk(_ copy: FileSnapshot, at disk: String, toPath: String, then: String) throws {
-        let folder = (try? FileOps.nearestExistingFolder(Paths.parent(disk)))?.0
-        guard let folder, let volume = copy.volume, folder.volume == volume else {
-            throw Skip("The copy this run made was at \(toPath), on a disk that is not the one plugged in there now, so this change cannot be undone right now. " + then)
-        }
+    /// AS-051 (plan (iii)): the sentence for a copy whose place is now on another disk than the one it was made on (by
+    /// its UUID): that disk may not be plugged in, or another disk is at its place. The step is refused.
+    private static func copyAway(_ toPath: String, then: String) -> String {
+        "The copy this run made was at \(toPath), on a disk that is not the one plugged in there now, so this change cannot be undone right now. " + then
     }
 
     /// Where a reversal may put its item back, in terms of the disk as it is now. A place that an earlier
@@ -292,10 +296,17 @@ public struct OperationUndoer: OperationUndoing {
     /// (AS-028), and the copy is re-proved by volume and inode through its folder right before the Trash call.
     private func trashCopyIfOurs(_ entry: OperationLog.Entry) async throws {
         guard let toPath = entry.toPath, let copy = try Self.recordedResult(entry) else { return }
-        // AS-051: asked again at the action: a copy is taken as gone only on the disk it was made on.
-        try Self.requireCopyDisk(copy, at: Paths.standardized(toPath), toPath: toPath,
-                                 then: "The original is back; plug that disk in and undo again to finish.")
-        guard let now = FileIdentity.of(Paths.standardized(toPath)), now.isSameItem(copy.identity) else { return }
+        // AS-051 and C1: asked again at the action, by the same rule as the preview (requireCopyRemovable). The original
+        // is back by now, so a copy that cannot be read is left where it is and named, and a later undo finishes.
+        let now: FileIdentity
+        switch FileOps.look(Paths.standardized(toPath), onVolume: copy.volume) {
+        case .absent: return
+        case .present(let found) where !found.isSameItem(copy.identity): return
+        case .present(let found): now = found
+        case .away: throw Skip(Self.copyAway(toPath, then: "The original is back; plug that disk in and undo again to finish."))
+        case .unknown(let reason):
+            throw Skip("The original is back, but the copy this run made at \(toPath) could not be checked (\(reason)), so it was left there. Undo again to finish.")
+        }
         let real = Paths.canonicalItem(Paths.standardized(toPath))
         do {
             let folder = try FileOps.openFolder(Paths.parent(real))

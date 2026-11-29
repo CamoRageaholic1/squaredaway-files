@@ -614,8 +614,9 @@ actor OperationLog {
         for row in try db.rows("SELECT run_id, id FROM entries WHERE state='undoing'") {
             guard let runID = row[0].text.flatMap(UUID.init(uuidString:)), let entryID = row[1].text,
                   let entry = try loadRun(id: runID)?.entries.first(where: { $0.id.uuidString == entryID }) else { continue }
-            let state = Recovery.settleUndo(entry)
-            let note = state == .undone ? nil : Recovery.settleUndoNote(entry)   // the copy on a disk that is away, named
+            // C1 (astra 00:06 (1)): the state and its sentence come from ONE look at the copy, so a copy on a disk that
+            // is away, or one that cannot be read, is named with the state it caused.
+            let (state, note) = Recovery.settledUndo(entry)
             try write { db in
                 try db.run("UPDATE entries SET state=? WHERE id=?", [.text(state.rawValue), .text(entryID)])
                 if let note {

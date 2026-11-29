@@ -59,6 +59,15 @@ enum Recovery {
                         return Settled(state: .done, message: "Copied and verified; the original is still at \(e.fromPath)." + note,
                                        result: result, cleanup: cleanup)
                     }
+                    // C1: a VERIFIED copy may already have its final name (it gets that name only after the verified
+                    // mark, so an unverified one cannot), and is taken as not there only on ENOENT through a folder held
+                    // on its own disk, confirmed by the path, or when another item is proved there. A copy on a disk
+                    // that is away, or one that could not be checked, leaves the step uncertain, and names the copy.
+                    if e.copyVerified, let to = e.toPath, let doubt = Self.verifiedCopyDoubt(at: to, copy: e.copy) {
+                        return Settled(state: .needsRecovery,
+                                       message: "Interrupted after copying; the original was not moved, and the verified copy may be at \(to), \(doubt), so undo leaves it alone." + note,
+                                       cleanup: cleanup)
+                    }
                     return Settled(state: .skipped, message: "Interrupted while copying; the original was not moved." + note, cleanup: cleanup)
                 }
                 // R1: never settled done, and the original never counted as replaced, on an unverified copy.
@@ -101,7 +110,11 @@ enum Recovery {
         guard let temp = e.tempPath else { return (nil, "") }
         let spelled = Paths.standardized(temp)
         var st = stat()
-        guard lstat(spelled, &st) == 0 else { return (nil, "") }
+        guard lstat(spelled, &st) == 0 else {
+            // C1: only ENOENT means nothing is left there; any other failure names the place as not checked.
+            let failed = errno
+            return (nil, failed == ENOENT ? "" : " Something may be left at \(temp); it could not be checked (\(String(cString: strerror(failed)))).")
+        }
         let left = " Something is left at \(temp); it was not removed because it cannot be proven to be this app's own unfinished copy."
         guard let run, let to = e.toPath, let recorded = e.temp else { return (nil, left) }
         let real = Paths.canonicalItem(spelled)
@@ -172,7 +185,30 @@ enum Recovery {
         return r
     }
 
-    static func settleUndo(_ e: OperationLog.Entry) -> OperationLog.State {
+    /// The state alone (for callers that only read it); the journal writes the state with its sentence (`settledUndo`).
+    static func settleUndo(_ e: OperationLog.Entry) -> OperationLog.State { settledUndo(e).state }
+
+    /// What the proven copy of a cross-volume step is now, from ONE look (C1); nil when the step has no proven copy.
+    enum CopyNow {
+        case gone                                  // ENOENT through a folder held on its own disk, or another item there
+        case remains
+        case away(String)                          // its place is on another disk now, or on none (AS-051)
+        case unknown(String, reason: String)       // it could not be checked
+    }
+
+    static func copyNow(_ e: OperationLog.Entry) -> CopyNow? {
+        guard e.crossVolume, let r = provenResult(e), let path = e.toPath else { return nil }
+        switch FileOps.look(Paths.standardized(path), onVolume: r.volume) {
+        case .absent: return .gone
+        case .present(let now): return now.isSameItem(r.identity) ? .remains : .gone   // a different item is not the copy
+        case .away: return .away(path)
+        case .unknown(let reason): return .unknown(path, reason: reason)
+        }
+    }
+
+    /// C1 (astra 00:06 (1)): the state AND the sentence written with it come from ONE look at the copy, so a read
+    /// that fails once cannot settle the step one way and lose the copy's path from its message.
+    static func settledUndo(_ e: OperationLog.Entry) -> (state: OperationLog.State, note: String?) {
         let witness = Self.witness(near: e.fromPath)
         func isOurs(_ path: String?) -> Bool {
             guard let path, let now = FileIdentity.of(Paths.standardized(path), witness: witness) else { return false }
@@ -180,50 +216,59 @@ enum Recovery {
             if let o = e.original, now.isSameItem(o) { return true }
             return false
         }
+        /// astra 19:19, fable 19:37, C1: a step that is not undone names its copy when that copy is on a disk that is
+        /// away or could not be checked; a record without the volume's UUID says so (an older version wrote it).
+        func settled(_ state: OperationLog.State, _ copy: CopyNow? = nil) -> (state: OperationLog.State, note: String?) {
+            guard state != .undone else { return (state, nil) }
+            switch copy {
+            case .away(let path)?:
+                return (state, "The undo stopped before it dealt with the copy this run made at \(path), which is on a disk that is not the one plugged in there now; plug that disk in and undo again to finish.")
+            case .unknown(let path, reason: let reason)?:
+                return (state, "The undo stopped before it dealt with the copy this run made at \(path), which could not be checked (\(reason)); undo again once it can be read.")
+            case .gone?, .remains?, nil:
+                break
+            }
+            let lacksVolume = e.originalLacksVolume || (e.copyInode != nil && e.copy == nil) || (e.resultIdentity.map { $0.volume == nil } ?? false)
+            return (state, lacksVolume ? OperationLog.Entry.olderRecord : nil)
+        }
         if e.kind == "addTag" {
-            guard isOurs(e.fromPath), let tag = e.tag else { return .needsRecovery }
+            guard isOurs(e.fromPath), let tag = e.tag else { return settled(.needsRecovery) }
             let present = TagStore.names(Paths.standardized(e.fromPath)).contains { $0.caseInsensitiveCompare(tag) == .orderedSame }
-            return present ? .done : .undone
+            return settled(present ? .done : .undone)
         }
         if e.crossVolume {
             // Undo of a cross-volume move has two parts: the original comes back, then the copy goes to
             // the Trash. While the verified copy is still there, the undo is not finished (retry does it).
-            let copyRemains: Bool = {
-                guard let r = provenResult(e), let path = e.toPath, let now = FileIdentity.of(Paths.standardized(path)) else { return false }
-                return now.isSameItem(r.identity)
-            }()
-            // AS-051, astra 19:19: a copy that is not found is taken as gone only on the disk it was made on (by its
-            // UUID). If that disk is not plugged in, or another disk is at its place, the undo stays retryable (done),
-            // and the retry refuses and names the copy, never 'undone'.
-            let copyUnsure = copyOnADiskAway(e) != nil
+            // C1 and AS-051 (astra 19:19): ONE look at the copy. It is gone only on ENOENT through a folder held on its
+            // own disk (by its UUID), confirmed by the path, or when another item is proved at its place. A copy on a
+            // disk that is away, or one that could not be checked, keeps the undo retryable (done), never 'undone'.
+            let copy = copyNow(e)
             // S3: a recorded copy that cannot be proven is not taken as gone: the undo stays uncertain and visible.
-            if e.resultIdentity != nil, provenResult(e) == nil { return .needsRecovery }
-            if isOurs(e.fromPath) { return copyRemains || copyUnsure ? .done : .undone }
-            if copyRemains || isOurs(e.sourceTrashPath) { return .done }
-            return .needsRecovery
+            if e.resultIdentity != nil, provenResult(e) == nil { return settled(.needsRecovery) }
+            var remains = false, unsure = false
+            switch copy {
+            case .remains?: remains = true
+            case .away?, .unknown?: unsure = true
+            case .gone?, nil: break
+            }
+            if isOurs(e.fromPath) { return settled(remains || unsure ? .done : .undone, copy) }
+            if remains || isOurs(e.sourceTrashPath) { return settled(.done, copy) }
+            return settled(.needsRecovery, copy)
         }
-        if isOurs(e.fromPath) { return .undone }
-        if isOurs(e.toPath) || isOurs(e.sourceTrashPath) { return .done }
-        return .needsRecovery
+        if isOurs(e.fromPath) { return settled(.undone) }
+        if isOurs(e.toPath) || isOurs(e.sourceTrashPath) { return settled(.done) }
+        return settled(.needsRecovery)
     }
 
-    /// Where the proven copy of a cross-volume step is, when the disk at its place now is not the disk it was made on
-    /// (by its UUID): unplugged, or another disk there. nil when the copy's own disk is there (or there is no copy).
-    static func copyOnADiskAway(_ e: OperationLog.Entry) -> String? {
-        guard e.crossVolume, let r = provenResult(e), let volume = r.volume, let path = e.toPath,
-              witness(near: path)?.volume != volume else { return nil }
-        return path
-    }
-
-    /// astra 19:19, fable 19:37: the sentence an interrupted undo gets when its copy is on a disk that is away; the
-    /// step stays to be undone (settleUndo), and this names the copy.
-    /// A record without the volume's UUID says so too (an older version wrote it), never left without a reason.
-    static func settleUndoNote(_ e: OperationLog.Entry) -> String? {
-        if let path = copyOnADiskAway(e) {
-            return "The undo stopped before it dealt with the copy this run made at \(path), which is on a disk that is not the one plugged in there now; plug that disk in and undo again to finish."
+    /// C1: why a VERIFIED copy at `to` cannot be taken as not there (nil when it can: ENOENT through a folder held on
+    /// its own disk, confirmed by the path, or another item proved there).
+    static func verifiedCopyDoubt(at to: String, copy: FileIdentity?) -> String? {
+        switch FileOps.look(Paths.standardized(to), onVolume: copy?.volume) {
+        case .absent: return nil
+        case .present(let now): return copy.map { now.isSameItem($0) } == true ? "which could not be read just now" : nil
+        case .away: return "on a disk that is not the one plugged in there now"
+        case .unknown(let reason): return "which could not be checked (\(reason))"
         }
-        let lacksVolume = e.originalLacksVolume || (e.copyInode != nil && e.copy == nil) || (e.resultIdentity.map { $0.volume == nil } ?? false)
-        return lacksVolume ? OperationLog.Entry.olderRecord : nil
     }
 
     /// The Trash assigns its own name on a collision, so the item is found by identity, not by name: by the volume's

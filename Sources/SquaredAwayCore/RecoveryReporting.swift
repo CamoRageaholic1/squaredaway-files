@@ -69,16 +69,31 @@ extension OperationUndoer {
                                        canUndoAfterCheck: false)
         }
         var outside: [String] = []
+        var unchecked: [String] = []
         let witness = Recovery.witness(near: e.fromPath)
         /// Containment first, from the path alone; a place outside is remembered, never looked at.
+        /// C1: a place that could not be checked (or is on another disk now) is remembered as such, never taken as a
+        /// place the item is not. The Trash, which the sandbox cannot open, is still asked through the witness.
         func isOriginal(_ path: String?, inTrash: Bool = false) -> Bool {
             guard let path else { return false }
             guard mayLook(path, inTrash: inTrash, gate: gate) else {
                 if !outside.contains(path) { outside.append(path) }
                 return false
             }
-            guard let now = FileIdentity.of(Paths.standardized(path), witness: witness) else { return false }
-            return now.isSameItem(original)   // AS-051/AS-052: by the volume's UUID and the inode
+            if inTrash {
+                guard let now = FileIdentity.of(Paths.standardized(path), witness: witness) else { return false }
+                return now.isSameItem(original)   // AS-051/AS-052: by the volume's UUID and the inode
+            }
+            switch FileOps.look(Paths.standardized(path), onVolume: original.volume) {
+            case .present(let now): return now.isSameItem(original)
+            case .absent: return false
+            case .away:
+                unchecked.append("\(path) (on a disk that is not the one plugged in there now)")
+                return false
+            case .unknown(let reason):
+                unchecked.append("\(path) (\(reason))")
+                return false
+            }
         }
         var places: [RecoveryReport.Item.Place] = []
         if isOriginal(e.fromPath) { places.append(.original(e.fromPath)) }
@@ -87,10 +102,15 @@ extension OperationUndoer {
         if e.kind == "trash", let to = e.toPath, isOriginal(to, inTrash: true) { places.append(.trash(to)) }
         if places.isEmpty, let trashed = Recovery.findInTrash(original, near: e.fromPath) { places.append(.trash(trashed)) }
         var copyNote = ""
-        // AC5: a verified copy only by the copy's own journaled volume (its UUID) AND inode.
-        if e.crossVolume, e.copyVerified, let to = e.toPath, mayLook(to, inTrash: false, gate: gate), let copy = e.copy,
-           let now = FileIdentity.of(Paths.standardized(to)), now.isSameItem(copy) {
-            copyNote = " A verified copy is at \(to)."
+        // AC5: a verified copy only by the copy's own journaled volume (its UUID) AND inode. Containment first (SEC-055).
+        // C1: one that cannot be checked, or whose disk is away, is said to be possibly there, never left unsaid.
+        if e.crossVolume, e.copyVerified, let to = e.toPath, mayLook(to, inTrash: false, gate: gate), let copy = e.copy {
+            switch FileOps.look(Paths.standardized(to), onVolume: copy.volume) {
+            case .present(let now) where now.isSameItem(copy): copyNote = " A verified copy is at \(to)."
+            case .present, .absent: break
+            case .away: copyNote = " A verified copy may be at \(to), on a disk that is not the one plugged in there now."
+            case .unknown(let reason): copyNote = " A verified copy may be at \(to); it could not be checked (\(reason))."
+            }
         }
         if places.isEmpty { places = [.notFound] }
 
@@ -128,6 +148,9 @@ extension OperationUndoer {
             settleable = e.kind == "trash"
         case (_, .notFound) where !outside.isEmpty:
             explanation = "It may be at \(outside.joined(separator: " or ")), which is not inside the folders you added, so it was not looked at. Add that folder again, then Check Again.\(copyNote)"
+            settleable = false
+        case (_, .notFound) where !unchecked.isEmpty:
+            explanation = "It was not found where it could be looked for, but \(unchecked.joined(separator: " and ")) could not be checked, so it may be there.\(copyNote) Check Again once it can be read."
             settleable = false
         case (_, .notFound):
             explanation = "It is not at its old place, its new place or in the Trash (the Trash may not be readable without Full Disk Access).\(copyNote) Nothing more can be done automatically; look for it in Finder."
