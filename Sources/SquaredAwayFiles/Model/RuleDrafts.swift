@@ -233,3 +233,35 @@ enum RuleSetEdits {
         name.trimmingCharacters(in: .whitespaces) != original.name || drafts.map(\.rule) != original.rules
     }
 }
+
+/// U9: what each name and folder token means, a one-line legend, and a worked example, all in the app's words.
+/// The example is an illustration with a sample file; the engine computes the real names, shown in Preview.
+enum TokenHelp {
+    static func help(_ token: String) -> String {
+        switch token {
+        case "{name}": return "The item's name without its extension"
+        case "{ext}": return "The item's extension, in lowercase (pdf, jpg)"
+        case "{year}": return "The year the item was last modified (2026)"
+        case "{month}": return "The month the item was last modified, two digits (01 to 12)"
+        case "{day}": return "The day the item was last modified, two digits (01 to 31)"
+        case "{seq}": return "A number counting 1, 2, 3 for each item this rule renames in the folder"
+        case "{parent}": return "The name of the folder the item is in now"
+        default: return "Insert \(token)"
+        }
+    }
+    static let legend = "Year, month and day come from the date the item was last modified."
+
+    /// A sample: invoice.pdf in Downloads, last modified on `date`.
+    static func example(_ template: String, kind: ActionDraft.Kind, date: Date = Date()) -> String? {
+        guard !template.isEmpty, kind == .move || kind == .rename else { return nil }
+        let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        let values: [String: String] = [
+            "{name}": "invoice", "{ext}": "pdf", "{year}": String(format: "%04d", c.year ?? 0),
+            "{month}": String(format: "%02d", c.month ?? 0), "{day}": String(format: "%02d", c.day ?? 0),
+            "{seq}": "1", "{parent}": "Downloads",
+        ]
+        var out = template
+        for (k, v) in values { out = out.replacingOccurrences(of: k, with: v) }
+        return kind == .rename ? "Example: invoice.pdf becomes \(out)" : "Example: invoice.pdf goes into \(out)"
+    }
+}

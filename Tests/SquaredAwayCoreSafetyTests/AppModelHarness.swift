@@ -222,6 +222,16 @@ actor ModelProbeEngine: TreeScanning, RulePlanning, PlanApplying, OperationUndoi
         #expect(Words.rulesOn(3) == "3 rules on")
     }
 
+    /// U9: every token has hover text, and the example fills them from a sample file.
+    @Test func tokensAreExplainedWithAnExample() throws {
+        for t in ActionDraft.renameTokens + ActionDraft.moveTokens { #expect(!TokenHelp.help(t).hasPrefix("Insert")) }
+        let date = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 29)))
+        #expect(TokenHelp.example("{name} {year}-{month}-{day}.{ext}", kind: .rename, date: date)
+                == "Example: invoice.pdf becomes invoice 2026-11-29.pdf")
+        #expect(TokenHelp.example("PDF/{year}", kind: .move, date: date) == "Example: invoice.pdf goes into PDF/2026")
+        #expect(TokenHelp.example("", kind: .rename, date: date) == nil)
+    }
+
     /// AS-021: a run cut short by Quit, a crash or power loss can only be reported if launch asks the
     /// journal about the last run (which is also what makes the engine settle interrupted work).
     @Test func launchReadsTheLastRun() async throws {

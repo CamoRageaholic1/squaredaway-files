@@ -291,7 +291,7 @@ struct ActionEditor: View {
         case .addTag:
             TextField("Tag", text: $action.text, prompt: Text("Review"))
         case .moveToTrash:
-            Label("Items go to the Trash and can be restored with Undo. Nothing is ever deleted outright.",
+            Label("Items go to the Trash, and Undo can put them back. Nothing is ever deleted outright.",
                   systemImage: "trash")
                 .font(.callout).foregroundStyle(.secondary)
         }
@@ -299,13 +299,25 @@ struct ActionEditor: View {
     }
 
     private var tokenBar: some View {
-        HStack(spacing: 4) {
-            Text("Insert:").font(.caption).foregroundStyle(.secondary)
-            ForEach(action.tokens, id: \.self) { t in
-                Button(t) { action.text += t }
-                    .buttonStyle(.bordered).controlSize(.small)
-                    .font(.caption.monospaced())
-                    .accessibilityLabel("Insert token \(t)")
+        VStack(alignment: .leading, spacing: 4) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    Text("Insert:").font(.caption).foregroundStyle(.secondary)
+                    ForEach(action.tokens, id: \.self) { t in
+                        Button(t) { action.text += t }
+                            .buttonStyle(.bordered).controlSize(.small)
+                            .font(.caption.monospaced())
+                            .fixedSize()
+                            .help(TokenHelp.help(t))
+                            .accessibilityLabel("Insert token \(t)")
+                            .accessibilityHint(TokenHelp.help(t))
+                    }
+                }
+            }
+            Text(TokenHelp.legend).font(.caption).foregroundStyle(.secondary)
+            if action.validationError == nil, let example = TokenHelp.example(action.text, kind: action.kind) {
+                Text(example).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    .lineLimit(2).truncationMode(.middle)
             }
         }
     }
