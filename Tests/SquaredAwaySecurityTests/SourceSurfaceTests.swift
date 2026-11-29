@@ -776,6 +776,10 @@ struct SourceSurfaceTests {
             Reviewed("FileOps.swift", "guard let witness, Int64(st.st_dev) == witness.device, let held = witness.volume, volumeUUID(fd: witness.fd) == held else { return (st, nil) }"),
             Reviewed("FileOps.swift", "volume: Int64(st.st_dev) == folder.device ? folder.volume : nil)"),
             Reviewed("ItemInfo.swift", "volume = Int64(st.st_dev) == folder.device ? folder.volume : nil"),
+            // C1 (95e9f3d), FileOps.look: what is found at the copy's name through the held folder counts as "present",
+            // with that folder's UUID, only on the folder's own mount; on another mount the answer is "unknown", never
+            // "a different item" and never "gone". Same moment, same held descriptor.
+            Reviewed("FileOps.swift", "guard Int64(st.st_dev) == held.device else { return .unknown(\"another disk is mounted at \\(spelled)\") }"),
             Reviewed("TagStore.swift", "guard let folder = try? FileOps.openFolder(Paths.parent(real)), FileOps.identity(ofOpened: fd)?.device == folder.device else {"),
             // The same descriptor, or the same open folder, looked at twice.
             Reviewed("FileOps.swift", "guard fstat(fd, &now) == 0, now.st_dev == st.st_dev, now.st_ino == st.st_ino else { close(fd); return nil }"),
@@ -813,7 +817,16 @@ struct SourceSurfaceTests {
         // Read at fa75120: each is declared in UserFiles.swift, called once there, synchronously, at the one point its
         // name says, and does nothing unless a test sets it. The last two came with AC8 (a folder the engine makes) and
         // AC9 (the copy of a link).
-        let reviewedSeams = ["betweenCaseSteps", "betweenFileCreateAndIdentity", "betweenFolderCreateAndOpen", "betweenLinkCopyAndIdentity"]
+        // C1 (95e9f3d) added a fifth, outside the choke point: `FileOps.lookSeam`, called once in `FileOps.look` after the
+        // copy's folder is held and before the item is asked. Unlike the four it RETURNS something: a test can answer in
+        // the kernel's place (an errno, or "this disk gives no UUID"), so if shipped code ever set it, undo and recovery
+        // could be told that a copy is gone. Read at 95e9f3d: declared once, called once, never assigned under Sources,
+        // so in the app it is always nil and `look` asks the kernel.
+        let chokePointSeams = ["betweenCaseSteps", "betweenFileCreateAndIdentity", "betweenFolderCreateAndOpen", "betweenLinkCopyAndIdentity"]
+        let seams: [(name: String, file: String, declared: String, called: String)] = chokePointSeams.map {
+            ($0, "UserFiles.swift", "nonisolated(unsafe) static var \($0): (() -> Void)?", "\($0)?()")
+        } + [("lookSeam", "FileOps.swift", "nonisolated(unsafe) static var lookSeam: ((String) -> LookFault?)?", "let fault = lookSeam?(spelled)")]
+        let reviewedSeams = seams.map(\.name)
         let hookShape = try NSRegularExpression(pattern: "static var (\\w+): \\(\\(.*\\) (?:async )?(?:throws )?-> .*\\)\\?")
         #expect(Self.hit([hookShape], "nonisolated(unsafe) static var afterSomething: (() -> Void)?"), "the fence does not see a hook-shaped static")
         #expect(!Self.hit([hookShape], "nonisolated(unsafe) private static var activeRuns = Set<UUID>()"), "the fence takes an ordinary static for a hook")
@@ -827,13 +840,25 @@ struct SourceSurfaceTests {
             }
         }
         #expect(unknownHooks.isEmpty, "a hook that nobody reviewed is compiled into shipped code:\n\(unknownHooks.joined(separator: "\n"))")
-        for seam in reviewedSeams {
-            guard let lines = uses[seam] else { continue }     // not in this version of the engine
-            let allowed = ["nonisolated(unsafe) static var \(seam): (() -> Void)?", "\(seam)?()"]
-            let unexpected = lines.filter { use in !(use.hasPrefix("UserFiles.swift:") && allowed.contains { use.hasSuffix($0) }) }
-            print("test seam \(seam): \(lines.count) lines in shipped code, \(unexpected.count) unexpected")
-            #expect(lines.count == 2, "the seam \(seam) should be declared once and called once in shipped code:\n\(lines.joined(separator: "\n"))")
-            #expect(unexpected.isEmpty, "shipped code sets or uses the choke point's test seam \(seam):\n\(unexpected.joined(separator: "\n"))")
+        /// One of the seam's two reviewed lines (its declaration, its one call), in its own file.
+        func isReviewedLine(_ use: String, _ seam: (name: String, file: String, declared: String, called: String)) -> Bool {
+            use.hasPrefix(seam.file + ":") && [seam.declared, seam.called].contains { use.hasSuffix($0) }
+        }
+        for seam in seams {
+            guard let lines = uses[seam.name] else { continue }     // not in this version of the engine
+            let unexpected = lines.filter { !isReviewedLine($0, seam) }
+            print("test seam \(seam.name): \(lines.count) lines in shipped code, \(unexpected.count) unexpected")
+            #expect(lines.count == 2, "the seam \(seam.name) should be declared once and called once in shipped code:\n\(lines.joined(separator: "\n"))")
+            #expect(unexpected.isEmpty, "shipped code sets or uses the test seam \(seam.name):\n\(unexpected.joined(separator: "\n"))")
+        }
+        // The fence has to take a line that SETS a seam, or uses it in another file, for an unexpected use.
+        if let look = seams.last {
+            #expect(isReviewedLine("FileOps.swift:106 nonisolated(unsafe) static var lookSeam: ((String) -> LookFault?)?", look)
+                    && isReviewedLine("FileOps.swift:121 let fault = lookSeam?(spelled)", look), "the fence does not know the seam's own two lines")
+            for bad in ["FileOps.swift:1 FileOps.lookSeam = { _ in .error(ENOENT) }", "FileOps.swift:1 lookSeam = nil",
+                        "Recovery.swift:9 let fault = lookSeam?(spelled)", "OperationUndoer.swift:3 if FileOps.lookSeam != nil { return }"] {
+                #expect(!isReviewedLine(bad, look), "the fence would take this for one of the seam's two reviewed lines: \(bad)")
+            }
         }
     }
 
