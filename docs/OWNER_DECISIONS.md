@@ -2,6 +2,17 @@
 
 Kept by the chief while the owner is away. Nothing here blocks the team; each item needs the owner's word before a release. Newest first.
 
+## Owner answers (2026-12-15, given to the chief in session)
+1. **SEC-042:** accepted as a residual risk for v1.
+2. **SEC-043:** accepted. Tagging a hard-linked file stays as macOS does it.
+3. **Leftover copy folder:** accepted for v1. The post-v1 fix stays in `docs/BACKLOG.md`.
+4. **Soak speed:** accepted for v1. P3 stays after the trial.
+5. **Builds:** ship BOTH the sandboxed and the non-sandboxed build (this overrules the sandbox-only recommendation). The non-sandboxed build's weakness (anyone who can write the support folder can add a folder to the list) goes into Known limitations in the release notes and into `docs/SECURITY_REVIEW.md`. Chief's note: both builds now ship, so the first trial should exercise both; the sandboxed build has never been launched by a person.
+6. **Backup Jobs:** a SEPARATE application, not part of SquaredAway Files. It will replace the owner's Kopia once it is proven. It moves to its own private Forgejo repo under CamoZeroDay with its history carried over (the chief confirms with the owner before creating the repo or pushing). Working name "Backup Jobs" (grok checks names later). The AI Log Analyzer stays in the SquaredAway suite.
+7. to 12. **The chief's calls** (top-level rules only, MIT, versionless rule-set JSON refused, the name, no GitLab mirror, 90 days / 200 runs undo history): confirmed as they stand.
+- **Team:** the owner restarted the full team on 2026-12-15 (seven seats).
+- **Still only the owner's:** the first trial on his own folders, the Developer ID Application certificate and the notarytool login, and sign-off.
+
 ## Where it stands (2026-11-28, 23:55 local)
 The local release gate (`scripts/check.sh`) passed all 21 checks on the eighth full check, run on `d530e45` (sources identical to `85fd7ee`): core 148, safety 190, security 161, app 17, and the 100,000-file soak flat. The tag `release-gate-green-3` is local on `d530e45`. On your word, the chief pushed `main` `8717371` and tags 1 to 3 to the private Forgejo at 23:50. The engine stays frozen at `85fd7ee` for Astra's read and your trial.
 
