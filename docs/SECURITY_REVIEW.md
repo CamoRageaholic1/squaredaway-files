@@ -11,7 +11,18 @@ to `b216644`). That gate is not permission to distribute.
 Requirements: `docs/SECURITY_REQUIREMENTS.md` (SR-*). Threat model: `docs/THREAT_MODEL.md`. Tests:
 `Tests/SquaredAwaySecurityTests/` (run with `./scripts/test.sh Tests/SquaredAwaySecurityTests`, inside the write jail).
 
-**Would I ship today? Not yet, to anyone but the owner.** **2026-11-29 13:27: THE TWELFTH FULL CHECK IS GREEN
+**Would I ship today? Not yet, to anyone but the owner.** **2026-12-15 14:46: THE OWNER HAS ANSWERED
+(`docs/OWNER_DECISIONS.md`, "Owner answers (2026-12-15)").** SEC-042, SEC-043 and the leftover copy folder limit
+(part of SEC-054) are accepted for v1 in writing (answers 1 to 3). Both builds ship (answer 5, which overrules my
+sandbox-only advice): the non-sandboxed build's weakness is recorded below as SEC-059, ACCEPTED, Low. Reading the
+code for it again I found SEC-060 (Info, by reading, no test): the folder list and the saved rules are read at
+launch without the owner and permission checks the journal makes (SR-D1). A hardening proposal for both is in
+SEC-059 and goes to the chief; NOTHING IS BUILT, and v1 stays frozen at `release-gate-green-7`, whose
+`RootAccess.swift`, `RuleSetStore.swift`, `AppModel.swift` and `bundle.sh` are the files I read (no difference
+from the tag). Nothing of mine on v1 is open above Low. What still stops "anyone else": the owner's trial and
+sign-off, and the sandboxed build, which ships now and which no person has launched yet (one scripted run by
+the app lead, read by me, not run). My answer: yes for the owner's own trial with a backup, on the internal
+disk; not yet for anyone else.** **2026-11-29 13:27: THE TWELFTH FULL CHECK IS GREEN
 (reported by the data-integrity lead at 13:26; one run, 12:51 to 13:25, on `898d841`, whose code is that of
 `6c47b22`): every step passed, core 157, safety 194, security 162 in 31 suites (MY suite, unchanged, run inside
 this check, not by me), app model 30, soak flat, no known issue in any suite.** Against the trial build's tag it
@@ -319,11 +330,13 @@ owner's trial would be well spent.
 
 | ID | Title | Sev | Owner | Status |
 |---|---|---|---|---|
+| SEC-060 | The folder list (`roots.plist`) and the saved rules are read at launch without the owner and permission checks the journal makes (SR-D1): a support folder others can write, or a file owned by someone else, is used as it is. Today Apply, undo and recovery still stop at the journal's own check, so only the list and the previews are affected | Info | sonnet (files delegated to sonnet) | **open, by reading only** (no test yet); fix proposed to the chief 2026-12-15 as P-1 in SEC-059; v1 frozen, waits for a chief route |
+| SEC-059 | Non-sandboxed build: whoever can write the support folder can add a folder to the list (plain bookmarks are accepted, and nothing ties an entry to this app) | Low | owner | **ACCEPTED by the owner 2026-12-15** (answer 5: both builds ship; also a Known limitation in the release notes). Cheap hardening PROPOSED to the chief (P-1 to P-3), not built |
 | SEC-058 | The rule "every step on a volume that cannot be checked is refused" (X4) is not kept outside the gate and the mover. FOUND BY THE SECOND VENDOR in the source (18:56), not by me: recovery's removal of a leftover copy folder, undo of a tag, and undo's removal of a copy and of a folder it created never ask the volume. Reproduced by my test for the recovery path only, on a test-owned exFAT image: a move onto it is refused ("nothing was changed on it"), and one read of the journal then sends an empty, engine-named copy folder on it to that volume's Trash | Low (for the path proved: an empty folder of the engine's own; the tag path was proved by the data-integrity lead: undo removed a tag there) | opus | **FIXED `85fd7ee`** (the audit's AS-054), retested 20:07: the volume is asked inside the choke point and the tag store; `recoveryChangesNothingOnAVolumeItCannotCheck` passes without its wrapper (the folder stays and the step names it); held from the list of changes by `everyChangeAsksTheVolumeAtTheChangeItself`. Was open at the tagged `2b5b775` |
 | SEC-057 | Undo takes a file on ANOTHER disk for this run's copy: the journal knows the copy of a cross-volume move by volume number and inode, and a different disk that comes up in the same place can carry both numbers on a file of its own. With that disk's folder added again, undo sends its file to its Trash, restores the original and reports a clean undo | Medium | opus | **FIXED `85fd7ee`** (the audit's AS-052), retested 20:07: an item is known by its volume's UUID and its inode. `undoAfterAnotherDiskCameUpInTheSamePlaceLeavesItsFileAlone` passes without its wrapper in four runs (plain twice, ThreadSanitizer, AddressSanitizer), volume number and inode colliding in each: undo is refused, the other disk's file stays, and with the first disk back the undo completes. Was open at the tagged `2b5b775` (found 18:40) |
 | SEC-056 | `UserFiles.makeFolder` creates a folder with `mkdirat` and then opens it by name: a directory put at that name between the two calls is adopted as the folder the engine made (the folder sibling of the second vendor's AC7). For the top of a folder copy the adopted directory is journaled as the copy target, and a failed copy then sends it, with whatever it holds, to the Trash | Low | opus | the second reader's AC8 (same finding, posted first). **Narrowed, not closed**, in fa75120: the opened handle must be an empty, new folder of this user's, which bounds the harm but does not prove the folder is the one that was made; the second vendor keeps it **open** (a fresh empty folder swapped in and then filled is still trashed by cleanup), and the mode and birth-time tests are too strict for FAT and exFAT disks. A plan is being agreed (15:30). **18:45:** done in `53d615f` and `87e69ab`: the claim is narrowed to "proved empty", and what a copy folder holds is accounted for on the child's own descriptor before it goes to the Trash; the first reader reads AC8 as closed as narrowed at `2b5b775`; the second vendor has not read those commits yet. Held here as closed as narrowed, pending that read |
 | SEC-055 | The recovery report and Check Again take a journal-named place without asking whether it is inside the added folders: for an uncertain step whose item sits outside (forged journal, or a folder since removed from the app) the sheet offers "Check again, then Undo can put it back" and Check Again records the step as done there. Undo then refuses, so nothing on disk changes | Info | opus | **fixed** 8017bf8 + 0d432c9, retested 13:00 (a place outside: not found, not offered, "not inside the folders you added", nothing recorded; the folder the item came from no longer added, the end the second reader found: not offered, the sheet names that folder and says it must be added again; once it is added again the step is offered and undo puts the item back) |
-| SEC-054 | A cross-volume move of a FOLDER killed during the copy leaves its hidden copy folder (up to the full size of the folder) in the destination for good: recovery cannot prove what is inside is its own, leaves it, and no later launch looks again. The original is intact and the step names the place | Low | opus | **fixed** 6b0791a, retested 11:40 (found 11:05 at `5f75484`: 5 of 8 kills left 44 to 96 MB; on `6b0791a` 0 of 12 kills leave anything hidden, and in 7 of 8 the copy folder is in the destination volume's Trash with its copy; a failed copy leaves nothing either). ONE LIMIT STAYS, ACCEPTED FOR v1 by the chief 2026-11-28 23:50 and waiting for the owner's acceptance: killed before the copy folder's (or the empty copy file's) identity is journaled, the engine's EMPTY copy folder is left and named; closing it is post-v1 (BACKLOG P1, P2); requirement SR-I12 |
+| SEC-054 | A cross-volume move of a FOLDER killed during the copy leaves its hidden copy folder (up to the full size of the folder) in the destination for good: recovery cannot prove what is inside is its own, leaves it, and no later launch looks again. The original is intact and the step names the place | Low | opus | **fixed** 6b0791a, retested 11:40 (found 11:05 at `5f75484`: 5 of 8 kills left 44 to 96 MB; on `6b0791a` 0 of 12 kills leave anything hidden, and in 7 of 8 the copy folder is in the destination volume's Trash with its copy; a failed copy leaves nothing either). ONE LIMIT STAYS, ACCEPTED FOR v1 by the chief 2026-11-28 23:50 and BY THE OWNER IN WRITING 2026-12-15 (answer 3; the post-v1 fix stays in BACKLOG): killed before the copy folder's (or the empty copy file's) identity is journaled, the engine's EMPTY copy folder is left and named; closing it is post-v1 (BACKLOG P1, P2); requirement SR-I12 |
 | SEC-053 | Recovery sends whatever exists at the journal's `temp_path` to the Trash, with no identity, containment or name check: a forged interrupted entry gets a never-added file or folder trashed when the journal is next read (at launch) | **High** | opus | **fixed** 38bda54, retested 09:45 (the forged entry gets nothing trashed, outside or inside the added folders; found 09:24 in the journal-side sweep, and independently by astra as R5) |
 | SEC-052 | Undo's cross-volume cleanup sends the "verified copy" to the Trash without asking whether it is inside the added folders: a forged journal entry gets a never-added file trashed (the tampered-journal side of AS-028) | Medium | opus | **fixed** a07ce18, retested 09:30 (preview promises 0, undo restores 0 and says why, the never-added file stays) |
 | SEC-051 | The undo preview promises a step that undo then skips when the item is locked or a folder is read-only (the shared check does not look at whether a place may be changed) | Low | opus | **fixed** 64e523c + d6c82aa, retested 08:25 (all 5 cases blocked in the preview; fuzzer with locks and read-only folders: about 900 runs, 0 over-promises; read-only but movable things still put back) |
@@ -334,8 +347,8 @@ owner's trial would be well spent.
 | SEC-046 | `FileOps` accepts multi-component names: no last-line check at the syscall (SR-B5) | Low | opus | **fixed** 711c28f, retested (`FileOpsNameGuardTests` green; `RENAME_RESOLVE_BENEATH` added with a fallback) |
 | SEC-041 | Regex budget is wall-clock: a busy machine refuses a harmless preview | Low | opus | **fixed** 4eb7b42 (thread CPU time), retested |
 | SEC-045 | The operation log grows without bound (never pruned or checkpointed on purpose) | Low | opus | **fixed** 9cb5950 (90 days, newest 200, never an uncertain run; WAL truncated and capped), retested |
-| SEC-042 | Trash is detect-after, not prevent: a parent swapped in the last microseconds trashes the wrong item | Low | owner | residual, needs written acceptance |
-| SEC-043 | Tagging a hard-linked file also tags its other names outside the root | Info | owner | residual, needs written acceptance |
+| SEC-042 | Trash is detect-after, not prevent: a parent swapped in the last microseconds trashes the wrong item | Low | owner | residual, **ACCEPTED by the owner in writing 2026-12-15** for v1 (answer 1) |
+| SEC-043 | Tagging a hard-linked file also tags its other names outside the root | Info | owner | residual, **ACCEPTED by the owner in writing 2026-12-15** (answer 2: tagging stays as macOS does it) |
 | SEC-008 | Folder summary trapped on Int64 overflow (sparse files) | High | opus | **fixed** fb3832c, retested |
 | SEC-001 | `FileManager.moveItem` replaces a file created mid-move | High | opus | **fixed** 19745c8 + 8cb4229, retested |
 | SEC-007 | Trash and tag acted on a path string after an fd check | Medium | opus | **fixed** 8cb4229, retested (residual: SEC-042) |
@@ -360,6 +373,83 @@ owner's trial would be well spent.
 | C-001 | Debug driver / mock env switches in release | (High) | sonnet | **verified fixed** 9134303 |
 
 ## Open findings
+
+### SEC-060 The folder list and the saved rules are read without SR-D1's checks — Info (open, BY READING ONLY; fix proposed as P-1 under SEC-059)
+Found 2026-12-15 while writing SEC-059, on code equal to `release-gate-green-7`.
+- **Where.** `RootAccess.load()` (`Sources/SquaredAwayCore/RootAccess.swift:262-279`) reads `roots.plist` through
+  `PrivateFiles.readBounded` (`:352-378`), which refuses links, special files and oversize files but asks neither
+  who owns the file nor who may write it, and does not look at the support folder at all.
+  `PrivateFiles.ensureDirectory`, which does check the folder (`:327-348`), runs only when the list is SAVED
+  (`:283`). `RuleSetStore.loadAll()` (`RuleSetStore.swift:44-80`) checks that the rules folder is a folder, not
+  its owner or mode, and reads each set the same way. At launch the app restores the list first
+  (`Sources/SquaredAwayFiles/Model/AppModel.swift:285`), before anything opens the journal.
+- **Effect, by reading.** With a support folder writable by group or others, or a list or rule file owned by
+  another user, the list and the rules load as they are and previews run on them. The first Apply, undo or
+  recovery opens the journal, whose SR-D1 check (`OperationLog.swift:245-252`) refuses such a support folder, so
+  on today's code nothing on disk changes; the user is told late, at Apply, and about the journal. SR-D1 says
+  "refuse to run" for this folder, and two of the three files read from it do not. Info: no change to a file is
+  reachable, only what the list and the previews show. No CWE fits closely; nearest CWE-732.
+- **Not confirmed by a test.** What would confirm it: a test that makes a temporary support folder 0777 with a
+  valid list and calls `restoreRoots()` (expected on today's code: the folder is granted). Not written, not run;
+  it waits with P-1 for a route, as v1 is frozen.
+
+### SEC-059 Non-sandboxed build: whoever can write the support folder can add a folder — Low (ACCEPTED by the owner 2026-12-15)
+**Accepted limitation, dated 2026-12-15.** The owner ships both builds (`docs/OWNER_DECISIONS.md`, "Owner answers
+(2026-12-15)", answer 5, which overrules my sandbox-only advice). This is the weakness of the build without the
+sandbox, accepted in writing; it also goes into Known limitations in the release notes (grok's file).
+- **What it is.** The list of added folders is `roots.plist` in the support folder
+  (`~/Library/Application Support/SquaredAway Files/`). Each entry holds a path and a bookmark, and only a resolved
+  bookmark is a grant (`RootAccess.swift:16-22`). In the sandboxed build the bookmarks are security-scoped, which
+  only this app can mint, and the kernel sandbox keeps the app to folders the user picked, so a forged entry gives
+  nothing. In the non-sandboxed build neither holds: it is signed with no entitlements (`scripts/bundle.sh:123`),
+  `makeBookmark` falls back to a plain bookmark when a scoped one cannot be made (`RootAccess.swift:215-225`),
+  `restoreRoots` accepts an entry marked `scoped: false` (`:227-235`), and any process can make a plain bookmark
+  for any folder it can see. So a process that can write the support folder can add a folder of its choice, and
+  it shows in the sidebar as if the user had added it. CWE-345.
+- **Who can.** The support folder is 0700 and the user's own (SR-D1), so: any process running as the user without
+  a sandbox, and root. Another local account only if the folder has been left writable to others (see SEC-060).
+  Sandboxed apps of the same user cannot write it.
+- **What it reaches (by reading; no test of the whole chain).** (1) The added folder is listed and can be
+  previewed; nothing in it changes unless the user applies a preview (invariant 1). (2) With a forged journal as
+  well (the journal forger of `docs/THREAT_MODEL.md`), recovery at launch can act inside that folder without a
+  click, but only by the SR-I5 rule: an engine-named leftover folder, in place, empty or with one regular file,
+  goes to the Trash; nothing is deleted. (3) Undo of a forged run needs the user's click, and moves or trashes
+  only, never overwrites. All of this the attacking process could do to those files itself, with the user's own
+  rights; what it gains is the app's name on the act and the user's trust in the preview. Low, not Medium: it
+  needs code already running as the user (out of scope in the threat model, which names the sandboxed build as
+  what narrows it), and the user still sees and applies every change except that one SR-I5 Trash.
+- **Proposed hardening, to the chief, 2026-12-15. PROPOSED ONLY: nothing is built, and v1 is frozen, so each item
+  waits for a chief route after the trial.**
+  - **P-1, cheap; closes SEC-060; does NOT close this finding.** Make the launch reads keep SR-D1, as the journal
+    already does (`OperationLog.swift:245-264`). In `RootAccess.load()` and `RuleSetStore.loadAll()`: before
+    reading, `lstat` the support folder (and the rules folder): a real folder, owned by `getuid()`,
+    `mode & 0o022 == 0`. After opening each file (`readBounded` already opens with `O_NOFOLLOW`), `fstat` the
+    descriptor: owned by `getuid()`, `mode & 0o022 == 0`, `st_nlink == 1`. On a failure refuse, change nothing (no
+    `chmod` repair on a read), and say which check failed, for example "the saved folder list was not used: its
+    folder can be written by other users" (the words exist in `PrivateFiles.describe`). About 20 lines in two
+    files sonnet owns. Tests, mine, after the route: a temporary support folder made 0777 with a valid list, a list
+    file made 0666, a list file with a second hard link: each refused and the file unchanged; a file owned by
+    another user cannot be made here without root, so that case stays by reading. Buys: another local account,
+    or a loose permission left by a restore or a migration, can no longer supply the folder list or the rules.
+    Does not buy: anything against a process running as the user, which is the accepted limitation.
+  - **P-2, cheap in code, needs a probe first (SUSPECTED, not confirmed).** If a non-sandboxed, signed app's
+    security-scoped bookmarks are bound to that app (another process cannot mint one the app will resolve, and one
+    changed byte fails), a release build could grant only `scoped: true` entries and stop falling back to plain
+    bookmarks; a forger would then need to run code as this app. Doubts: the non-sandboxed build carries no
+    entitlements, so its bookmarks are probably all plain today; it may need
+    `com.apple.security.files.bookmarks.app-scope` as well, and whether that does anything outside the sandbox is
+    exactly what is unknown; and entries saved before the change would drop at the next launch (the user adds
+    those folders again). What would confirm it: a throwaway probe in a temporary folder, under one MACHINE slot,
+    ad-hoc signed (no certificate, no Keychain change by us): mint a scoped bookmark with and without the
+    entitlement, resolve it from a second binary with another signature, flip one byte and resolve again. An
+    ad-hoc probe is a hint only; the real answer comes with the owner's Developer ID build. If the binding does not
+    hold, P-2 is dropped and the limitation stands as written.
+  - **P-3, words only.** In the release notes and the trial, one sentence: "If a folder you did not add appears in
+    the list, remove it and do not apply anything in it." grok's files, through the chief.
+  - **Considered and not proposed (not cheap):** a keyed check over the list with its key in the Keychain (touches
+    the Keychain and signing, a lost key loses every folder, and same-user processes meet only a Keychain prompt);
+    keeping the list in the journal (same folder, same writer); asking the user to confirm the list at each launch
+    (noise that teaches people to click through).
 
 ### SEC-057 Undo takes a file on another disk for its copy when volume number and inode collide — Medium (FIXED 85fd7ee, retested; found 18:40 on the tagged engine 2b5b775)
 **Retest, 20:07, `85fd7ee`.** The same test without its wrapper, the numbers colliding (16777245 and 18 on both
@@ -985,14 +1075,14 @@ supposed to touch real user folders at all. Not run by me; this is from reading 
 gets its own container, which the script may then create and remove freely; kill only the process it launched;
 drop the two real-folder probes (the never-granted temp folder already proves the point).
 
-### SEC-042 Trash is detect-after — Low (residual, needs the owner's acceptance)
+### SEC-042 Trash is detect-after — Low (residual, ACCEPTED by the owner in writing 2026-12-15)
 `FileManager.trashItem` only takes a path. The engine opens the parent folder without following links, checks the
 item's identity, trashes by canonical path, then checks that what landed in the Trash is the same item, and marks the
 entry `needsRecovery` if not (8cb4229, SR-C4). A local process that swaps the parent in the window between the check
 and `trashItem` gets a different item moved to the Trash: recoverable, flagged, never undone automatically, never
 deleted. There is no public API that trashes by file descriptor, so this cannot be closed, only narrowed.
 
-### SEC-043 Hard-linked files share tags — Info (residual)
+### SEC-043 Hard-linked files share tags — Info (residual, ACCEPTED by the owner in writing 2026-12-15)
 Finder tags live on the inode. If a file in a granted root is a hard link to a file elsewhere on the same volume,
 "Add tag" also tags that other name (`PlatformHazardTests.hardLinkTagsAreShared`). Moves and Trash affect only the
 name inside the root. Option: warn in the preview when `st_nlink > 1`.
@@ -1381,6 +1471,10 @@ All retests ran inside the write jail against committed code (commit in the Stat
   network, hardened runtime on both variants, entitlements verified after signing.
 
 ## Not checked yet (do not assume)
+- **SEC-059 and SEC-060 (2026-12-15): read, not run.** Neither the forged-list chain nor the SEC-060 effect has a
+  test. Unknown: whether a non-sandboxed app's scoped bookmarks are bound to the app (P-2's probe), and whether
+  macOS asks the user before the non-sandboxed app reads a forged folder in Desktop, Documents or Downloads (a
+  privacy prompt would narrow SEC-059 there; I did not look).
 - **The sandboxed build: launched by Sonnet, not by me.** `scripts/sandbox-test.sh` (4c08bef) reports a real
   sandboxed run: folder grant, apply, relaunch with the bookmark restored, undo, and refusal of a never-granted
   folder. I read the script (see SEC-047) but did not run it or verify its output. Since 08:50 the same script
