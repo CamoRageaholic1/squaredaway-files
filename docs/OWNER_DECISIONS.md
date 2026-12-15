@@ -10,7 +10,8 @@ Kept by the chief while the owner is away. Nothing here blocks the team; each it
 5. **Builds:** ship BOTH the sandboxed and the non-sandboxed build (this overrules the sandbox-only recommendation). The non-sandboxed build's weakness (anyone who can write the support folder can add a folder to the list) goes into Known limitations in the release notes and into `docs/SECURITY_REVIEW.md`. Chief's note: both builds now ship, so the first trial should exercise both; the sandboxed build has never been launched by a person.
 6. **Backup Jobs:** a SEPARATE application, not part of SquaredAway Files. It will replace the owner's Kopia once it is proven. It moves to its own private Forgejo repo under CamoZeroDay with its history carried over (the chief confirms with the owner before creating the repo or pushing). Working name "Backup Jobs" (grok checks names later). The AI Log Analyzer stays in the SquaredAway suite.
 7. to 12. **The chief's calls** (top-level rules only, MIT, versionless rule-set JSON refused, the name, no GitLab mirror, 90 days / 200 runs undo history): confirmed as they stand.
-- **Team:** the owner restarted the full team on 2026-12-15 (seven seats).
+- **Team:** the owner restarted the full team on 2026-12-15 (seven seats). grok was retired the same day (its subscription ran out); an OpenAI Codex seat replaced it.
+- **Backup Jobs repo (2026-12-15, after the split plan was read by mythos, fable-review and openai and the Backups gate was green):** YES to a private repo `CamoZeroDay/backup-jobs` on the home Forgejo, pushed only after every check in `docs/BACKUP_JOBS_SPLIT.md` passes. Name `backup-jobs` for now; the product rename stays one step before the first real run.
 - **Still only the owner's:** the first trial on his own folders, the Developer ID Application certificate and the notarytool login, and sign-off.
 
 ## Where it stands (2026-11-28, 23:55 local)
